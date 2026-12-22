@@ -1186,3 +1186,108 @@ async fn kuro_patch_prev_manifest_dot_slash_does_not_delete_new_target() {
     assert_eq!(std::fs::read(install_dir.join("dir/target.bin")).unwrap(), b"keep-target");
     assert_eq!(std::fs::read(install_dir.join("a.bin")).unwrap(), mod_new());
 }
+
+#[tokio::test]
+async fn kuro_patch_phase1_verify_does_not_double_count_dst_and_src_or_grow_total() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("state");
+    let ren_src = "Client/Saved/Resources/3.8.0/Option_Pack_Test/pakchunk50.pak";
+    let ren_dst = "Client/Saved/Resources/4.0.0/Option_Pack_Test/pakchunk50.pak";
+
+    // Only srcFiles exist on disk (dstFiles do not exist yet, just like WuWa 3.8.0 -> 4.0.0)
+    std::fs::create_dir_all(install_dir.join(ren_src).parent().unwrap()).unwrap();
+    let old_bytes = ren_old();
+    std::fs::write(install_dir.join(ren_src), &old_bytes).unwrap();
+    std::fs::write(install_dir.join("a.bin"), mod_old()).unwrap();
+
+    let d_mod = fixture_bytes("modify_1to1.krpdiff");
+    let d_ren = fixture_bytes("rename_dir.krpdiff");
+    let non_krp = b"direct-non-krp-file".to_vec();
+    let (base, _h, srv) = start_server(HashMap::from([
+        ("/patch/g_mod.krpdiff".into(), (200, d_mod.clone())),
+        ("/patch/g_ren.krpdiff".into(), (200, d_ren.clone())),
+        ("/full/extra.bin".into(), (200, non_krp.clone())),
+    ]))
+    .await;
+
+    let plan = DownloadPlan::KuroPatch(KuroPatchRelease {
+        version: "4.0.0".into(),
+        from_version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        total_download_bytes: (d_mod.len() + d_ren.len() + non_krp.len()) as u64,
+        packs: vec![KuroPatchPack {
+            pack_id: "common".into(),
+            patch_base_path: "patch".into(),
+            full_base_path: "full".into(),
+            required_disk_bytes: 0,
+            groups: vec![
+                KuroPatchGroup {
+                    group_id: "common:g_mod.krpdiff".into(),
+                    diff_dest: "g_mod.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_mod.krpdiff".into(),
+                    diff_md5: md5_hex(&d_mod),
+                    diff_size: d_mod.len() as u64,
+                    src_files: vec![file_plan("a.bin", &mod_old())],
+                    dst_files: vec![file_plan("a.bin", &mod_new())],
+                },
+                KuroPatchGroup {
+                    group_id: "common:g_ren.krpdiff".into(),
+                    diff_dest: "g_ren.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_ren.krpdiff".into(),
+                    diff_md5: md5_hex(&d_ren),
+                    diff_size: d_ren.len() as u64,
+                    src_files: vec![file_plan(ren_src, &old_bytes)],
+                    dst_files: vec![file_plan(ren_dst, &ren_new())],
+                },
+            ],
+            direct_files: vec![DirectFileEntry {
+                dest: "extra.bin".into(),
+                url_rel_path: "full/extra.bin".into(),
+                source_offset: None,
+                md5: md5_hex(&non_krp),
+                size: non_krp.len() as u64,
+            }],
+            delete_files: vec![],
+        }],
+        fallback_files: vec![],
+    });
+
+    let verify_totals = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let verify_totals_c = Arc::clone(&verify_totals);
+    let outcome = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::Update,
+        "inst-p1cnt",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-p1cnt",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        move |ev| {
+            if let dolphin_domain::BackendEvent::JobProgress(sample) = ev
+                && sample.phase.as_deref() == Some("Verifying local files")
+            {
+                verify_totals_c.lock().unwrap().push(sample.total_bytes);
+            }
+        },
+    )
+    .await
+    .unwrap();
+    srv.abort();
+
+    assert!(matches!(outcome, DownloadJobOutcome::Completed { .. }));
+    let expected_on_disk = (mod_old().len() + old_bytes.len()) as u64;
+    let totals = verify_totals.lock().unwrap();
+    assert!(!totals.is_empty(), "expected Phase 1 progress events");
+    for &t in totals.iter() {
+        assert_eq!(
+            t, expected_on_disk,
+            "Phase 1 total must equal exact on-disk bytes to hash ({expected_on_disk}), got {t} (events: {totals:?})"
+        );
+    }
+}

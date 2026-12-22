@@ -360,6 +360,20 @@ fn run_phase4_deletes(
     }
 }
 
+async fn file_exists_with_size(
+    install_dir: &Path,
+    install_canonical: &Path,
+    key: &str,
+    expected_size: u64,
+) -> bool {
+    if has_symlink_escape(install_dir, install_canonical, key) {
+        return false;
+    }
+    tokio::fs::metadata(install_dir.join(key))
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() == expected_size)
+}
+
 /// Executes a Kuro v2 delta update using streaming download->patch->verify->commit per group,
 /// per-group fallback to `full_base_path` on missing/corrupt `srcFiles` or patch failure,
 /// and Phase 4 deduplicated protected `deleteFiles` + empty parent directory pruning.
@@ -422,94 +436,138 @@ pub(crate) async fn run_kuro_patch_job(
         }
     }
 
-    // Phase 1: Verify local files on disk (never trust stale completed_keys blindly!)
-    let mut scan_total = 0u64;
-    for pack in &release.packs {
-        for g in &pack.groups {
-            scan_total = scan_total.saturating_add(
-                g.dst_files
-                    .iter()
-                    .fold(0u64, |acc, f| acc.saturating_add(f.size)),
-            );
-        }
-        for f in &pack.direct_files {
-            scan_total = scan_total.saturating_add(f.size);
-        }
-    }
-    for f in &release.fallback_files {
-        scan_total = scan_total.saturating_add(f.size);
-    }
-    tracker.reset_phase_with_label(scan_total, Some("Verifying local files"));
-
+    // Phase 1: Fast metadata pre-pass so `scan_total` equals the exact bytes actually
+    // present on disk that will be hashed (never double-counting dstFiles + srcFiles or
+    // inflating progress with missing/wrong-size files).
     let mut managed_files: Vec<String> = Vec::new();
     let mut direct_needed: Vec<DirectFileEntry> = Vec::new();
-    for pack in &release.packs {
-        for f in &pack.direct_files {
-            if ctrl.is_cancelled() || ctrl.is_paused() || ctrl.is_shutting_down() {
-                return Ok(None);
-            }
-            let key = normalize_rel_key(&f.dest)?;
-            let target = install_dir.join(&key);
-            let ok = !has_symlink_escape(install_dir, &install_canonical, &key)
-                && scan_file_matches_size_and_md5(
-                    &target,
-                    f.size,
-                    &f.md5,
-                    Arc::clone(ctrl),
-                    Arc::clone(tracker),
-                )
-                .await
-                .unwrap_or(false);
-            if ctrl.is_cancelled() || ctrl.is_paused() || ctrl.is_shutting_down() {
-                return Ok(None);
-            }
-            if ok {
-                managed_files.push(key);
-            } else {
-                direct_needed.push(f.clone());
-            }
-        }
-    }
-    for f in &release.fallback_files {
+    let mut direct_to_hash: Vec<(String, DirectFileEntry)> = Vec::new();
+    let mut scan_total = 0u64;
+
+    for f in release
+        .packs
+        .iter()
+        .flat_map(|p| p.direct_files.iter())
+        .chain(release.fallback_files.iter())
+    {
         if ctrl.is_cancelled() || ctrl.is_paused() || ctrl.is_shutting_down() {
             return Ok(None);
         }
         let key = normalize_rel_key(&f.dest)?;
-        let target = install_dir.join(&key);
-        let ok = !has_symlink_escape(install_dir, &install_canonical, &key)
-            && scan_file_matches_size_and_md5(
-                &target,
-                f.size,
-                &f.md5,
-                Arc::clone(ctrl),
-                Arc::clone(tracker),
-            )
-            .await
-            .unwrap_or(false);
-        if ctrl.is_cancelled() || ctrl.is_paused() || ctrl.is_shutting_down() {
-            return Ok(None);
-        }
-        if ok {
-            managed_files.push(key);
+        if file_exists_with_size(install_dir, &install_canonical, &key, f.size).await {
+            scan_total = scan_total.saturating_add(f.size);
+            direct_to_hash.push((key, f.clone()));
         } else {
             direct_needed.push(f.clone());
         }
     }
 
-    let mut group_actions: Vec<(usize, usize, GroupAction)> = Vec::new();
+    #[derive(Clone, Copy)]
+    enum GroupPreplan {
+        CheckDst,
+        CheckSrc,
+        ImmediatePatch,
+        ImmediateFallback,
+    }
+
+    let mut group_preplans: Vec<(usize, usize, GroupPreplan)> = Vec::new();
     for (p_idx, pack) in release.packs.iter().enumerate() {
         for (g_idx, g) in pack.groups.iter().enumerate() {
             if ctrl.is_cancelled() || ctrl.is_paused() || ctrl.is_shutting_down() {
                 return Ok(None);
             }
-            let mut all_dst_ok = !g.dst_files.is_empty();
-            for df in &g.dst_files {
-                let key = normalize_rel_key(&df.dest)?;
-                let target = install_dir.join(&key);
-                let matched = if has_symlink_escape(install_dir, &install_canonical, &key) {
-                    Some(false)
-                } else {
-                    scan_file_matches_size_and_md5(
+            let mut all_dst_size_ok = !g.dst_files.is_empty();
+            if all_dst_size_ok {
+                for df in &g.dst_files {
+                    let key = normalize_rel_key(&df.dest)?;
+                    if !file_exists_with_size(install_dir, &install_canonical, &key, df.size).await {
+                        all_dst_size_ok = false;
+                        break;
+                    }
+                }
+            }
+            if all_dst_size_ok {
+                let dst_bytes = g
+                    .dst_files
+                    .iter()
+                    .fold(0u64, |acc, f| acc.saturating_add(f.size));
+                scan_total = scan_total.saturating_add(dst_bytes);
+                group_preplans.push((p_idx, g_idx, GroupPreplan::CheckDst));
+                continue;
+            }
+            if cross_group_hazard.contains(&(p_idx, g_idx)) {
+                group_preplans.push((p_idx, g_idx, GroupPreplan::ImmediateFallback));
+                continue;
+            }
+            if g.src_files.is_empty() {
+                group_preplans.push((p_idx, g_idx, GroupPreplan::ImmediatePatch));
+                continue;
+            }
+            let mut all_src_size_ok = true;
+            for sf in &g.src_files {
+                let key = normalize_rel_key(&sf.dest)?;
+                if !file_exists_with_size(install_dir, &install_canonical, &key, sf.size).await {
+                    all_src_size_ok = false;
+                    break;
+                }
+            }
+            if all_src_size_ok {
+                let src_bytes = g
+                    .src_files
+                    .iter()
+                    .fold(0u64, |acc, f| acc.saturating_add(f.size));
+                scan_total = scan_total.saturating_add(src_bytes);
+                group_preplans.push((p_idx, g_idx, GroupPreplan::CheckSrc));
+            } else {
+                group_preplans.push((p_idx, g_idx, GroupPreplan::ImmediateFallback));
+            }
+        }
+    }
+
+    tracker.reset_phase_with_label(scan_total, Some("Verifying local files"));
+
+    for (key, f) in direct_to_hash {
+        if ctrl.is_cancelled() || ctrl.is_paused() || ctrl.is_shutting_down() {
+            return Ok(None);
+        }
+        let target = install_dir.join(&key);
+        let Some(ok) = scan_file_matches_size_and_md5(
+            &target,
+            f.size,
+            &f.md5,
+            Arc::clone(ctrl),
+            Arc::clone(tracker),
+        )
+        .await
+        else {
+            return Ok(None);
+        };
+        if ok {
+            managed_files.push(key);
+        } else {
+            direct_needed.push(f);
+        }
+    }
+
+    let mut group_actions: Vec<(usize, usize, GroupAction)> = Vec::with_capacity(group_preplans.len());
+    for (p_idx, g_idx, preplan) in group_preplans {
+        if ctrl.is_cancelled() || ctrl.is_paused() || ctrl.is_shutting_down() {
+            return Ok(None);
+        }
+        let g = &release.packs[p_idx].groups[g_idx];
+        match preplan {
+            GroupPreplan::ImmediatePatch => {
+                group_actions.push((p_idx, g_idx, GroupAction::Patch));
+            }
+            GroupPreplan::ImmediateFallback => {
+                group_actions.push((p_idx, g_idx, GroupAction::Fallback));
+            }
+            GroupPreplan::CheckDst => {
+                let mut all_dst_ok = true;
+                for df in &g.dst_files {
+                    let key = normalize_rel_key(&df.dest)?;
+                    let target = install_dir.join(&key);
+                    let Some(matched) = scan_file_matches_size_and_md5(
                         &target,
                         df.size,
                         &df.md5,
@@ -517,39 +575,56 @@ pub(crate) async fn run_kuro_patch_job(
                         Arc::clone(tracker),
                     )
                     .await
-                };
-                let Some(matched) = matched else {
-                    return Ok(None);
-                };
-                if !matched {
-                    all_dst_ok = false;
+                    else {
+                        return Ok(None);
+                    };
+                    if !matched {
+                        all_dst_ok = false;
+                    }
+                }
+                if all_dst_ok {
+                    group_actions.push((p_idx, g_idx, GroupAction::Skip));
+                } else if cross_group_hazard.contains(&(p_idx, g_idx)) {
+                    group_actions.push((p_idx, g_idx, GroupAction::Fallback));
+                } else if g.src_files.is_empty() {
+                    group_actions.push((p_idx, g_idx, GroupAction::Patch));
+                } else {
+                    // Rare case: dstFiles matched by size but failed MD5. Check srcFiles quietly
+                    // without growing the Phase 1 total counter mid-scan.
+                    let mut all_src_ok = true;
+                    for sf in &g.src_files {
+                        if ctrl.is_cancelled() || ctrl.is_paused() || ctrl.is_shutting_down() {
+                            return Ok(None);
+                        }
+                        let key = normalize_rel_key(&sf.dest)?;
+                        let target = install_dir.join(&key);
+                        let matched = !has_symlink_escape(install_dir, &install_canonical, &key)
+                            && file_matches_size_and_md5_with_progress(
+                                &target, sf.size, &sf.md5, None, false,
+                            )
+                            .await;
+                        if !matched {
+                            all_src_ok = false;
+                            break;
+                        }
+                    }
+                    group_actions.push((
+                        p_idx,
+                        g_idx,
+                        if all_src_ok {
+                            GroupAction::Patch
+                        } else {
+                            GroupAction::Fallback
+                        },
+                    ));
                 }
             }
-            if all_dst_ok {
-                group_actions.push((p_idx, g_idx, GroupAction::Skip));
-                continue;
-            }
-            if cross_group_hazard.contains(&(p_idx, g_idx)) {
-                group_actions.push((p_idx, g_idx, GroupAction::Fallback));
-                continue;
-            }
-            if g.src_files.is_empty() {
-                group_actions.push((p_idx, g_idx, GroupAction::Patch));
-                continue;
-            }
-            let src_bytes = g
-                .src_files
-                .iter()
-                .fold(0u64, |acc, f| acc.saturating_add(f.size));
-            tracker.add_total_bytes(src_bytes);
-            let mut all_src_ok = true;
-            for sf in &g.src_files {
-                let key = normalize_rel_key(&sf.dest)?;
-                let target = install_dir.join(&key);
-                let matched = if has_symlink_escape(install_dir, &install_canonical, &key) {
-                    Some(false)
-                } else {
-                    scan_file_matches_size_and_md5(
+            GroupPreplan::CheckSrc => {
+                let mut all_src_ok = true;
+                for sf in &g.src_files {
+                    let key = normalize_rel_key(&sf.dest)?;
+                    let target = install_dir.join(&key);
+                    let Some(matched) = scan_file_matches_size_and_md5(
                         &target,
                         sf.size,
                         &sf.md5,
@@ -557,23 +632,23 @@ pub(crate) async fn run_kuro_patch_job(
                         Arc::clone(tracker),
                     )
                     .await
-                };
-                let Some(matched) = matched else {
-                    return Ok(None);
-                };
-                if !matched {
-                    all_src_ok = false;
+                    else {
+                        return Ok(None);
+                    };
+                    if !matched {
+                        all_src_ok = false;
+                    }
                 }
+                group_actions.push((
+                    p_idx,
+                    g_idx,
+                    if all_src_ok {
+                        GroupAction::Patch
+                    } else {
+                        GroupAction::Fallback
+                    },
+                ));
             }
-            group_actions.push((
-                p_idx,
-                g_idx,
-                if all_src_ok {
-                    GroupAction::Patch
-                } else {
-                    GroupAction::Fallback
-                },
-            ));
         }
     }
 
