@@ -256,3 +256,37 @@ fn apply_dir_patch_respects_cancel_flag() {
     assert!(matches!(err, PatchError::Cancelled), "got {err:?}");
     assert!(!new_dir.join("a.bin").exists());
 }
+
+#[test]
+fn apply_dir_patch_rejects_corrupt_header_compressed_zstd_without_hanging() {
+    let tmp = tempdir().unwrap();
+    let old_dir = tmp.path().join("old");
+    let new_dir = tmp.path().join("new");
+    std::fs::create_dir_all(&old_dir).unwrap();
+    std::fs::create_dir_all(&new_dir).unwrap();
+    std::fs::write(old_dir.join("a.bin"), b"hello old world\n".repeat(64)).unwrap();
+
+    // Corrupt a byte inside the zstd-compressed body while keeping outer header recognizable
+    let mut bad = std::fs::read(fixture_path("modify_1to1.krpdiff")).unwrap();
+    let mid = bad.len() / 2;
+    bad[mid] ^= 0x55;
+    let bad_path = tmp.path().join("bad_zstd.krpdiff");
+    std::fs::write(&bad_path, &bad).unwrap();
+
+    let err = apply_dir_patch(&DirPatchRequest {
+        diff_file: &bad_path,
+        old_root_dir: &old_dir,
+        new_staging_dir: &new_dir,
+        allowed_src_files: &["a.bin".to_string()],
+        allowed_dst_files: &["a.bin".to_string()],
+        cancel_flag: None,
+    })
+    .expect_err("corrupt zstd stream must return error promptly");
+    assert!(
+        matches!(
+            err,
+            PatchError::CorruptOrChecksum(_) | PatchError::UnsupportedFormat(_)
+        ),
+        "got {err:?}"
+    );
+}

@@ -100,6 +100,21 @@ fn has_symlink_escape(root_dir: &Path, root_canonical: &Path, rel_key: &str) -> 
     false
 }
 
+fn reject_parent_symlink_escape(
+    root_dir: &Path,
+    root_canonical: &Path,
+    rel_key: &str,
+) -> Result<(), BackendError> {
+    if let Some((parent, _)) = rel_key.rsplit_once('/')
+        && has_symlink_escape(root_dir, root_canonical, parent)
+    {
+        return Err(BackendError::Validation(format!(
+            "Refusing to write through parent symlink escaping install dir: '{rel_key}'"
+        )));
+    }
+    Ok(())
+}
+
 fn join_url_rel(base: &str, rel: &str) -> String {
     let b = base.trim_matches('/');
     let r = rel.trim_start_matches('/');
@@ -231,6 +246,7 @@ async fn fallback_download_group_dsts(
     let mut managed = Vec::with_capacity(group.dst_files.len());
     for df in &group.dst_files {
         let key = normalize_rel_key(&df.dest)?;
+        reject_parent_symlink_escape(install_dir, install_canonical, &key)?;
         let target = install_dir.join(&key);
         let already_ok = !has_symlink_escape(install_dir, install_canonical, &key)
             && file_matches_size_and_md5_with_progress(&target, df.size, &df.md5, None, false)
@@ -370,6 +386,7 @@ pub(crate) async fn run_kuro_patch_job(
         for (g_idx, g) in pack.groups.iter().enumerate() {
             for df in &g.dst_files {
                 let key = normalize_rel_key(&df.dest)?;
+                reject_parent_symlink_escape(install_dir, &install_canonical, &key)?;
                 protected_set.insert(key.clone());
                 group_dst_to_idx
                     .entry(key)
@@ -378,11 +395,15 @@ pub(crate) async fn run_kuro_patch_job(
             }
         }
         for f in &pack.direct_files {
-            protected_set.insert(normalize_rel_key(&f.dest)?);
+            let key = normalize_rel_key(&f.dest)?;
+            reject_parent_symlink_escape(install_dir, &install_canonical, &key)?;
+            protected_set.insert(key);
         }
     }
     for f in &release.fallback_files {
-        protected_set.insert(normalize_rel_key(&f.dest)?);
+        let key = normalize_rel_key(&f.dest)?;
+        reject_parent_symlink_escape(install_dir, &install_canonical, &key)?;
+        protected_set.insert(key);
     }
 
     let mut cross_group_hazard: HashSet<(usize, usize)> = HashSet::new();
@@ -842,6 +863,7 @@ pub(crate) async fn run_kuro_patch_job(
                 // Atomic commit from staging into install_dir
                 for df in &group.dst_files {
                     let key = normalize_rel_key(&df.dest)?;
+                    reject_parent_symlink_escape(install_dir, &install_canonical, &key)?;
                     let staged = out_dir.join(&key);
                     let target = install_dir.join(&key);
                     if let Some(parent) = target.parent() {

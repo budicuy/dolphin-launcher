@@ -882,22 +882,64 @@ pub async fn run_game_download_job_with_shared(
         || (is_archive_7z && mode == GameDownloadMode::VerifyCoreOnly))
         && let Some(prev) = load_managed_manifest(install_dir)
     {
-        let next_set: HashSet<&str> = managed_files.iter().map(String::as_str).collect();
+        let next_set: HashSet<String> = managed_files
+            .iter()
+            .filter_map(|p| validate_safe_relative_path(p).ok())
+            .map(|p| {
+                p.components()
+                    .filter_map(|c| match c {
+                        std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .collect();
+        let install_canonical = std::fs::canonicalize(install_dir).ok();
         for old_file in prev.managed_files {
-            if !next_set.contains(old_file.as_str())
-                && let Ok(safe) = validate_safe_relative_path(&old_file)
-            {
-                let full = install_dir.join(safe);
-                let _ = std::fs::remove_file(&full);
-                let mut cur = full.parent();
-                while let Some(dir) = cur {
-                    if dir == install_dir || !dir.starts_with(install_dir) {
-                        break;
+            if let Ok(safe) = validate_safe_relative_path(&old_file) {
+                let norm = safe
+                    .components()
+                    .filter_map(|c| match c {
+                        std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !next_set.contains(&norm) {
+                    if let Some(ref root_canon) = install_canonical {
+                        let mut parent_escapes = false;
+                        if let Some((parent, _)) = norm.rsplit_once('/') {
+                            let mut cur = install_dir.to_path_buf();
+                            for part in parent.split('/') {
+                                cur.push(part);
+                                if let Ok(meta) = std::fs::symlink_metadata(&cur)
+                                    && meta.file_type().is_symlink()
+                                    && std::fs::canonicalize(&cur)
+                                        .map(|r| !r.starts_with(root_canon))
+                                        .unwrap_or(true)
+                                {
+                                    parent_escapes = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if parent_escapes {
+                            continue;
+                        }
                     }
-                    if std::fs::remove_dir(dir).is_err() {
-                        break;
+                    let full = install_dir.join(safe);
+                    let _ = std::fs::remove_file(&full);
+                    let mut cur = full.parent();
+                    while let Some(dir) = cur {
+                        if dir == install_dir || !dir.starts_with(install_dir) {
+                            break;
+                        }
+                        if std::fs::remove_dir(dir).is_err() {
+                            break;
+                        }
+                        cur = dir.parent();
                     }
-                    cur = dir.parent();
                 }
             }
         }

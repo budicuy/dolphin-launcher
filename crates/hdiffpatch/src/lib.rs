@@ -152,8 +152,8 @@ extern "C" fn dhp_zstd_decompress_part(
 
         while out_written < out_len {
             if st.in_pos >= st.in_len && st.code_pos < st.code_end {
-                let remaining = (st.code_end - st.code_pos) as usize;
-                let to_read = remaining.min(st.in_buf.len());
+                let remaining = st.code_end - st.code_pos;
+                let to_read = remaining.min(st.in_buf.len() as u64) as usize;
                 let dst_start = st.in_buf.as_mut_ptr();
                 let dst_end = unsafe { dst_start.add(to_read) };
                 let ok = unsafe { dhp_stream_read(st.code_stream, st.code_pos, dst_start, dst_end) };
@@ -178,7 +178,7 @@ extern "C" fn dhp_zstd_decompress_part(
             st.in_pos += consumed;
             out_written += produced;
 
-            if produced == 0 && consumed == 0 && st.code_pos >= st.code_end {
+            if produced == 0 && consumed == 0 && (st.in_pos < st.in_len || st.code_pos >= st.code_end) {
                 return 0;
             }
         }

@@ -1029,3 +1029,160 @@ async fn kuro_patch_fatal_error_skips_delete_files_and_preserves_src() {
     assert_eq!(std::fs::read(install_dir.join("part2.bin")).unwrap(), merge_p2());
     assert_eq!(load_managed_manifest(&install_dir).unwrap().version, "3.8.0");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn kuro_patch_rejects_parent_symlink_escape_on_dst_commit() {
+    let tmp = tempdir().unwrap();
+    let outside_dir = tmp.path().join("outside_dir");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::write(outside_dir.join("created_a.bin"), b"KEEP-OUTSIDE").unwrap();
+
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&install_dir).unwrap();
+    std::os::unix::fs::symlink(&outside_dir, install_dir.join("new_dir")).unwrap();
+
+    let d_empty = fixture_bytes("empty_src.krpdiff");
+    let (base, _h, srv) = start_server(HashMap::from([(
+        "/patch/g_empty.krpdiff".into(),
+        (200, d_empty.clone()),
+    )]))
+    .await;
+
+    let plan = DownloadPlan::KuroPatch(KuroPatchRelease {
+        version: "4.0.0".into(),
+        from_version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        total_download_bytes: d_empty.len() as u64,
+        packs: vec![KuroPatchPack {
+            pack_id: "common".into(),
+            patch_base_path: "patch".into(),
+            full_base_path: "full".into(),
+            required_disk_bytes: 0,
+            groups: vec![KuroPatchGroup {
+                group_id: "common:g_empty.krpdiff".into(),
+                diff_dest: "g_empty.krpdiff".into(),
+                diff_url_rel_path: "patch/g_empty.krpdiff".into(),
+                diff_md5: md5_hex(&d_empty),
+                diff_size: d_empty.len() as u64,
+                src_files: vec![],
+                dst_files: vec![
+                    file_plan("new_dir/created_a.bin", &empty_a()),
+                    file_plan("new_dir/created_b.bin", &empty_b()),
+                ],
+            }],
+            direct_files: vec![],
+            delete_files: vec![],
+        }],
+        fallback_files: vec![],
+    });
+
+    let err = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::Update,
+        "inst-symdst",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-symdst",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .expect_err("parent symlink escape on dst must fail");
+    srv.abort();
+    let _ = err;
+    assert_eq!(
+        std::fs::read(outside_dir.join("created_a.bin")).unwrap(),
+        b"KEEP-OUTSIDE"
+    );
+    assert!(!outside_dir.join("created_b.bin").exists());
+}
+
+#[tokio::test]
+async fn kuro_patch_prev_manifest_dot_slash_does_not_delete_new_target() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(install_dir.join("dir")).unwrap();
+    std::fs::write(install_dir.join("a.bin"), mod_old()).unwrap();
+    std::fs::write(install_dir.join("dir/target.bin"), b"keep-target").unwrap();
+
+    save_managed_manifest(
+        &install_dir,
+        &DolphinManagedManifest {
+            game_id: "wuwa".into(),
+            version: "3.8.0".into(),
+            selected_components: vec![],
+            managed_files: vec!["./dir/target.bin".into(), "./a.bin".into()],
+            file_sizes: HashMap::new(),
+        },
+    )
+    .unwrap();
+
+    let d_mod = fixture_bytes("modify_1to1.krpdiff");
+    let (base, _h, srv) = start_server(HashMap::from([(
+        "/patch/g_mod.krpdiff".into(),
+        (200, d_mod.clone()),
+    )]))
+    .await;
+
+    let plan = DownloadPlan::KuroPatch(KuroPatchRelease {
+        version: "4.0.0".into(),
+        from_version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        total_download_bytes: d_mod.len() as u64,
+        packs: vec![KuroPatchPack {
+            pack_id: "common".into(),
+            patch_base_path: "patch".into(),
+            full_base_path: "full".into(),
+            required_disk_bytes: 0,
+            groups: vec![KuroPatchGroup {
+                group_id: "common:g_mod.krpdiff".into(),
+                diff_dest: "g_mod.krpdiff".into(),
+                diff_url_rel_path: "patch/g_mod.krpdiff".into(),
+                diff_md5: md5_hex(&d_mod),
+                diff_size: d_mod.len() as u64,
+                src_files: vec![file_plan("a.bin", &mod_old())],
+                dst_files: vec![file_plan("a.bin", &mod_new())],
+            }],
+            direct_files: vec![DirectFileEntry {
+                dest: "dir/target.bin".into(),
+                url_rel_path: "full/dir/target.bin".into(),
+                source_offset: None,
+                md5: md5_hex(b"keep-target"),
+                size: 11,
+            }],
+            delete_files: vec![],
+        }],
+        fallback_files: vec![],
+    });
+
+    let outcome = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::Update,
+        "inst-dotslash",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-dotslash",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    srv.abort();
+
+    assert!(matches!(outcome, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(std::fs::read(install_dir.join("dir/target.bin")).unwrap(), b"keep-target");
+    assert_eq!(std::fs::read(install_dir.join("a.bin")).unwrap(), mod_new());
+}
