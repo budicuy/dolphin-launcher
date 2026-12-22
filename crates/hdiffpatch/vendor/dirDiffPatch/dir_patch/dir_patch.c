@@ -402,15 +402,97 @@ hpatch_BOOL TDirPatcher_loadDirData(TDirPatcher* self,hpatch_TDecompress* decomp
     check(readIncListTo(&headStream,(size_t*)self->oldRefList,head->oldRefFileCount,head->oldPathCount));
     //read newRefList
     check(readIncListTo(&headStream,(size_t*)self->_newDir.newRefList,head->newRefFileCount,head->newPathCount));
-    //read newRefSizeList
-    check(readListTo(&headStream,(hpatch_StreamPos_t*)self->_newDir.newRefSizeList,head->newRefFileCount));
-    //read dataSamePairList
-    checki(readSamePairListTo(&headStream,(hpatch_TSameFilePair*)self->_newDir.dataSamePairList,head->sameFilePairCount,
-                              head->newPathCount,head->oldPathCount),
-           "TDirPatcher_loadDirData() readSamePairListTo");
-    //read newExecuteList
-    check(readIncListTo(&headStream,(size_t*)self->_newDir.newExecuteList,head->newExecuteCount,head->newPathCount));
-    check(_TStreamCacheClip_leaveSize(&headStream)==self->dirDiffHead.privateReservedDataSize);
+    // Support both standard HDIFF19 headData tail and Kuro extended .krpdiff HDIFF19 tail
+    // (oldRefSizeList + newRefSizeList + per-file newRefHashList before dataSamePairList).
+    {
+        hpatch_StreamPos_t tailLen_pos=_TStreamCacheClip_leaveSize(&headStream);
+        size_t tailLen=(size_t)tailLen_pos;
+        hpatch_BOOL parsed_tail=hpatch_FALSE;
+        check(tailLen_pos==(hpatch_StreamPos_t)tailLen);
+        if (tailLen>0) {
+            TByte* tailBuf=(TByte*)malloc(tailLen);
+            hpatch_TStreamInput memIn;
+            TStreamCacheClip tailClip;
+            TByte tailCache[hpatch_kStreamCacheSize];
+            check(tailBuf!=0);
+            if (!_TStreamCacheClip_readDataTo(&headStream,tailBuf,tailBuf+tailLen)) {
+                free(tailBuf);
+                check(hpatch_FALSE);
+            }
+            mem_as_hStreamInput(&memIn,tailBuf,tailBuf+tailLen);
+
+            // Attempt 1: standard HDIFF19 layout
+            _TStreamCacheClip_init(&tailClip,&memIn,0,memIn.streamSize,tailCache,hpatch_kStreamCacheSize);
+            if (readListTo(&tailClip,(hpatch_StreamPos_t*)self->_newDir.newRefSizeList,head->newRefFileCount)
+                && readSamePairListTo(&tailClip,(hpatch_TSameFilePair*)self->_newDir.dataSamePairList,head->sameFilePairCount,
+                                      head->newPathCount,head->oldPathCount)
+                && readIncListTo(&tailClip,(size_t*)self->_newDir.newExecuteList,head->newExecuteCount,head->newPathCount)
+                && _TStreamCacheClip_leaveSize(&tailClip)==self->dirDiffHead.privateReservedDataSize) {
+                hpatch_StreamPos_t sumNew=0;
+                hpatch_BOOL overflow=hpatch_FALSE;
+                size_t i;
+                for (i=0; i<head->newRefFileCount; ++i) {
+                    if (sumNew>self->dirDiffInfo.hdiffInfo.newDataSize-self->_newDir.newRefSizeList[i]) { overflow=hpatch_TRUE; break; }
+                    sumNew+=self->_newDir.newRefSizeList[i];
+                }
+                if (!overflow && sumNew==self->dirDiffInfo.hdiffInfo.newDataSize) {
+                    parsed_tail=hpatch_TRUE;
+                }
+            }
+
+            // Attempt 2: Kuro extended .krpdiff layout (WuWa 3.7+ / PGR 4.9+)
+            if (!parsed_tail) {
+                hpatch_StreamPos_t sumOld=0;
+                hpatch_StreamPos_t sumNew=0;
+                hpatch_BOOL ok=hpatch_TRUE;
+                size_t i;
+                _TStreamCacheClip_init(&tailClip,&memIn,0,memIn.streamSize,tailCache,hpatch_kStreamCacheSize);
+                for (i=0; i<head->oldRefFileCount; ++i) {
+                    hpatch_StreamPos_t oldSz=0;
+                    if (!_TStreamCacheClip_unpackUIntWithTag(&tailClip,&oldSz,0)
+                        || sumOld>self->dirDiffInfo.hdiffInfo.oldDataSize-oldSz) {
+                        ok=hpatch_FALSE;
+                        break;
+                    }
+                    sumOld+=oldSz;
+                }
+                if (ok && sumOld==self->dirDiffInfo.hdiffInfo.oldDataSize
+                    && readListTo(&tailClip,(hpatch_StreamPos_t*)self->_newDir.newRefSizeList,head->newRefFileCount)) {
+                    for (i=0; i<head->newRefFileCount; ++i) {
+                        if (sumNew>self->dirDiffInfo.hdiffInfo.newDataSize-self->_newDir.newRefSizeList[i]) {
+                            ok=hpatch_FALSE;
+                            break;
+                        }
+                        sumNew+=self->_newDir.newRefSizeList[i];
+                    }
+                    if (ok && sumNew==self->dirDiffInfo.hdiffInfo.newDataSize) {
+                        // Skip per-file newRef fadler64 checksum varints (whole-stream fadler64 + MD5 verified)
+                        for (i=0; i<head->newRefFileCount; ++i) {
+                            hpatch_StreamPos_t dummyHash=0;
+                            if (!_TStreamCacheClip_unpackUIntWithTag(&tailClip,&dummyHash,0)) {
+                                ok=hpatch_FALSE;
+                                break;
+                            }
+                        }
+                    } else {
+                        ok=hpatch_FALSE;
+                    }
+                    if (ok
+                        && readSamePairListTo(&tailClip,(hpatch_TSameFilePair*)self->_newDir.dataSamePairList,head->sameFilePairCount,
+                                              head->newPathCount,head->oldPathCount)
+                        && readIncListTo(&tailClip,(size_t*)self->_newDir.newExecuteList,head->newExecuteCount,head->newPathCount)
+                        && _TStreamCacheClip_leaveSize(&tailClip)==self->dirDiffHead.privateReservedDataSize) {
+                        parsed_tail=hpatch_TRUE;
+                    }
+                }
+            }
+            free(tailBuf);
+            check(parsed_tail);
+        } else {
+            check(head->newRefFileCount==0 && head->sameFilePairCount==0 && head->newExecuteCount==0);
+            check(self->dirDiffHead.privateReservedDataSize==0);
+        }
+    }
 clear:
     if (decompresser.decompressHandle){
         if (!decompressPlugin->close(decompressPlugin,decompresser.decompressHandle))

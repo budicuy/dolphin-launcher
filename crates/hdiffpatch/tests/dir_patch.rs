@@ -318,3 +318,38 @@ fn apply_dir_patch_rejects_preexisting_symlink_escape_in_staging() {
     assert!(matches!(err, PatchError::InvalidPath(_)), "got {err:?}");
     assert_eq!(std::fs::read(&outside).unwrap(), b"KEEP");
 }
+
+#[test]
+fn apply_dir_patch_supports_kuro_extended_krpdiff_head_tail() {
+    let tmp = tempdir().unwrap();
+    let old_dir = tmp.path().join("old");
+    let new_dir = tmp.path().join("new");
+    std::fs::create_dir_all(&old_dir).unwrap();
+    std::fs::create_dir_all(&new_dir).unwrap();
+
+    let mut p1 = b"HEADER-1:".to_vec();
+    p1.extend(std::iter::repeat_n(b'A', 512));
+    let mut p2 = b"HEADER-2:".to_vec();
+    p2.extend(std::iter::repeat_n(b'B', 512));
+    std::fs::write(old_dir.join("part1.bin"), &p1).unwrap();
+    std::fs::write(old_dir.join("part2.bin"), &p2).unwrap();
+
+    let mut expected = b"MERGED-V2:".to_vec();
+    expected.extend(std::iter::repeat_n(b'A', 512));
+    expected.push(b'|');
+    expected.extend(std::iter::repeat_n(b'B', 512));
+    expected.extend_from_slice(b":END");
+
+    let diff = fixture_path("kuro_ext_merge_2to1.krpdiff");
+    apply_dir_patch(&DirPatchRequest {
+        diff_file: &diff,
+        old_root_dir: &old_dir,
+        new_staging_dir: &new_dir,
+        allowed_src_files: &["part1.bin".to_string(), "part2.bin".to_string()],
+        allowed_dst_files: &["merged.bin".to_string()],
+        cancel_flag: None,
+    })
+    .expect("kuro extended krpdiff patch should succeed");
+
+    assert_eq!(std::fs::read(new_dir.join("merged.bin")).unwrap(), expected);
+}
