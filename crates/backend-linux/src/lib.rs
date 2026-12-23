@@ -241,6 +241,10 @@ impl LinuxBackend {
             ..Default::default()
         };
 
+        let initial_game_rules = Arc::new(std::sync::RwLock::new(
+            ops::game_rules_ops::load_initial_game_rules_catalog(&config.dirs.cache_dir),
+        ));
+
         let inner = Arc::new(LinuxBackendInner {
             config,
             store,
@@ -267,6 +271,7 @@ impl LinuxBackend {
             app_update_op_in_progress: std::sync::atomic::AtomicBool::new(false),
             app_update_status: std::sync::Mutex::new(initial_app_update),
             cached_app_manifest: std::sync::Mutex::new(None),
+            game_rules: initial_game_rules,
             sync_cache_lock: std::sync::Mutex::new(()),
             nte_runtime_lock: tokio::sync::Mutex::new(()),
             endfield_runtime_lock: tokio::sync::Mutex::new(()),

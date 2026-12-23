@@ -299,6 +299,12 @@ impl LinuxBackend {
                 crate::ops::app_update_ops::run_background_app_update_sync(inner_app_bg).await;
             });
 
+            let inner_rules_bg = Arc::clone(&inner);
+            inner.handle.spawn(async move {
+                tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+                crate::ops::game_rules_ops::run_startup_game_rules_sync(inner_rules_bg).await;
+            });
+
             let inner_bg = Arc::clone(&inner);
             inner.handle.spawn(async move {
                 tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;

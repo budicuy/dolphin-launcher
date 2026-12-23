@@ -67,6 +67,8 @@ pub struct LinuxBackendInner {
     pub(crate) app_update_op_in_progress: std::sync::atomic::AtomicBool,
     pub(crate) app_update_status: std::sync::Mutex<dolphin_domain::AppUpdateStatus>,
     pub(crate) cached_app_manifest: std::sync::Mutex<Option<dolphin_self_updater::ReleaseManifest>>,
+    pub(crate) game_rules:
+        Arc<std::sync::RwLock<dolphin_game_launcher::game_rules::GameRulesCatalog>>,
     pub(crate) sync_cache_lock: std::sync::Mutex<()>,
     pub(crate) nte_runtime_lock: tokio::sync::Mutex<()>,
     pub(crate) endfield_runtime_lock: tokio::sync::Mutex<()>,
@@ -82,6 +84,35 @@ pub struct LinuxBackendInner {
 }
 
 impl LinuxBackendInner {
+    pub(crate) fn current_game_rules(&self) -> dolphin_game_launcher::game_rules::GameRulesCatalog {
+        self.game_rules
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn resolve_install_settings(
+        &self,
+        inst: &dolphin_storage::store::PersistedInstall,
+    ) -> dolphin_domain::InstallSettings {
+        if inst.is_local_game {
+            return inst
+                .settings
+                .to_domain_for_game(&inst.id, &inst.game_id, &inst.executable_path);
+        }
+        let eval = self.current_game_rules().evaluate(
+            &inst.game_id,
+            dolphin_game_launcher::game_rules::RunnerKind::DolphinProton,
+        );
+        inst.settings.to_domain_for_game_with_defaults(
+            &inst.id,
+            &inst.game_id,
+            &inst.executable_path,
+            eval.default_wayland,
+            eval.default_graphics_api,
+        )
+    }
+
     pub(crate) fn read_sync_cache<T>(&self, f: impl FnOnce(&fast_startup::StartupSyncCache) -> T) -> T {
         let _guard = self
             .sync_cache_lock
