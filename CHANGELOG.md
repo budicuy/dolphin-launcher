@@ -9,14 +9,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - **Isolated per-game prefixes:** Every game now runs in its own isolated prefix so you can launch multiple games simultaneously and switch Proton runners freely without cross-game conflicts. Old shared prefixes can still be removed safely from **Settings → Prefix Management**.
 - **Custom prefix & shader cache location:** Choose a custom folder to store a game's prefix and shader cache together when adding a local game, downloading or importing a catalog game, or changing it later in **Game Settings** (with the choice to **Create New Prefix** or **Move Existing Prefix**).
+- **Automatic game compatibility rules:** Dolphin Launcher now checks for updated per-game compatibility rules and launch defaults in the background (with offline fallback), updating the **Launch** tab automatically while keeping your manual settings intact.
 
 ### Changed
 - **Faster installations with live extraction progress:** Proton builds, Steam Linux Runtime, add-ons, and launcher updates now extract faster and display live extraction progress bars.
 - **Lighter release binary & daily diagnostic logs:** Reduced the release package size while keeping full performance and all built-in assets intact, and added automatic daily rotating launcher logs for easier troubleshooting.
+- **Smarter launch defaults:** Your manual **Graphics API** (including **Auto**), **Wayland**, and launch argument choices always take priority over updated remote rules.
 
 ### Fixed
 - **Proton-Wineland & runtime archive extraction:** Fixed installation failures on archives containing system symlinks (such as `/etc/drirc`) and resolved progress bars that stayed stalled while extracting.
-- **Neverness to Everness (`NTE`) direct launch:** Fixed an issue where starting the game could open the official launcher instead of launching directly into the game with the overlay ready.
+- **Neverness to Everness (`NTE`) direct launch & language:** Fixed an issue where starting the game could open the official launcher instead of launching directly into the game with the overlay ready, and ensured the game defaults to English instead of falling back to Chinese on unsupported system locales.
 - **Uninstall prompts & cache notices:** Removed the duplicate confirmation question when uninstalling local runtime components (SteamRT, Proton, add-ons) and removed the stale offline/rate-limit notice banner.
 
 ## [0.17.0] - 2026-12-23
