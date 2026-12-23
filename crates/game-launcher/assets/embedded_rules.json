@@ -1,0 +1,138 @@
+{
+  "games": {
+    "endfield": {
+      "game_id": "endfield",
+      "prefix_symlinks": [
+        {
+          "count": 64,
+          "name_prefix": "HG_IL2CPP_MMAP",
+          "target_root": "dev_shm",
+          "user_dir_rel": "AppData/LocalLow"
+        }
+      ],
+      "runner_overrides": {
+        "dolphin_proton": {
+          "env": {
+            "DOLPHIN_PROTON_NO_STEAM_SHIM": "1"
+          }
+        }
+      }
+    },
+    "genshin": {
+      "env": {
+        "WINE_DISABLE_VULKAN_OPWR": "1"
+      },
+      "game_id": "genshin",
+      "runner_overrides": {
+        "dolphin_proton": {
+          "env": {
+            "DOLPHIN_PROTON_FORCE_STEAM_SHIM": "1",
+            "WINE_ENABLE_TIMEOUT_FIX": "1"
+          }
+        }
+      }
+    },
+    "gfl2": {
+      "defaults": {
+        "wayland": true
+      },
+      "game_id": "gfl2"
+    },
+    "hi3": {
+      "game_id": "hi3",
+      "runner_overrides": {
+        "dolphin_proton": {
+          "env": {
+            "DOLPHIN_PROTON_FORCE_STEAM_SHIM": "1"
+          }
+        }
+      }
+    },
+    "hsr": {
+      "game_id": "hsr",
+      "runner_overrides": {
+        "dolphin_proton": {
+          "env": {
+            "BLOCK_FIRST_REQ": "1",
+            "DOLPHIN_PROTON_FORCE_STEAM_SHIM": "1",
+            "STUB_WINTRUST": "1"
+          }
+        }
+      }
+    },
+    "nte": {
+      "env": {
+        "LANG": "en_US.UTF-8",
+        "LANGUAGE": "en_US:en",
+        "LC_ALL": "en_US.UTF-8"
+      },
+      "game_id": "nte",
+      "unset_env": [
+        "SteamAppId",
+        "SteamGameId",
+        "STEAM_COMPAT_APP_ID"
+      ]
+    },
+    "petit_planet": {
+      "defaults": {
+        "wayland": true
+      },
+      "game_id": "petit_planet",
+      "runner_overrides": {
+        "dolphin_proton": {
+          "env": {
+            "DOLPHIN_PROTON_FORCE_STEAM_SHIM": "1"
+          }
+        }
+      }
+    },
+    "wuwa": {
+      "dll_overrides": [
+        "KRSDKExternal.exe=d"
+      ],
+      "ensure_files": [
+        {
+          "create_rel": "ThirdParty/KrPcSdk_Global/KRSDKRes/KRSDKWebViewOSR/usebitmap.flag",
+          "if_exists_rel": "ThirdParty/KrPcSdk_Global/KRSDKRes/KRSDKWebViewOSR/KRWebClient.exe"
+        },
+        {
+          "create_rel": "ThirdParty/KrPcSdk_CN/KRSDKRes/KRSDKWebViewOSR/usebitmap.flag",
+          "if_exists_rel": "ThirdParty/KrPcSdk_CN/KRSDKRes/KRSDKWebViewOSR/KRWebClient.exe"
+        }
+      ],
+      "env": {
+        "STEAM_COMPAT_APP_ID": "3513350",
+        "SteamAppId": "3513350",
+        "SteamGameId": "3513350"
+      },
+      "game_id": "wuwa",
+      "runner_overrides": {
+        "dolphin_proton": {
+          "env": {
+            "DOLPHIN_PROTON_NO_STEAM_SHIM": "1"
+          }
+        }
+      },
+      "unset_env": [
+        "SteamOS",
+        "SteamDeck"
+      ]
+    },
+    "zzz": {
+      "env": {
+        "WINE_DISABLE_VULKAN_OPWR": "1"
+      },
+      "game_id": "zzz",
+      "runner_overrides": {
+        "dolphin_proton": {
+          "env": {
+            "DOLPHIN_PROTON_FORCE_STEAM_SHIM": "1"
+          }
+        }
+      }
+    }
+  },
+  "generated_at": "2026-12-23T22:24:43Z",
+  "schema_version": 1,
+  "source_commit": "4bee4aac7633994323cd8d3999aaf43f7b86e26a"
+}

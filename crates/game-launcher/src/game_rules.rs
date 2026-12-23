@@ -8,8 +8,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 
+use dolphin_domain::GraphicsApi;
+use serde::Deserialize;
+
+const EMBEDDED_RULES_JSON: &str = include_str!("../assets/embedded_rules.json");
+
 /// Maximum safe expansion count for a single [`PrefixSymlinkRule`] entry.
 pub const MAX_PREFIX_SYMLINK_EXPANSION: u16 = 256;
+
+/// Supported schema version for remote/embedded `bundle.json`.
+pub const RULES_BUNDLE_SCHEMA_VERSION: u32 = 1;
 
 /// Environment keys that `env_remove` must never strip from the launcher/runner contract.
 pub const PROTECTED_UNSET_ENV: &[&str] = &[
@@ -46,9 +54,37 @@ pub struct PrefixSymlinkRule {
     pub target_root: SymlinkTargetRoot,
 }
 
+/// Runner family identifier used to gate `runner_overrides.<key>` deltas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunnerKind {
+    DolphinProton,
+    GeProton,
+    ProtonCachyos,
+    DwProton,
+    Wine,
+    Other,
+}
+
+impl RunnerKind {
+    /// Returns the canonical key used in `runner_overrides`.
+    pub fn as_key(self) -> &'static str {
+        match self {
+            RunnerKind::DolphinProton => "dolphin_proton",
+            RunnerKind::GeProton => "ge_proton",
+            RunnerKind::ProtonCachyos => "proton_cachyos",
+            RunnerKind::DwProton => "dw_proton",
+            RunnerKind::Wine => "wine",
+            RunnerKind::Other => "other",
+        }
+    }
+}
+
 /// Evaluated compatibility rule bundle for a catalog game.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GameRuleEvaluation {
+    pub default_graphics_api: Option<GraphicsApi>,
+    pub default_wayland: Option<bool>,
+    pub launch_args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
     pub dll_overrides: Vec<String>,
@@ -56,89 +92,333 @@ pub struct GameRuleEvaluation {
     pub prefix_symlinks: Vec<PrefixSymlinkRule>,
 }
 
-/// Returns the single-source-of-truth compatibility rules for `game_id` (case-insensitive).
-pub fn evaluate_game_rules(game_id: &str) -> GameRuleEvaluation {
-    match game_id.trim().to_ascii_lowercase().as_str() {
-        "wuwa" => GameRuleEvaluation {
-            env: BTreeMap::from([
-                ("SteamGameId".to_string(), "3513350".to_string()),
-                ("SteamAppId".to_string(), "3513350".to_string()),
-                ("STEAM_COMPAT_APP_ID".to_string(), "3513350".to_string()),
-                ("DOLPHIN_PROTON_NO_STEAM_SHIM".to_string(), "1".to_string()),
-            ]),
-            unset_env: vec!["SteamOS".to_string(), "SteamDeck".to_string()],
-            dll_overrides: vec!["KRSDKExternal.exe=d".to_string()],
-            ensure_files: vec![
-                EnsureFileRule {
-                    if_exists_rel: PathBuf::from(
-                        "ThirdParty/KrPcSdk_Global/KRSDKRes/KRSDKWebViewOSR/KRWebClient.exe",
-                    ),
-                    create_rel: PathBuf::from(
-                        "ThirdParty/KrPcSdk_Global/KRSDKRes/KRSDKWebViewOSR/usebitmap.flag",
-                    ),
-                },
-                EnsureFileRule {
-                    if_exists_rel: PathBuf::from(
-                        "ThirdParty/KrPcSdk_CN/KRSDKRes/KRSDKWebViewOSR/KRWebClient.exe",
-                    ),
-                    create_rel: PathBuf::from(
-                        "ThirdParty/KrPcSdk_CN/KRSDKRes/KRSDKWebViewOSR/usebitmap.flag",
-                    ),
-                },
-            ],
-            prefix_symlinks: Vec::new(),
-        },
-        "hsr" | "hi3" | "petit_planet" => GameRuleEvaluation {
-            env: BTreeMap::from([(
-                "DOLPHIN_PROTON_FORCE_STEAM_SHIM".to_string(),
-                "1".to_string(),
-            )]),
-            ..GameRuleEvaluation::default()
-        },
-        "genshin" => GameRuleEvaluation {
-            env: BTreeMap::from([
-                ("WINE_ENABLE_TIMEOUT_FIX".to_string(), "1".to_string()),
-                ("WINE_DISABLE_VULKAN_OPWR".to_string(), "1".to_string()),
-                ("DOLPHIN_PROTON_FORCE_STEAM_SHIM".to_string(), "1".to_string()),
-            ]),
-            ..GameRuleEvaluation::default()
-        },
-        "zzz" => GameRuleEvaluation {
-            env: BTreeMap::from([
-                ("WINE_DISABLE_VULKAN_OPWR".to_string(), "1".to_string()),
-                ("DOLPHIN_PROTON_FORCE_STEAM_SHIM".to_string(), "1".to_string()),
-            ]),
-            ..GameRuleEvaluation::default()
-        },
-        "endfield" => GameRuleEvaluation {
-            env: BTreeMap::from([("DOLPHIN_PROTON_NO_STEAM_SHIM".to_string(), "1".to_string())]),
-            prefix_symlinks: vec![PrefixSymlinkRule {
-                user_dir_rel: PathBuf::from("AppData/LocalLow"),
-                name_prefix: "HG_IL2CPP_MMAP".to_string(),
-                count: Some(64),
-                target_root: SymlinkTargetRoot::DevShm,
-            }],
-            ..GameRuleEvaluation::default()
-        },
-        "nte" => GameRuleEvaluation {
-            // Official NTEGlobalGame.exe defaults to zh-cn when the host locale
-            // (e.g. id_ID) is absent from SupportLanguages in Config.ini.
-            env: BTreeMap::from([
-                ("LANG".to_string(), "en_US.UTF-8".to_string()),
-                ("LC_ALL".to_string(), "en_US.UTF-8".to_string()),
-                ("LANGUAGE".to_string(), "en_US:en".to_string()),
-            ]),
-            // Setting SteamAppId/SteamGameId/STEAM_COMPAT_APP_ID=0 breaks NTE's
-            // launcher<->game login IPC (global login never fires on Start).
-            unset_env: vec![
-                "SteamAppId".to_string(),
-                "SteamGameId".to_string(),
-                "STEAM_COMPAT_APP_ID".to_string(),
-            ],
-            ..GameRuleEvaluation::default()
-        },
-        _ => GameRuleEvaluation::default(),
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RuleDelta {
+    default_graphics_api: Option<GraphicsApi>,
+    default_wayland: Option<bool>,
+    launch_args: Vec<String>,
+    env: BTreeMap<String, String>,
+    unset_env: Vec<String>,
+    dll_overrides: Vec<String>,
+    ensure_files: Vec<EnsureFileRule>,
+    prefix_symlinks: Vec<PrefixSymlinkRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GameRuleEntry {
+    base: RuleDelta,
+    runner_overrides: BTreeMap<String, RuleDelta>,
+}
+
+/// Validated, immutable catalog of per-game compatibility rules loaded from
+/// either the embedded snapshot or a remote `rules-dist/bundle.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameRulesCatalog {
+    source_commit: Option<String>,
+    games: BTreeMap<String, GameRuleEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRulesBundle {
+    schema_version: u32,
+    #[serde(default)]
+    source_commit: Option<String>,
+    #[serde(default)]
+    games: BTreeMap<String, RawGameRule>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGameRule {
+    #[serde(default)]
+    defaults: Option<RawRuleDefaults>,
+    #[serde(default)]
+    launch_args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    unset_env: Vec<String>,
+    #[serde(default)]
+    dll_overrides: Vec<String>,
+    #[serde(default)]
+    ensure_files: Vec<RawEnsureFileRule>,
+    #[serde(default)]
+    prefix_symlinks: Vec<RawPrefixSymlinkRule>,
+    #[serde(default)]
+    runner_overrides: BTreeMap<String, RawRuleDelta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRuleDelta {
+    #[serde(default)]
+    defaults: Option<RawRuleDefaults>,
+    #[serde(default)]
+    launch_args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    unset_env: Vec<String>,
+    #[serde(default)]
+    dll_overrides: Vec<String>,
+    #[serde(default)]
+    ensure_files: Vec<RawEnsureFileRule>,
+    #[serde(default)]
+    prefix_symlinks: Vec<RawPrefixSymlinkRule>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRuleDefaults {
+    #[serde(default)]
+    graphics_api: Option<String>,
+    #[serde(default)]
+    wayland: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawEnsureFileRule {
+    if_exists_rel: String,
+    create_rel: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawPrefixSymlinkRule {
+    user_dir_rel: String,
+    name_prefix: String,
+    #[serde(default)]
+    count: Option<u16>,
+    target_root: String,
+}
+
+fn parse_optional_graphics_api(raw: Option<&str>) -> Option<GraphicsApi> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(GraphicsApi::Auto),
+        "dx11" => Some(GraphicsApi::Dx11),
+        "dx12" => Some(GraphicsApi::Dx12),
+        _ => None,
     }
+}
+
+fn validate_and_convert_delta(
+    ctx: &str,
+    defaults: Option<RawRuleDefaults>,
+    launch_args: Vec<String>,
+    env: BTreeMap<String, String>,
+    unset_env: Vec<String>,
+    dll_overrides: Vec<String>,
+    ensure_files: Vec<RawEnsureFileRule>,
+    prefix_symlinks: Vec<RawPrefixSymlinkRule>,
+) -> Result<RuleDelta, String> {
+    let (default_graphics_api, default_wayland) = match defaults {
+        Some(d) => (
+            parse_optional_graphics_api(d.graphics_api.as_deref()),
+            d.wayland,
+        ),
+        None => (None, None),
+    };
+
+    for (idx, arg) in launch_args.iter().enumerate() {
+        if arg.trim().is_empty() {
+            return Err(format!("{ctx}.launch_args[{idx}] must not be empty or whitespace"));
+        }
+    }
+
+    for (idx, key) in unset_env.iter().enumerate() {
+        let trimmed = key.trim();
+        if trimmed.is_empty() || trimmed.contains('=') || trimmed.contains('\0') {
+            return Err(format!("{ctx}.unset_env[{idx}] is invalid: {key:?}"));
+        }
+        if PROTECTED_UNSET_ENV.contains(&trimmed) {
+            return Err(format!(
+                "{ctx}.unset_env[{idx}] forbids protected env var {trimmed:?}"
+            ));
+        }
+    }
+
+    let mut validated_ensure = Vec::with_capacity(ensure_files.len());
+    for (idx, entry) in ensure_files.into_iter().enumerate() {
+        let if_exists = PathBuf::from(&entry.if_exists_rel);
+        let create = PathBuf::from(&entry.create_rel);
+        if is_safe_relative_path(&if_exists).is_none() || entry.if_exists_rel.contains('\\') {
+            return Err(format!(
+                "{ctx}.ensure_files[{idx}].if_exists_rel is unsafe: {:?}",
+                entry.if_exists_rel
+            ));
+        }
+        if is_safe_relative_path(&create).is_none() || entry.create_rel.contains('\\') {
+            return Err(format!(
+                "{ctx}.ensure_files[{idx}].create_rel is unsafe: {:?}",
+                entry.create_rel
+            ));
+        }
+        validated_ensure.push(EnsureFileRule {
+            if_exists_rel: if_exists,
+            create_rel: create,
+        });
+    }
+
+    let mut validated_symlinks = Vec::with_capacity(prefix_symlinks.len());
+    for (idx, entry) in prefix_symlinks.into_iter().enumerate() {
+        let user_dir_rel = PathBuf::from(&entry.user_dir_rel);
+        if is_safe_user_dir_rel(&user_dir_rel).is_none() {
+            return Err(format!(
+                "{ctx}.prefix_symlinks[{idx}].user_dir_rel is unsafe: {:?}",
+                entry.user_dir_rel
+            ));
+        }
+        if !is_safe_single_name(&entry.name_prefix) {
+            return Err(format!(
+                "{ctx}.prefix_symlinks[{idx}].name_prefix is unsafe: {:?}",
+                entry.name_prefix
+            ));
+        }
+        if let Some(count) = entry.count
+            && (count == 0 || count > MAX_PREFIX_SYMLINK_EXPANSION)
+        {
+            return Err(format!(
+                "{ctx}.prefix_symlinks[{idx}].count out of range 1..={MAX_PREFIX_SYMLINK_EXPANSION}: {count}"
+            ));
+        }
+        let target_root = match entry.target_root.as_str() {
+            "dev_shm" => SymlinkTargetRoot::DevShm,
+            other => {
+                return Err(format!(
+                    "{ctx}.prefix_symlinks[{idx}].target_root is not whitelisted: {other:?}"
+                ));
+            }
+        };
+        validated_symlinks.push(PrefixSymlinkRule {
+            user_dir_rel,
+            name_prefix: entry.name_prefix,
+            count: entry.count,
+            target_root,
+        });
+    }
+
+    Ok(RuleDelta {
+        default_graphics_api,
+        default_wayland,
+        launch_args,
+        env,
+        unset_env,
+        dll_overrides,
+        ensure_files: validated_ensure,
+        prefix_symlinks: validated_symlinks,
+    })
+}
+
+fn push_unique<T: PartialEq + Clone>(target: &mut Vec<T>, items: &[T]) {
+    for item in items {
+        if !target.contains(item) {
+            target.push(item.clone());
+        }
+    }
+}
+
+impl RuleDelta {
+    fn apply_into(&self, eval: &mut GameRuleEvaluation) {
+        if let Some(api) = self.default_graphics_api {
+            eval.default_graphics_api = Some(api);
+        }
+        if let Some(wayland) = self.default_wayland {
+            eval.default_wayland = Some(wayland);
+        }
+        push_unique(&mut eval.launch_args, &self.launch_args);
+        for (k, v) in &self.env {
+            eval.env.insert(k.clone(), v.clone());
+        }
+        push_unique(&mut eval.unset_env, &self.unset_env);
+        push_unique(&mut eval.dll_overrides, &self.dll_overrides);
+        push_unique(&mut eval.ensure_files, &self.ensure_files);
+        push_unique(&mut eval.prefix_symlinks, &self.prefix_symlinks);
+    }
+}
+
+impl GameRulesCatalog {
+    /// Returns the compile-time embedded fallback snapshot.
+    pub fn embedded() -> Self {
+        Self::from_bundle_json(EMBEDDED_RULES_JSON)
+            .expect("embedded_rules.json must always be a valid schema_version 1 bundle")
+    }
+
+    /// Parses and validates a `bundle.json` payload fail-closed while tolerating
+    /// additive unknown JSON fields, unknown `runner_overrides` keys, and unknown
+    /// optional `defaults.graphics_api` values.
+    pub fn from_bundle_json(raw: &str) -> Result<Self, String> {
+        let bundle: RawRulesBundle =
+            serde_json::from_str(raw).map_err(|err| format!("invalid rules bundle JSON: {err}"))?;
+        if bundle.schema_version != RULES_BUNDLE_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported rules bundle schema_version {} (expected {RULES_BUNDLE_SCHEMA_VERSION})",
+                bundle.schema_version
+            ));
+        }
+
+        let mut games = BTreeMap::new();
+        for (game_id, raw_game) in bundle.games {
+            let key = game_id.trim().to_ascii_lowercase();
+            let base = validate_and_convert_delta(
+                &format!("games.{key}"),
+                raw_game.defaults,
+                raw_game.launch_args,
+                raw_game.env,
+                raw_game.unset_env,
+                raw_game.dll_overrides,
+                raw_game.ensure_files,
+                raw_game.prefix_symlinks,
+            )?;
+            let mut runner_overrides = BTreeMap::new();
+            for (runner_key, raw_delta) in raw_game.runner_overrides {
+                let delta = validate_and_convert_delta(
+                    &format!("games.{key}.runner_overrides.{runner_key}"),
+                    raw_delta.defaults,
+                    raw_delta.launch_args,
+                    raw_delta.env,
+                    raw_delta.unset_env,
+                    raw_delta.dll_overrides,
+                    raw_delta.ensure_files,
+                    raw_delta.prefix_symlinks,
+                )?;
+                runner_overrides.insert(runner_key.trim().to_ascii_lowercase(), delta);
+            }
+            games.insert(
+                key,
+                GameRuleEntry {
+                    base,
+                    runner_overrides,
+                },
+            );
+        }
+
+        Ok(Self {
+            source_commit: bundle.source_commit,
+            games,
+        })
+    }
+
+    /// Evaluates compatibility rules and defaults for `game_id` (case-insensitive)
+    /// and merges `runner_overrides.<runner>` when present.
+    pub fn evaluate(&self, game_id: &str, runner: RunnerKind) -> GameRuleEvaluation {
+        let key = game_id.trim().to_ascii_lowercase();
+        let Some(entry) = self.games.get(&key) else {
+            return GameRuleEvaluation::default();
+        };
+        let mut eval = GameRuleEvaluation::default();
+        entry.base.apply_into(&mut eval);
+        if let Some(delta) = entry.runner_overrides.get(runner.as_key()) {
+            delta.apply_into(&mut eval);
+        }
+        eval
+    }
+
+    /// Returns the optional git commit SHA embedded in the bundle metadata.
+    pub fn source_commit(&self) -> Option<&str> {
+        self.source_commit.as_deref()
+    }
+}
+
+/// Returns the single-source-of-truth compatibility rules for `game_id` (case-insensitive)
+/// from the embedded snapshot targeting `RunnerKind::DolphinProton`.
+pub fn evaluate_game_rules(game_id: &str) -> GameRuleEvaluation {
+    GameRulesCatalog::embedded().evaluate(game_id, RunnerKind::DolphinProton)
 }
 
 fn normalize_dll_key(raw: &str) -> String {
@@ -798,5 +1078,94 @@ mod tests {
             0
         );
         assert!(!outside.join("ESCAPED").exists());
+    }
+
+    #[test]
+    fn embedded_catalog_matches_all_migrated_catalog_rules_and_runner_overrides() {
+        let catalog = GameRulesCatalog::embedded();
+
+        let hsr_dp = catalog.evaluate("hsr", RunnerKind::DolphinProton);
+        assert_eq!(hsr_dp.env.get("BLOCK_FIRST_REQ").map(String::as_str), Some("1"));
+        assert_eq!(hsr_dp.env.get("STUB_WINTRUST").map(String::as_str), Some("1"));
+        assert_eq!(
+            hsr_dp
+                .env
+                .get("DOLPHIN_PROTON_FORCE_STEAM_SHIM")
+                .map(String::as_str),
+            Some("1")
+        );
+
+        let hsr_ge = catalog.evaluate("hsr", RunnerKind::GeProton);
+        assert!(!hsr_ge.env.contains_key("BLOCK_FIRST_REQ"));
+        assert!(!hsr_ge.env.contains_key("STUB_WINTRUST"));
+        assert!(!hsr_ge.env.contains_key("DOLPHIN_PROTON_FORCE_STEAM_SHIM"));
+
+        let wuwa_ge = catalog.evaluate("wuwa", RunnerKind::GeProton);
+        assert_eq!(wuwa_ge.env.get("SteamGameId").map(String::as_str), Some("3513350"));
+        assert!(!wuwa_ge.env.contains_key("DOLPHIN_PROTON_NO_STEAM_SHIM"));
+
+        let pp_ge = catalog.evaluate("petit_planet", RunnerKind::GeProton);
+        assert_eq!(pp_ge.default_wayland, Some(true));
+
+        let gfl2_ge = catalog.evaluate("gfl2", RunnerKind::GeProton);
+        assert_eq!(gfl2_ge.default_wayland, Some(true));
+
+        let genshin_ge = catalog.evaluate("genshin", RunnerKind::GeProton);
+        assert_eq!(
+            genshin_ge
+                .env
+                .get("WINE_DISABLE_VULKAN_OPWR")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert!(!genshin_ge.env.contains_key("WINE_ENABLE_TIMEOUT_FIX"));
+    }
+
+    #[test]
+    fn from_bundle_json_rejects_whole_bundle_on_schema_or_security_violation() {
+        let bad_payloads = [
+            r#"{"schema_version": 2, "games": {}}"#,
+            r#"{"schema_version": 1, "games": {"wuwa": {"game_id": "wuwa", "unset_env": ["WINEPREFIX"]}}}"#,
+            r#"{"schema_version": 1, "games": {"wuwa": {"game_id": "wuwa", "ensure_files": [{"if_exists_rel": "ok", "create_rel": "../evil"}]}}}"#,
+            r#"{"schema_version": 1, "games": {"endfield": {"game_id": "endfield", "prefix_symlinks": [{"user_dir_rel": "AppData", "name_prefix": "X", "count": 257, "target_root": "dev_shm"}]}}}"#,
+            r#"{"schema_version": 1, "games": {"endfield": {"game_id": "endfield", "prefix_symlinks": [{"user_dir_rel": "AppData", "name_prefix": "X", "target_root": "tmp"}]}}}"#,
+            r#"{"schema_version": 1, "games": {"wuwa": {"game_id": "wuwa", "launch_args": ["  "]}}}"#,
+        ];
+        for raw in bad_payloads {
+            assert!(
+                GameRulesCatalog::from_bundle_json(raw).is_err(),
+                "expected rejection for payload: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_bundle_json_ignores_unknown_fields_runner_keys_and_graphics_api_values() {
+        let raw = r#"{
+            "schema_version": 1,
+            "source_commit": "abc123",
+            "extra_top_level": true,
+            "games": {
+                "wuwa": {
+                    "game_id": "wuwa",
+                    "notes": "forward compatible field",
+                    "defaults": {
+                        "graphics_api": "vulkan",
+                        "wayland": true
+                    },
+                    "runner_overrides": {
+                        "proton_future": {
+                            "env": {"FUTURE": "1"}
+                        }
+                    }
+                }
+            }
+        }"#;
+        let catalog = GameRulesCatalog::from_bundle_json(raw).expect("should parse forward-compat bundle");
+        assert_eq!(catalog.source_commit(), Some("abc123"));
+        let eval = catalog.evaluate("wuwa", RunnerKind::DolphinProton);
+        assert_eq!(eval.default_graphics_api, None);
+        assert_eq!(eval.default_wayland, Some(true));
+        assert!(!eval.env.contains_key("FUTURE"));
     }
 }
