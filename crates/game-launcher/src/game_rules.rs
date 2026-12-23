@@ -120,6 +120,23 @@ pub fn evaluate_game_rules(game_id: &str) -> GameRuleEvaluation {
             }],
             ..GameRuleEvaluation::default()
         },
+        "nte" => GameRuleEvaluation {
+            // Official NTEGlobalGame.exe defaults to zh-cn when the host locale
+            // (e.g. id_ID) is absent from SupportLanguages in Config.ini.
+            env: BTreeMap::from([
+                ("LANG".to_string(), "en_US.UTF-8".to_string()),
+                ("LC_ALL".to_string(), "en_US.UTF-8".to_string()),
+                ("LANGUAGE".to_string(), "en_US:en".to_string()),
+            ]),
+            // Setting SteamAppId/SteamGameId/STEAM_COMPAT_APP_ID=0 breaks NTE's
+            // launcher<->game login IPC (global login never fires on Start).
+            unset_env: vec![
+                "SteamAppId".to_string(),
+                "SteamGameId".to_string(),
+                "STEAM_COMPAT_APP_ID".to_string(),
+            ],
+            ..GameRuleEvaluation::default()
+        },
         _ => GameRuleEvaluation::default(),
     }
 }
@@ -628,6 +645,15 @@ mod tests {
         assert_eq!(endfield.prefix_symlinks.len(), 1);
         assert_eq!(endfield.prefix_symlinks[0].count, Some(64));
         assert_eq!(endfield.prefix_symlinks[0].name_prefix, "HG_IL2CPP_MMAP");
+
+        let nte = evaluate_game_rules("NTE");
+        assert_eq!(nte.env.get("LANG").map(String::as_str), Some("en_US.UTF-8"));
+        assert_eq!(nte.env.get("LC_ALL").map(String::as_str), Some("en_US.UTF-8"));
+        assert_eq!(nte.env.get("LANGUAGE").map(String::as_str), Some("en_US:en"));
+        assert_eq!(
+            nte.unset_env,
+            vec!["SteamAppId", "SteamGameId", "STEAM_COMPAT_APP_ID"]
+        );
 
         assert_eq!(evaluate_game_rules("unknown"), GameRuleEvaluation::default());
     }
