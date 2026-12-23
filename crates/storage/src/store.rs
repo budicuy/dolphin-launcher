@@ -596,13 +596,40 @@ impl PersistedInstallSettings {
     /// Resolves effective `enable_wayland`, migrating legacy `local_runtime.enable_wayland`
     /// or falling back to [`dolphin_domain::default_enable_wayland_for_game`].
     pub fn resolved_enable_wayland(&self, game_id: &str) -> bool {
+        self.resolved_enable_wayland_with_default(game_id, None)
+    }
+
+    /// Resolves effective `enable_wayland` with an optional rule default.
+    /// Explicit user override (`enable_wayland: Some(...)`) always wins.
+    pub fn resolved_enable_wayland_with_default(
+        &self,
+        game_id: &str,
+        rule_default: Option<bool>,
+    ) -> bool {
         self.enable_wayland.unwrap_or_else(|| {
             if self.local_runtime.enable_wayland {
                 true
             } else {
-                dolphin_domain::default_enable_wayland_for_game(game_id)
+                rule_default
+                    .unwrap_or_else(|| dolphin_domain::default_enable_wayland_for_game(game_id))
             }
         })
+    }
+
+    /// Resolves effective `graphics_api` with an optional rule default.
+    /// Empty string (`""`) follows the rule default; explicit `"auto"`, `"dx11"`, or `"dx12"` wins.
+    pub fn resolved_graphics_api_with_default(
+        &self,
+        game_id: &str,
+        rule_default: Option<GraphicsApi>,
+    ) -> GraphicsApi {
+        if !game_id.trim().is_empty() && !dolphin_domain::supports_graphics_api_switch(game_id) {
+            return GraphicsApi::Auto;
+        }
+        if self.graphics_api.trim().is_empty() {
+            return rule_default.unwrap_or(GraphicsApi::Auto);
+        }
+        GraphicsApi::from_str_lossy(&self.graphics_api)
     }
 
     pub fn to_domain(&self, install_id: &str, executable_path: &str) -> InstallSettings {
@@ -615,6 +642,17 @@ impl PersistedInstallSettings {
         game_id: &str,
         executable_path: &str,
     ) -> InstallSettings {
+        self.to_domain_for_game_with_defaults(install_id, game_id, executable_path, None, None)
+    }
+
+    pub fn to_domain_for_game_with_defaults(
+        &self,
+        install_id: &str,
+        game_id: &str,
+        executable_path: &str,
+        rule_default_wayland: Option<bool>,
+        rule_default_graphics_api: Option<GraphicsApi>,
+    ) -> InstallSettings {
         InstallSettings {
             install_id: install_id.to_string(),
             executable_path: executable_path.to_string(),
@@ -625,9 +663,11 @@ impl PersistedInstallSettings {
             enable_gamemode: self.gamemode,
             enable_gamescope: self.gamescope,
             gamescope_args: self.gamescope_args.clone(),
-            enable_wayland: self.resolved_enable_wayland(game_id),
+            enable_wayland: self
+                .resolved_enable_wayland_with_default(game_id, rule_default_wayland),
             wuwa_quality: WuwaQualityTier::from_str_lossy(&self.wuwa_quality),
-            graphics_api: GraphicsApi::from_str_lossy(&self.graphics_api),
+            graphics_api: self
+                .resolved_graphics_api_with_default(game_id, rule_default_graphics_api),
             shader_cache_size_gb: dolphin_domain::normalize_shader_cache_size_gb(
                 self.shader_cache_size_gb,
             ),
@@ -1421,5 +1461,48 @@ mod tests {
         let omitted_val =
             serde_json::to_value(PersistedInstallSettings::default()).expect("to_value");
         assert!(omitted_val.get("enable_wayland").is_none());
+    }
+
+    #[test]
+    fn persisted_settings_respects_rule_defaults_and_explicit_user_overrides() {
+        let unset = PersistedInstallSettings::default();
+        assert_eq!(
+            unset.resolved_graphics_api_with_default("wuwa", Some(GraphicsApi::Dx11)),
+            GraphicsApi::Dx11
+        );
+        assert_eq!(
+            unset.resolved_graphics_api_with_default("hsr", Some(GraphicsApi::Dx11)),
+            GraphicsApi::Auto
+        );
+        assert!(unset.resolved_enable_wayland_with_default("wuwa", Some(true)));
+        assert!(!unset.resolved_enable_wayland_with_default("wuwa", Some(false)));
+
+        let mut explicit_auto = PersistedInstallSettings::default();
+        explicit_auto.graphics_api = "auto".to_string();
+        assert_eq!(
+            explicit_auto.resolved_graphics_api_with_default("wuwa", Some(GraphicsApi::Dx11)),
+            GraphicsApi::Auto
+        );
+
+        let mut explicit_dx12 = PersistedInstallSettings::default();
+        explicit_dx12.graphics_api = "dx12".to_string();
+        assert_eq!(
+            explicit_dx12.resolved_graphics_api_with_default("wuwa", Some(GraphicsApi::Dx11)),
+            GraphicsApi::Dx12
+        );
+
+        let mut explicit_no_wayland = PersistedInstallSettings::default();
+        explicit_no_wayland.enable_wayland = Some(false);
+        assert!(!explicit_no_wayland.resolved_enable_wayland_with_default("wuwa", Some(true)));
+
+        let domain = unset.to_domain_for_game_with_defaults(
+            "wuwa-1",
+            "wuwa",
+            "/exe",
+            Some(true),
+            Some(GraphicsApi::Dx11),
+        );
+        assert!(domain.enable_wayland);
+        assert_eq!(domain.graphics_api, GraphicsApi::Dx11);
     }
 }

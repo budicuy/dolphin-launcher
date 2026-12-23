@@ -89,6 +89,10 @@ pub struct StartupSyncState {
     pub cached_app_update_available: bool,
     #[serde(default)]
     pub cached_app_is_channel_switch: bool,
+    #[serde(default)]
+    pub last_game_rules_check_unix: u64,
+    #[serde(default)]
+    pub cached_game_rules_etag: Option<String>,
 }
 
 /// Manages persistent sync-TTL state under `<cache_dir>/startup-cache-state.json`.
@@ -175,6 +179,30 @@ impl StartupSyncCache {
             return true;
         }
         now_s.saturating_sub(self.state.last_proton_check_unix) >= UPDATE_CHECK_CACHE_TTL_SECS
+    }
+
+    /// Returns `true` if cached game rules are missing, never synced, or older than [`UPDATE_CHECK_CACHE_TTL_SECS`].
+    pub fn should_sync_game_rules(&self, has_cached_file: bool, now_s: u64) -> bool {
+        if !has_cached_file || self.state.last_game_rules_check_unix == 0 {
+            return true;
+        }
+        now_s.saturating_sub(self.state.last_game_rules_check_unix) >= UPDATE_CHECK_CACHE_TTL_SECS
+    }
+
+    /// Returns the cached HTTP `ETag` for the remote game rules bundle, if any.
+    pub fn cached_game_rules_etag(&self) -> Option<&str> {
+        self.state.cached_game_rules_etag.as_deref()
+    }
+
+    /// Records a successful game rules sync (`200 OK` or `304 Not Modified`).
+    pub fn mark_game_rules_synced(&mut self, etag: Option<String>, now_s: u64) {
+        self.state.last_game_rules_check_unix = now_s;
+        if let Some(tag) = etag {
+            let trimmed = tag.trim();
+            if !trimmed.is_empty() {
+                self.state.cached_game_rules_etag = Some(trimmed.to_string());
+            }
+        }
     }
 
     /// Returns `true` if Dolphin Launcher update check is missing, mismatched for the given
@@ -618,5 +646,23 @@ mod tests {
                 .and_then(|e| e.download_size_bytes),
             None
         );
+    }
+
+    #[test]
+    fn game_rules_sync_ttl_and_etag_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cache = StartupSyncCache::load(tmp.path());
+        assert!(cache.should_sync_game_rules(false, 1000));
+        assert!(cache.should_sync_game_rules(true, 1000));
+        assert_eq!(cache.cached_game_rules_etag(), None);
+
+        cache.mark_game_rules_synced(Some("\"abc\"".to_string()), 1000);
+        cache.save().unwrap();
+
+        let reloaded = StartupSyncCache::load(tmp.path());
+        assert!(!reloaded.should_sync_game_rules(true, 1000 + 899));
+        assert!(reloaded.should_sync_game_rules(false, 1000 + 10));
+        assert!(reloaded.should_sync_game_rules(true, 1000 + 900));
+        assert_eq!(reloaded.cached_game_rules_etag(), Some("\"abc\""));
     }
 }
