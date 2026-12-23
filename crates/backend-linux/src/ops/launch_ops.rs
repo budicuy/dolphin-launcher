@@ -415,14 +415,19 @@ impl LinuxBackend {
             for (k, v) in user_pairs {
                 env_map.insert(k, v);
             }
-            let enable_wayland = inst.settings.resolved_enable_wayland(&inst.game_id);
+            let runner_kind = detect_runner_kind(&proton_path);
+            let rule_eval = inner
+                .current_game_rules()
+                .evaluate(&inst.game_id, runner_kind);
+            let enable_wayland = inst
+                .settings
+                .resolved_enable_wayland_with_default(&inst.game_id, rule_eval.default_wayland);
             let host_wayland = std::env::var("WAYLAND_DISPLAY").ok();
             let effective_wayland =
                 should_inject_wayland(enable_wayland, &env_map, host_wayland.as_deref());
             if effective_wayland {
                 set_env_if_absent(&mut env_map, "PROTON_ENABLE_WAYLAND", "1");
             }
-            let rule_eval = dolphin_game_launcher::game_rules::evaluate_game_rules(&inst.game_id);
             let env_remove =
                 dolphin_game_launcher::game_rules::apply_game_rule_env(&rule_eval, &mut env_map);
             if inst.settings.dolphin_hud {
@@ -448,9 +453,12 @@ impl LinuxBackend {
             let env_pairs: Vec<(String, String)> = env_map.into_iter().collect();
 
             let raw_user_args = parse_launch_args(&inst.settings.launch_args)?;
-            let configured_api =
-                dolphin_domain::GraphicsApi::from_str_lossy(&inst.settings.graphics_api);
+            let configured_api = inst.settings.resolved_graphics_api_with_default(
+                &inst.game_id,
+                rule_eval.default_graphics_api,
+            );
             let (user_args, forced_dx11_for_xxmi) = resolve_effective_launch_args(
+                rule_eval.launch_args.clone(),
                 raw_user_args,
                 &inst.game_id,
                 configured_api,
@@ -829,10 +837,44 @@ impl LinuxBackend {
     }
 }
 
-/// Resolves effective game launch args with `GraphicsApi` selection, deduplicating conflicting
-/// manual DX flags, and enforcing DX11 when XXMI is active on `wuwa` or `endfield`.
+/// Detects the runner family for `runner_overrides.<key>` gating.
+pub(crate) fn detect_runner_kind(
+    runner_root: &Path,
+) -> dolphin_game_launcher::game_rules::RunnerKind {
+    use dolphin_game_launcher::game_rules::RunnerKind;
+
+    if runner_root.join("dolphin-native.json").is_file() {
+        return RunnerKind::DolphinProton;
+    }
+    let lower = runner_root.to_string_lossy().to_ascii_lowercase();
+    if lower.contains("dolphin-proton") {
+        RunnerKind::DolphinProton
+    } else if lower.contains("ge-proton") {
+        RunnerKind::GeProton
+    } else if lower.contains("cachyos") {
+        RunnerKind::ProtonCachyos
+    } else if lower.contains("dw-proton") {
+        RunnerKind::DwProton
+    } else if lower.contains("wine") {
+        RunnerKind::Wine
+    } else {
+        RunnerKind::Other
+    }
+}
+
+fn is_dx_api_flag(arg: &str) -> bool {
+    matches!(
+        arg.trim().to_ascii_lowercase().as_str(),
+        "-dx11" | "-dx12" | "-d3d11" | "-d3d12" | "-force-d3d11" | "-force-d3d12"
+    )
+}
+
+/// Resolves effective game launch args by merging `rule_args` and `user_args` (`User > Rule`),
+/// deduplicating conflicting DX flags (including when user manually supplies a DX flag under
+/// `GraphicsApi::Auto`), and enforcing DX11 when XXMI is active on `wuwa` or `endfield`.
 /// Returns `(args, forced_dx11_for_xxmi)`.
 pub(crate) fn resolve_effective_launch_args(
+    rule_args: Vec<String>,
     user_args: Vec<String>,
     game_id: &str,
     configured_api: dolphin_domain::GraphicsApi,
@@ -847,7 +889,27 @@ pub(crate) fn resolve_effective_launch_args(
         configured_api
     };
     let forced_notice = enforce_dx11 && configured_api != dolphin_domain::GraphicsApi::Dx11;
-    let resolved = dolphin_domain::apply_graphics_api_to_args(user_args, game_id, effective_api);
+
+    let user_has_dx_flag = user_args.iter().any(|a| is_dx_api_flag(a));
+    let mut merged = Vec::with_capacity(rule_args.len() + user_args.len());
+    for arg in rule_args {
+        if effective_api == dolphin_domain::GraphicsApi::Auto
+            && user_has_dx_flag
+            && is_dx_api_flag(&arg)
+        {
+            continue;
+        }
+        if !merged.contains(&arg) {
+            merged.push(arg);
+        }
+    }
+    for arg in user_args {
+        if !merged.contains(&arg) {
+            merged.push(arg);
+        }
+    }
+
+    let resolved = dolphin_domain::apply_graphics_api_to_args(merged, game_id, effective_api);
     (resolved, forced_notice)
 }
 
@@ -2035,6 +2097,7 @@ mod tests {
     #[test]
     fn resolve_effective_launch_args_applies_graphics_api_and_deduplicates_manual_flags() {
         let (wuwa_args, forced_wuwa) = super::resolve_effective_launch_args(
+            vec![],
             vec!["-dx12".into(), "-windowed".into()],
             "wuwa",
             dolphin_domain::GraphicsApi::Dx11,
@@ -2044,6 +2107,7 @@ mod tests {
         assert_eq!(wuwa_args, vec!["-windowed".to_string(), "-dx11".to_string()]);
 
         let (ef_args, forced_ef) = super::resolve_effective_launch_args(
+            vec![],
             vec!["-force-d3d12".into()],
             "endfield",
             dolphin_domain::GraphicsApi::Dx11,
@@ -2056,6 +2120,7 @@ mod tests {
     #[test]
     fn resolve_effective_launch_args_forces_dx11_when_xxmi_enabled_on_wuwa_and_endfield() {
         let (wuwa_args, forced_wuwa) = super::resolve_effective_launch_args(
+            vec![],
             vec!["-windowed".into()],
             "wuwa",
             dolphin_domain::GraphicsApi::Dx12,
@@ -2066,12 +2131,101 @@ mod tests {
 
         let (ef_args, forced_ef) = super::resolve_effective_launch_args(
             vec![],
+            vec![],
             "endfield",
             dolphin_domain::GraphicsApi::Dx12,
             true,
         );
         assert!(forced_ef);
         assert_eq!(ef_args, vec!["-force-d3d11".to_string()]);
+    }
+
+    #[test]
+    fn detect_runner_kind_identifies_dolphin_proton_and_third_party_runners() {
+        use dolphin_game_launcher::game_rules::RunnerKind;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dp_dir = tmp.path().join("custom-runner");
+        std::fs::create_dir_all(&dp_dir).unwrap();
+        std::fs::write(dp_dir.join("dolphin-native.json"), b"{}").unwrap();
+        assert_eq!(super::detect_runner_kind(&dp_dir), RunnerKind::DolphinProton);
+
+        assert_eq!(
+            super::detect_runner_kind(Path::new("/opt/GE-Proton9-20")),
+            RunnerKind::GeProton
+        );
+        assert_eq!(
+            super::detect_runner_kind(Path::new("/opt/proton-cachyos-11")),
+            RunnerKind::ProtonCachyos
+        );
+        assert_eq!(
+            super::detect_runner_kind(Path::new("/opt/dw-proton-10")),
+            RunnerKind::DwProton
+        );
+        assert_eq!(
+            super::detect_runner_kind(Path::new("/opt/custom-unknown-runner")),
+            RunnerKind::Other
+        );
+    }
+
+    #[test]
+    fn resolve_effective_launch_args_merges_rule_and_user_args_and_honors_user_dx_override() {
+        // Review Focus #1: rule -dx11 stripped when user supplies -dx12 under Auto
+        let (merged_auto, forced_auto) = super::resolve_effective_launch_args(
+            vec!["-popupwindow".into(), "-dx11".into()],
+            vec!["-dx12".into()],
+            "wuwa",
+            dolphin_domain::GraphicsApi::Auto,
+            false,
+        );
+        assert!(!forced_auto);
+        assert_eq!(
+            merged_auto,
+            vec!["-popupwindow".to_string(), "-dx12".to_string()]
+        );
+
+        let (dx11_args, _) = super::resolve_effective_launch_args(
+            vec!["-popupwindow".into()],
+            vec![],
+            "wuwa",
+            dolphin_domain::GraphicsApi::Dx11,
+            false,
+        );
+        assert_eq!(
+            dx11_args,
+            vec!["-popupwindow".to_string(), "-dx11".to_string()]
+        );
+
+        let (dx12_args, _) = super::resolve_effective_launch_args(
+            vec!["-dx11".into()],
+            vec![],
+            "wuwa",
+            dolphin_domain::GraphicsApi::Dx12,
+            false,
+        );
+        assert_eq!(dx12_args, vec!["-dx12".to_string()]);
+
+        let (dedup_args, _) = super::resolve_effective_launch_args(
+            vec!["-popupwindow".into()],
+            vec!["-popupwindow".into(), "-windowed".into()],
+            "wuwa",
+            dolphin_domain::GraphicsApi::Auto,
+            false,
+        );
+        assert_eq!(
+            dedup_args,
+            vec!["-popupwindow".to_string(), "-windowed".to_string()]
+        );
+
+        let (xxmi_args, xxmi_forced) = super::resolve_effective_launch_args(
+            vec!["-dx12".into()],
+            vec![],
+            "wuwa",
+            dolphin_domain::GraphicsApi::Dx12,
+            true,
+        );
+        assert!(xxmi_forced);
+        assert_eq!(xxmi_args, vec!["-dx11".to_string()]);
     }
 
     #[test]
@@ -2109,7 +2263,8 @@ mod tests {
         let mut hsr = std::collections::BTreeMap::new();
         hsr.insert("WINEDLLOVERRIDES".into(), "foo=n".into());
         let _ = apply_game_rule_env(&evaluate_game_rules("hsr"), &mut hsr);
-        assert!(!hsr.contains_key("STUB_WINTRUST"));
+        assert_eq!(hsr.get("BLOCK_FIRST_REQ").map(String::as_str), Some("1"));
+        assert_eq!(hsr.get("STUB_WINTRUST").map(String::as_str), Some("1"));
         assert_eq!(hsr.get("WINEDLLOVERRIDES").map(String::as_str), Some("foo=n"));
         assert_eq!(hsr.get("DOLPHIN_PROTON_FORCE_STEAM_SHIM").map(String::as_str), Some("1"));
 
