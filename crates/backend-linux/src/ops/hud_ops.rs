@@ -1211,9 +1211,7 @@ pub(crate) async fn run_hud_delete(
         for inst in &mut guard.installs {
             if inst.settings.dolphin_hud {
                 inst.settings.dolphin_hud = false;
-                let domain_settings =
-                    inst.settings
-                        .to_domain_for_game(&inst.id, &inst.game_id, &inst.executable_path);
+                let domain_settings = inner.resolve_install_settings(inst);
                 changed.push((inst.id.clone(), domain_settings));
             }
         }

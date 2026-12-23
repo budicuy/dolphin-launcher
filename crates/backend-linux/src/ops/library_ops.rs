@@ -143,8 +143,7 @@ impl LinuxBackend {
                     installs.push(card);
                     settings_map.insert(
                         inst.id.clone(),
-                        inst.settings
-                            .to_domain_for_game(&inst.id, &inst.game_id, &inst.executable_path),
+                        inner.resolve_install_settings(inst),
                     );
                     let mut details = inst.to_details(Some(latest));
                     apply_cached_media_to_details(&mut details, &inner.media_cache);
@@ -735,11 +734,7 @@ impl LinuxBackend {
                 let is_selected = guard.selected_install_id.as_deref() == Some(&id);
                 let mut new_details = install.to_details(Some(install.installed_version.clone()));
                 apply_cached_media_to_details(&mut new_details, &inner.media_cache);
-                let install_settings = install.settings.to_domain_for_game(
-                    &id,
-                    &install.game_id,
-                    &install.executable_path,
-                );
+                let install_settings = inner.resolve_install_settings(&install);
                 let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
                 (id, cards, new_details, is_selected, install_settings, prefixes)
             };
@@ -938,11 +933,7 @@ impl LinuxBackend {
                         opt_tier.map(|t| t.as_str().to_string()).unwrap_or_default();
                 }
                 if let Some(api) = patch.graphics_api {
-                    inst.settings.graphics_api = if api == dolphin_domain::GraphicsApi::Auto {
-                        String::new()
-                    } else {
-                        api.as_str().to_string()
-                    };
+                    inst.settings.graphics_api = api.as_str().to_string();
                 }
                 if let Some(gb) = patch.shader_cache_size_gb {
                     inst.settings.shader_cache_size_gb =
@@ -994,11 +985,7 @@ impl LinuxBackend {
                     inst.settings.local_runtime.enable_wayland = b;
                 }
 
-                let updated = inst.settings.to_domain_for_game(
-                    &inst.id,
-                    &inst.game_id,
-                    &inst.executable_path,
-                );
+                let updated = inner.resolve_install_settings(inst);
                 let latest_fallback = inst.installed_version.clone();
                 let inst_snapshot = inst.clone();
 
@@ -1358,11 +1345,7 @@ async fn add_local_install(
             apply_cached_media_to_details(&mut d, &inner.media_cache);
             d
         });
-        let install_settings = install.settings.to_domain_for_game(
-            &id,
-            &install.game_id,
-            &install.executable_path,
-        );
+        let install_settings = inner.resolve_install_settings(&install);
         let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
         (cards, new_details, install_settings, prefixes)
     };
@@ -1573,11 +1556,7 @@ impl LinuxBackend {
                         .or_else(|| Some(inst.installed_version.clone()));
                     let mut d = inst.to_details(latest);
                     apply_cached_media_to_details(&mut d, &inner.media_cache);
-                    let settings = inst.settings.to_domain_for_game(
-                        &inst.id,
-                        &inst.game_id,
-                        &inst.executable_path,
-                    );
+                    let settings = inner.resolve_install_settings(inst);
                     let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
                     let is_selected = guard.selected_install_id.as_deref() == Some(&install_id);
                     (d, settings, prefixes, is_selected)
@@ -1655,11 +1634,7 @@ impl LinuxBackend {
                         .or_else(|| Some(inst.installed_version.clone()));
                     let mut d = inst.to_details(latest);
                     apply_cached_media_to_details(&mut d, &inner.media_cache);
-                    let settings = inst.settings.to_domain_for_game(
-                        &inst.id,
-                        &inst.game_id,
-                        &inst.executable_path,
-                    );
+                    let settings = inner.resolve_install_settings(inst);
                     let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
                     let is_selected = guard.selected_install_id.as_deref() == Some(&install_id);
                     Ok((d, settings, prefixes, is_selected))
@@ -2318,5 +2293,97 @@ mod tests {
             .await
             .unwrap();
         assert!(shared_custom.join("drive_c/save.dat").is_file());
+    }
+
+    #[tokio::test]
+    async fn update_install_settings_explicit_auto_overrides_remote_dx11_default() {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+
+        let game_dir = tmp.path().join("WuWa");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let exe_path = game_dir.join("Client-Win64-Shipping.exe");
+        std::fs::write(&exe_path, b"MZ").unwrap();
+
+        let id = "wuwa-test".to_string();
+        {
+            let mut schema = backend.inner.schema.lock().unwrap();
+            schema.installs.push(dolphin_storage::store::PersistedInstall {
+                id: id.clone(),
+                game_id: "wuwa".to_string(),
+                display_name: "Wuthering Waves".to_string(),
+                icon_path: None,
+                installed_version: "1.0.0".to_string(),
+                sort_order: 0,
+                install_path: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                installed_size_bytes: 0,
+                selected_optional_packages: Vec::new(),
+                is_local_game: false,
+                background_image_path: None,
+                last_played_at: None,
+                settings: dolphin_storage::store::PersistedInstallSettings::default(),
+            });
+        }
+
+        let raw_bundle = r#"{
+            "schema_version": 1,
+            "games": {
+                "wuwa": {
+                    "game_id": "wuwa",
+                    "defaults": { "graphics_api": "dx11" }
+                }
+            }
+        }"#;
+        *backend.inner.game_rules.write().unwrap() =
+            dolphin_game_launcher::game_rules::GameRulesCatalog::from_bundle_json(raw_bundle)
+                .unwrap();
+
+        let inst_before = backend
+            .inner
+            .schema
+            .lock()
+            .unwrap()
+            .installs
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            backend.inner.resolve_install_settings(&inst_before).graphics_api,
+            dolphin_domain::GraphicsApi::Dx11
+        );
+
+        backend
+            .update_install_setting(
+                &id,
+                dolphin_domain::InstallSettingPatch {
+                    graphics_api: Some(dolphin_domain::GraphicsApi::Auto),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let inst_after = backend
+            .inner
+            .schema
+            .lock()
+            .unwrap()
+            .installs
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .unwrap();
+        assert_eq!(inst_after.settings.graphics_api, "auto");
+        assert_eq!(
+            backend.inner.resolve_install_settings(&inst_after).graphics_api,
+            dolphin_domain::GraphicsApi::Auto
+        );
     }
 }
