@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, anchored, deferred, div,
-    uniform_list,
+    KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Render, ScrollStrategy,
+    ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+    Window, anchored, deferred, div, uniform_list,
 };
 
 use crate::tokens::{DesignTokens, ThemeExt};
@@ -446,8 +446,11 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                 let selected = self.selected_index;
                 let entity = cx.entity();
                 let list_h = ((count as f32) * row_h).min(max_h);
+                let total_h = (count as f32) * row_h;
+                let has_scrollbar = total_h > list_h + 0.5;
+                let right_pad = if has_scrollbar { 10.0 } else { 0.0 };
 
-                uniform_list(
+                let list_el = uniform_list(
                     "dropdown_uniform_list",
                     count,
                     move |range: Range<usize>, _window: &mut Window, cx: &mut App| {
@@ -492,6 +495,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                     .bg(row_bg)
                                     .text_color(row_color)
                                     .cursor_pointer()
+                                    .truncate()
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
                                         move |_, window, cx| {
@@ -507,9 +511,50 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                     },
                 )
                 .track_scroll(&self.scroll_handle)
+                .w_full()
+                .pr(t.scale.pixels(right_pad))
                 .h(t.scale.pixels(list_h))
-                .max_h(t.scale.dropdown_menu_max_height())
-                .into_any_element()
+                .max_h(t.scale.dropdown_menu_max_height());
+
+                if has_scrollbar {
+                    let max_scroll = (total_h - list_h).max(1.0);
+                    let raw_offset_y = f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
+                    let scrolled = (-raw_offset_y).clamp(0.0, max_scroll);
+                    let track_pad = 2.0_f32;
+                    let track_h = (list_h - track_pad * 2.0).max(1.0);
+                    let thumb_h = ((list_h / total_h) * track_h).clamp(24.0, track_h);
+                    let thumb_travel = (track_h - thumb_h).max(0.0);
+                    let thumb_top = track_pad + (scrolled / max_scroll) * thumb_travel;
+
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(t.scale.pixels(list_h))
+                        .child(list_el)
+                        .child(
+                            div()
+                                .absolute()
+                                .top(t.scale.pixels(track_pad))
+                                .bottom(t.scale.pixels(track_pad))
+                                .right(t.scale.pixels(2.0))
+                                .w(t.scale.pixels(4.0))
+                                .rounded(t.radius.full)
+                                .bg(t.colors.bg_canvas),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(t.scale.pixels(thumb_top))
+                                .right(t.scale.pixels(2.0))
+                                .w(t.scale.pixels(4.0))
+                                .h(t.scale.pixels(thumb_h))
+                                .rounded(t.radius.full)
+                                .bg(t.colors.text_muted),
+                        )
+                        .into_any_element()
+                } else {
+                    list_el.into_any_element()
+                }
             };
 
             let filter_hint = if !self.filter_query.is_empty() {
@@ -553,6 +598,10 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                             .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| {
                                 cx.stop_propagation();
                             })
+                            .on_scroll_wheel(cx.listener(|_this, _ev: &ScrollWheelEvent, _window, cx| {
+                                cx.stop_propagation();
+                                cx.notify();
+                            }))
                             .w(menu_w)
                             .min_w(t.scale.control_height_lg() * 4.0)
                             .mt(t.scale.space_xs())
