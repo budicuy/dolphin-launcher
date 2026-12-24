@@ -98,7 +98,7 @@ impl SettingsPanel {
             )
             .child(
                 div()
-                    .w(t.scale.control_height_lg() * 4.5)
+                    .w(t.scale.control_height_lg() * 5.2)
                     .flex_shrink_0()
                     .child(self.language_dropdown.clone()),
             )
