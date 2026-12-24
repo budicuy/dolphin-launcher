@@ -200,6 +200,9 @@ impl LauncherBackend for StubBackend {
             if let Some(v) = patch.graphics_api {
                 settings.graphics_api = v;
             }
+            if let Some(v) = patch.skip_official_launcher {
+                settings.skip_official_launcher = v;
+            }
             if let Some(v) = patch.enable_mangohud {
                 settings.enable_mangohud = v;
             }

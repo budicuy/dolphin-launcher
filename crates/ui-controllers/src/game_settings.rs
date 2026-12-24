@@ -166,6 +166,7 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         enable_gamescope: false,
         gamescope_args: String::new(),
         enable_wayland: false,
+        skip_official_launcher: false,
         wuwa_quality: None,
         graphics_api: GraphicsApi::Auto,
         shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
@@ -196,6 +197,7 @@ pub fn build_install_setting_patch(
         enable_gamescope: Some(enable_gamescope),
         gamescope_args: Some(gamescope_args.to_string()),
         enable_wayland: None,
+        skip_official_launcher: None,
         wuwa_quality: Some(wuwa_quality),
         graphics_api: None,
         shader_cache_size_gb: Some(normalize_shader_cache_size_gb(shader_cache_size_gb)),
@@ -234,6 +236,9 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     }
     if let Some(ew) = patch.enable_wayland {
         settings.enable_wayland = ew;
+    }
+    if let Some(sl) = patch.skip_official_launcher {
+        settings.skip_official_launcher = sl;
     }
     if let Some(wq) = patch.wuwa_quality {
         settings.wuwa_quality = wq;

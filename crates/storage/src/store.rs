@@ -562,6 +562,8 @@ pub struct PersistedInstallSettings {
     pub gamescope_args: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_wayland: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_official_launcher: Option<bool>,
     #[serde(default)]
     pub wuwa_quality: String,
     #[serde(default)]
@@ -584,6 +586,7 @@ impl Default for PersistedInstallSettings {
             resolution: String::new(),
             gamescope_args: String::new(),
             enable_wayland: None,
+            skip_official_launcher: None,
             wuwa_quality: String::new(),
             graphics_api: String::new(),
             shader_cache_size_gb: dolphin_domain::DEFAULT_SHADER_CACHE_SIZE_GB,
@@ -614,6 +617,13 @@ impl PersistedInstallSettings {
                     .unwrap_or_else(|| dolphin_domain::default_enable_wayland_for_game(game_id))
             }
         })
+    }
+
+    /// Resolves effective `skip_official_launcher`, falling back to
+    /// [`dolphin_domain::default_skip_official_launcher_for_game`].
+    pub fn resolved_skip_official_launcher(&self, game_id: &str) -> bool {
+        self.skip_official_launcher
+            .unwrap_or_else(|| dolphin_domain::default_skip_official_launcher_for_game(game_id))
     }
 
     /// Resolves effective `graphics_api` with an optional rule default.
@@ -665,6 +675,7 @@ impl PersistedInstallSettings {
             gamescope_args: self.gamescope_args.clone(),
             enable_wayland: self
                 .resolved_enable_wayland_with_default(game_id, rule_default_wayland),
+            skip_official_launcher: self.resolved_skip_official_launcher(game_id),
             wuwa_quality: WuwaQualityTier::from_str_lossy(&self.wuwa_quality),
             graphics_api: self
                 .resolved_graphics_api_with_default(game_id, rule_default_graphics_api),
@@ -686,6 +697,7 @@ impl PersistedInstallSettings {
             resolution: String::new(),
             gamescope_args: s.gamescope_args.clone(),
             enable_wayland: Some(s.enable_wayland),
+            skip_official_launcher: Some(s.skip_official_launcher),
             wuwa_quality: s
                 .wuwa_quality
                 .map(|q| q.as_str().to_string())
@@ -1504,5 +1516,30 @@ mod tests {
         );
         assert!(domain.enable_wayland);
         assert_eq!(domain.graphics_api, GraphicsApi::Dx11);
+        assert!(!domain.skip_official_launcher);
+    }
+
+    #[test]
+    fn skip_official_launcher_defaults_true_for_nte_and_respects_override() {
+        let unset = PersistedInstallSettings::default();
+        assert!(unset.resolved_skip_official_launcher("nte"));
+        assert!(unset.resolved_skip_official_launcher(" NTE "));
+        assert!(!unset.resolved_skip_official_launcher("wuwa"));
+        assert!(!unset.resolved_skip_official_launcher("genshin"));
+
+        let domain_default = unset.to_domain_for_game("nte-1", "nte", "/exe");
+        assert!(domain_default.skip_official_launcher);
+
+        let explicit_off: PersistedInstallSettings =
+            serde_json::from_str(r#"{"skip_official_launcher":false}"#).expect("deserialize");
+        assert!(!explicit_off.resolved_skip_official_launcher("nte"));
+        assert!(
+            !explicit_off
+                .to_domain_for_game("nte-1", "nte", "/exe")
+                .skip_official_launcher
+        );
+
+        let json = serde_json::to_string(&PersistedInstallSettings::default()).expect("serialize");
+        assert!(!json.contains("skip_official_launcher"));
     }
 }

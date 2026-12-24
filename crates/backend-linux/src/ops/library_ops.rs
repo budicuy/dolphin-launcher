@@ -984,6 +984,9 @@ impl LinuxBackend {
                     inst.settings.enable_wayland = Some(b);
                     inst.settings.local_runtime.enable_wayland = b;
                 }
+                if let Some(b) = patch.skip_official_launcher {
+                    inst.settings.skip_official_launcher = Some(b);
+                }
 
                 let updated = inner.resolve_install_settings(inst);
                 let latest_fallback = inst.installed_version.clone();

@@ -34,6 +34,9 @@ fn resolve_xdg_base(var: &str, fallback_subpath: &str) -> std::path::PathBuf {
 }
 
 fn handle_cli_flags() -> Option<i32> {
+    if let Some(code) = dolphin_backend_linux::ops::nte_autoplay::maybe_run_cli_helper() {
+        return Some(code);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         let info = dolphin_self_updater::BuildInfo::current();

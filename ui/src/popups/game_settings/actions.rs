@@ -262,6 +262,10 @@ impl GameSettingsModal {
         );
         patch.enable_dolphin_hud = Some(self.dolphin_hud_toggle.read(cx).checked);
         patch.enable_wayland = Some(self.enable_wayland_toggle.read(cx).checked);
+        if dolphin_domain::supports_skip_official_launcher(&self.active_game_id(cx)) {
+            patch.skip_official_launcher =
+                Some(self.skip_official_launcher_toggle.read(cx).checked);
+        }
         let appearance_patch = super::tabs::appearance_tab::build_appearance_patch(
             &self.appearance_initial_display_name,
             self.appearance_display_name_input.read(cx).text(),
@@ -1139,6 +1143,9 @@ impl GameSettingsModal {
                 if dolphin_domain::supports_graphics_api_switch(&game_id) {
                     rows.push(vec![SettingsFocusTarget::GraphicsApiDropdown]);
                 }
+                if dolphin_domain::supports_skip_official_launcher(&game_id) {
+                    rows.push(vec![SettingsFocusTarget::SkipOfficialLauncher]);
+                }
                 rows.push(vec![SettingsFocusTarget::EnableWayland]);
                 rows.push(vec![SettingsFocusTarget::LaunchArgs]);
                 rows.push(vec![SettingsFocusTarget::EnvVars]);
@@ -1950,6 +1957,11 @@ impl GameSettingsModal {
             }
             SettingsFocusTarget::LocalRuntimePrefixOpen => {
                 self.open_local_prefix_dir(cx);
+            }
+            SettingsFocusTarget::SkipOfficialLauncher => {
+                self.skip_official_launcher_toggle.update(cx, |t, cx| {
+                    t.toggle(window, cx);
+                });
             }
             SettingsFocusTarget::EnableWayland => {
                 self.enable_wayland_toggle.update(cx, |t, cx| {

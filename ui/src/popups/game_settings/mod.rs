@@ -54,6 +54,7 @@ pub enum SettingsFocusTarget {
     EnvVars,
     WuwaQuality(usize),
     GraphicsApiDropdown,
+    SkipOfficialLauncher,
     EnableWayland,
     // Compatibility tab
     DolphinHudPreview,
@@ -170,6 +171,7 @@ pub struct GameSettingsModal {
     pub(crate) local_prefix_reset_focus: FocusHandle,
     pub(crate) local_prefix_open_focus: FocusHandle,
     pub(crate) enable_wayland_toggle_focus: FocusHandle,
+    pub(crate) skip_official_launcher_toggle_focus: FocusHandle,
     pub(crate) local_sdl_toggle_focus: FocusHandle,
     pub(crate) local_wow64_toggle_focus: FocusHandle,
     pub(crate) local_anticheat_toggle_focus: FocusHandle,
@@ -192,6 +194,7 @@ pub struct GameSettingsModal {
     pub(crate) last_synced_exe_path: String,
     pub(crate) last_synced_toggles: (bool, bool, bool, bool),
     pub(crate) last_synced_enable_wayland: bool,
+    pub(crate) last_synced_skip_official_launcher: bool,
     pub(crate) last_synced_local_toggles: (bool, bool, bool, bool),
     pub(crate) last_synced_installed_protons: Vec<String>,
     pub(crate) edit_state: TwoStageEditState,
@@ -217,6 +220,7 @@ pub struct GameSettingsModal {
     pub(crate) local_proton_dropdown: Entity<SelectDropdown<Option<String>>>,
     pub(crate) local_steamrt_dropdown: Entity<SelectDropdown<Option<dolphin_domain::SteamRtVariant>>>,
     pub(crate) enable_wayland_toggle: Entity<ToggleSwitch>,
+    pub(crate) skip_official_launcher_toggle: Entity<ToggleSwitch>,
     pub(crate) local_sdl_toggle: Entity<ToggleSwitch>,
     pub(crate) local_wow64_toggle: Entity<ToggleSwitch>,
     pub(crate) local_anticheat_toggle: Entity<ToggleSwitch>,
@@ -329,6 +333,7 @@ impl GameSettingsModal {
         let local_prefix_reset_focus = cx.focus_handle();
         let local_prefix_open_focus = cx.focus_handle();
         let enable_wayland_toggle_focus = cx.focus_handle();
+        let skip_official_launcher_toggle_focus = cx.focus_handle();
         let local_sdl_toggle_focus = cx.focus_handle();
         let local_wow64_toggle_focus = cx.focus_handle();
         let local_anticheat_toggle_focus = cx.focus_handle();
@@ -431,6 +436,7 @@ impl GameSettingsModal {
         let gamescope_toggle = cx.new(|_| ToggleSwitch::new(false));
 
         let enable_wayland_toggle = cx.new(|_| ToggleSwitch::new(false));
+        let skip_official_launcher_toggle = cx.new(|_| ToggleSwitch::new(true));
         let local_sdl_toggle = cx.new(|_| ToggleSwitch::new(false));
         let local_wow64_toggle = cx.new(|_| ToggleSwitch::new(false));
         let local_anticheat_toggle = cx.new(|_| ToggleSwitch::new(false));
@@ -471,6 +477,17 @@ impl GameSettingsModal {
                 let current = this.enable_wayland_toggle.read(cx).checked;
                 if current != this.last_synced_enable_wayland {
                     this.last_synced_enable_wayland = current;
+                    this.save_settings_silent(cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&skip_official_launcher_toggle, |this, _, cx| {
+            if !this.is_syncing_install && !this.ctrl.install_id.is_empty() {
+                let current = this.skip_official_launcher_toggle.read(cx).checked;
+                if current != this.last_synced_skip_official_launcher {
+                    this.last_synced_skip_official_launcher = current;
                     this.save_settings_silent(cx);
                 }
             }
@@ -692,6 +709,7 @@ impl GameSettingsModal {
             local_prefix_reset_focus,
             local_prefix_open_focus,
             enable_wayland_toggle_focus,
+            skip_official_launcher_toggle_focus,
             local_sdl_toggle_focus,
             local_wow64_toggle_focus,
             local_anticheat_toggle_focus,
@@ -714,6 +732,7 @@ impl GameSettingsModal {
             last_synced_exe_path: String::new(),
             last_synced_toggles: (false, false, false, false),
             last_synced_enable_wayland: false,
+            last_synced_skip_official_launcher: true,
             last_synced_local_toggles: (false, false, false, false),
             last_synced_installed_protons: Vec::new(),
             edit_state: TwoStageEditState::default(),
@@ -737,6 +756,7 @@ impl GameSettingsModal {
             local_proton_dropdown,
             local_steamrt_dropdown,
             enable_wayland_toggle,
+            skip_official_launcher_toggle,
             local_sdl_toggle,
             local_wow64_toggle,
             local_anticheat_toggle,
@@ -851,6 +871,10 @@ impl GameSettingsModal {
     /// Returns the `Enable Wayland` toggle entity (shown on the `LAUNCH` tab for all games).
     pub fn enable_wayland_toggle(&self) -> &Entity<ToggleSwitch> {
         &self.enable_wayland_toggle
+    }
+
+    pub fn skip_official_launcher_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.skip_official_launcher_toggle
     }
 
     /// Returns the Local Runtime Prefer SDL toggle entity.
@@ -1051,6 +1075,7 @@ impl GameSettingsModal {
             current_settings.enable_gamescope,
         );
         self.last_synced_enable_wayland = current_settings.enable_wayland;
+        self.last_synced_skip_official_launcher = current_settings.skip_official_launcher;
         self.executable_path_input.update(cx, |pi, cx| {
             pi.set_path(current_settings.executable_path, cx);
         });
@@ -1083,6 +1108,10 @@ impl GameSettingsModal {
         });
         self.enable_wayland_toggle.update(cx, |t, cx| {
             t.checked = current_settings.enable_wayland;
+            cx.notify();
+        });
+        self.skip_official_launcher_toggle.update(cx, |t, cx| {
+            t.checked = current_settings.skip_official_launcher;
             cx.notify();
         });
 
@@ -1134,11 +1163,16 @@ impl GameSettingsModal {
         let mut handles: Vec<FocusHandle> = self.tab_focus_handles[..visible_tabs.len()].to_vec();
         let tab_controls: Vec<FocusHandle> = match self.ctrl.active_tab {
             GameSettingTab::Overview => vec![],
-            GameSettingTab::Launch => vec![
-                self.enable_wayland_toggle_focus.clone(),
-                self.launch_args_input.read(cx).focus_handle(cx),
-                self.env_vars_input.read(cx).focus_handle(cx),
-            ],
+            GameSettingTab::Launch => {
+                let mut launch_controls = Vec::new();
+                if dolphin_domain::supports_skip_official_launcher(&self.active_game_id(cx)) {
+                    launch_controls.push(self.skip_official_launcher_toggle_focus.clone());
+                }
+                launch_controls.push(self.enable_wayland_toggle_focus.clone());
+                launch_controls.push(self.launch_args_input.read(cx).focus_handle(cx));
+                launch_controls.push(self.env_vars_input.read(cx).focus_handle(cx));
+                launch_controls
+            }
             GameSettingTab::Compat => vec![self.dolphin_hud_toggle_focus.clone()],
             GameSettingTab::LocalRuntime => vec![
                 self.local_proton_dropdown.read(cx).focus_handle(cx),

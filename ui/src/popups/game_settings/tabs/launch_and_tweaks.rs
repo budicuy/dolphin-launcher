@@ -166,6 +166,56 @@ impl GameSettingsModal {
             container = container.child(api_card);
         }
 
+        if dolphin_domain::supports_skip_official_launcher(&game_id) {
+            container = container.child(
+                div()
+                    .p(t.scale.space_md())
+                    .bg(t.colors.bg_surface)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .rounded(t.radius.md)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_md())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.body())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child(cx.tr("game_settings.launch_skip_official_launcher")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child(
+                                        cx.tr("game_settings.launch_skip_official_launcher_desc"),
+                                    ),
+                            ),
+                    )
+                    .child(self.gamepad_focus_ring(
+                        SettingsFocusTarget::SkipOfficialLauncher,
+                        t,
+                        cx,
+                        focusable_toggle(
+                            "gs_skip_official_launcher_toggle",
+                            &self.skip_official_launcher_toggle_focus,
+                            self.skip_official_launcher_toggle.clone(),
+                            window,
+                            cx,
+                        ),
+                    )),
+            );
+        }
+
         container = container.child(
             div()
                 .p(t.scale.space_md())

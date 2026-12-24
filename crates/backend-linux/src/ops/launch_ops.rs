@@ -480,6 +480,10 @@ impl LinuxBackend {
             }
 
             let mut nte_drive_mapping: Option<(PathBuf, PathBuf, PathBuf)> = None;
+            let mut nte_autoplay_ctx: Option<(
+                PathBuf,
+                crate::ops::nte_autoplay::LogSnapshot,
+            )> = None;
             let (executable, working_dir, args, tracked_child_exe) =
                 if inst.game_id.eq_ignore_ascii_case("nte") {
                     if is_htgame_main_exe(&raw_executable) {
@@ -492,6 +496,12 @@ impl LinuxBackend {
                         &raw_executable,
                         &user_args,
                     )? {
+                        if inst.settings.resolved_skip_official_launcher(&inst.game_id) {
+                            let log_path = nte_launcher_dir
+                                .join(crate::ops::nte_autoplay::NTE_LAUNCHER_LOG_REL_PATH);
+                            let snapshot = crate::ops::nte_autoplay::LogSnapshot::capture(&log_path);
+                            nte_autoplay_ctx = Some((log_path, snapshot));
+                        }
                         if let Some(runtime_root) = nte_launcher_dir.parent().map(Path::to_path_buf)
                         {
                             nte_drive_mapping =
@@ -715,6 +725,7 @@ impl LinuxBackend {
             let exited_install_id = inst.id.clone();
             let sanitized_id = dolphin_storage::sanitize_session_filename(&inst.id);
             let session_file = inner.config.dirs.active_session_file_for(&inst.id);
+            let session_file_for_autoplay = session_file.clone();
             let game_log_file = inner
                 .config
                 .dirs
@@ -768,6 +779,14 @@ impl LinuxBackend {
                 },
             )?;
             launch_reset_guard.armed = false;
+
+            if let Some((log_path, snapshot)) = nte_autoplay_ctx {
+                crate::ops::nte_autoplay::spawn_nte_autoplay_watcher(
+                    log_path,
+                    snapshot,
+                    Some(session_file_for_autoplay),
+                );
+            }
 
             {
                 let mut st = cb_state
@@ -1121,11 +1140,11 @@ pub(crate) fn prepare_nte_launcher_bridge(
         }
     }
 
-    let mut args = vec![
-        "/launcher".to_string(),
-        "/directly".to_string(),
-        "/autoplay".to_string(),
-    ];
+    // Launch via `/launcher` only (without `/directly` or `/autoplay`) so PatcherSDK
+    // finishes `onBaseResCheckFinished` and forwards `_PATCHER_*_` context to HTGame.exe.
+    // When "Skip Official Launcher" is enabled, `nte_autoplay` clicks Play via XSendEvent
+    // once `all ready, wait for start game` appears in `NTEGlobalGame.log`.
+    let mut args = vec!["/launcher".to_string()];
     args.extend(user_args.iter().cloned());
 
     Ok(Some(NteBridgeLaunchTarget {
@@ -1865,10 +1884,7 @@ mod tests {
             nte_launcher_dir.join("NTEGlobal/NTEGlobalGame.exe")
         );
         assert_eq!(target.working_dir, nte_launcher_dir.join("NTEGlobal"));
-        assert_eq!(
-            target.args,
-            vec!["/launcher", "/directly", "/autoplay", "-dx12"]
-        );
+        assert_eq!(target.args, vec!["/launcher", "-dx12"]);
         assert_eq!(target.tracked_child_exe, "HTGame.exe");
         assert_eq!(
             fs::read_link(nte_launcher_dir.join("Client")).expect("read Client symlink"),

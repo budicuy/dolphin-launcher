@@ -165,19 +165,31 @@ impl fmt::Display for GraphicsApi {
 pub fn supports_graphics_api_switch(game_id: &str) -> bool {
     matches!(
         game_id.trim().to_ascii_lowercase().as_str(),
-        "wuwa" | "endfield" | "nte" | "silver_palace" | "aniimo"
+        "wuwa" | "endfield" | "silver_palace" | "aniimo"
     )
 }
 
 /// Maps a game + [`GraphicsApi`] selection to the corresponding engine launch argument.
 pub fn graphics_api_launch_flag(game_id: &str, api: GraphicsApi) -> Option<&'static str> {
     match (game_id.trim().to_ascii_lowercase().as_str(), api) {
-        ("wuwa" | "nte" | "silver_palace" | "aniimo", GraphicsApi::Dx11) => Some("-dx11"),
-        ("wuwa" | "nte" | "silver_palace" | "aniimo", GraphicsApi::Dx12) => Some("-dx12"),
+        ("wuwa" | "silver_palace" | "aniimo", GraphicsApi::Dx11) => Some("-dx11"),
+        ("wuwa" | "silver_palace" | "aniimo", GraphicsApi::Dx12) => Some("-dx12"),
         ("endfield", GraphicsApi::Dx11) => Some("-force-d3d11"),
         ("endfield", GraphicsApi::Dx12) => Some("-force-d3d12"),
         _ => None,
     }
+}
+
+/// Returns `true` for games launched via an official launcher bridge supporting auto-play skip.
+pub fn supports_skip_official_launcher(game_id: &str) -> bool {
+    game_id.trim().eq_ignore_ascii_case("nte")
+}
+
+/// Returns the default `skip_official_launcher` toggle state for a game.
+///
+/// Defaults to `true` for `nte` (case-insensitive), `false` otherwise.
+pub fn default_skip_official_launcher_for_game(game_id: &str) -> bool {
+    supports_skip_official_launcher(game_id)
 }
 
 /// Applies `api` to `args` for `game_id`, stripping conflicting DX flags and avoiding duplicates.
@@ -227,6 +239,7 @@ pub struct InstallSettings {
     pub enable_gamescope: bool,
     pub gamescope_args: String,
     pub enable_wayland: bool,
+    pub skip_official_launcher: bool,
     pub wuwa_quality: Option<WuwaQualityTier>,
     pub graphics_api: GraphicsApi,
     pub shader_cache_size_gb: u8,
@@ -246,6 +259,7 @@ impl Default for InstallSettings {
             enable_gamescope: false,
             gamescope_args: String::new(),
             enable_wayland: false,
+            skip_official_launcher: false,
             wuwa_quality: None,
             graphics_api: GraphicsApi::Auto,
             shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
@@ -266,6 +280,7 @@ pub struct InstallSettingPatch {
     pub enable_gamescope: Option<bool>,
     pub gamescope_args: Option<String>,
     pub enable_wayland: Option<bool>,
+    pub skip_official_launcher: Option<bool>,
     pub wuwa_quality: Option<Option<WuwaQualityTier>>,
     pub graphics_api: Option<GraphicsApi>,
     pub shader_cache_size_gb: Option<u8>,
@@ -846,17 +861,23 @@ mod tests {
 
     #[test]
     fn graphics_api_switch_support_and_flags() {
-        for supported in ["wuwa", "endfield", "nte", "silver_palace", "aniimo"] {
+        for supported in ["wuwa", "endfield", "silver_palace", "aniimo"] {
             assert!(supports_graphics_api_switch(supported), "{supported} should support DX switch");
         }
-        for unsupported in ["genshin", "hsr", "zzz", "hi3", "pgr", "local-game"] {
+        for unsupported in ["genshin", "hsr", "zzz", "hi3", "pgr", "nte", "local-game"] {
             assert!(!supports_graphics_api_switch(unsupported), "{unsupported} should not support DX switch");
         }
 
         assert_eq!(graphics_api_launch_flag("wuwa", GraphicsApi::Auto), None);
         assert_eq!(graphics_api_launch_flag("wuwa", GraphicsApi::Dx11), Some("-dx11"));
         assert_eq!(graphics_api_launch_flag("wuwa", GraphicsApi::Dx12), Some("-dx12"));
-        assert_eq!(graphics_api_launch_flag("nte", GraphicsApi::Dx11), Some("-dx11"));
+        assert_eq!(graphics_api_launch_flag("nte", GraphicsApi::Dx11), None);
+        assert_eq!(graphics_api_launch_flag("nte", GraphicsApi::Dx12), None);
+        assert!(supports_skip_official_launcher("nte"));
+        assert!(supports_skip_official_launcher(" NTE "));
+        assert!(!supports_skip_official_launcher("wuwa"));
+        assert!(default_skip_official_launcher_for_game("nte"));
+        assert!(!default_skip_official_launcher_for_game("genshin"));
         assert_eq!(graphics_api_launch_flag("silver_palace", GraphicsApi::Dx12), Some("-dx12"));
         assert_eq!(graphics_api_launch_flag("aniimo", GraphicsApi::Dx11), Some("-dx11"));
         assert_eq!(graphics_api_launch_flag("endfield", GraphicsApi::Auto), None);
