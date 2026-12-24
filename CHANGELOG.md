@@ -10,15 +10,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Isolated per-game prefixes:** Every game now runs in its own isolated prefix so you can launch multiple games simultaneously and switch Proton runners freely without cross-game conflicts. Old shared prefixes can still be removed safely from **Settings → Prefix Management**.
 - **Custom prefix & shader cache location:** Choose a custom folder to store a game's prefix and shader cache together when adding a local game, downloading or importing a catalog game, or changing it later in **Game Settings** (with the choice to **Create New Prefix** or **Move Existing Prefix**).
 - **Automatic game compatibility rules:** Dolphin Launcher now checks for updated per-game compatibility rules and launch defaults in the background (with offline fallback), updating the **Launch** tab automatically while keeping your manual settings intact.
+- **Full support for 20 languages:** Expanded built-in translations across East Asia, Southeast Asia, South Asia, Europe, and Latin America — including English, Indonesian, Malay, Filipino, Vietnamese, Thai, Simplified & Traditional Chinese, Japanese, Korean, Hindi, Bengali, German, French, Spanish, Brazilian Portuguese, Italian, Polish, Russian, and Turkish — with automatic system language detection.
+- **Skip Official Launcher toggle for *Neverness to Everness*:** Added a **Skip Official Launcher** toggle in **Game Settings → Launch** (enabled by default). When enabled, the official launcher stays hidden in the background and automatically starts the game once ready. Turn it off whenever you want to open the official launcher directly, such as to change compatibility or account settings.
 
 ### Changed
 - **Faster installations with live extraction progress:** Proton builds, Steam Linux Runtime, add-ons, and launcher updates now extract faster and display live extraction progress bars.
 - **Lighter release binary & daily diagnostic logs:** Reduced the release package size while keeping full performance and all built-in assets intact, and added automatic daily rotating launcher logs for easier troubleshooting.
 - **Smarter launch defaults:** Your manual **Graphics API** (including **Auto**), **Wayland**, and launch argument choices always take priority over updated remote rules.
+- **Simplified launch settings for *Neverness to Everness*:** Removed the **Graphics API** dropdown for *Neverness to Everness*, since DirectX compatibility is managed directly inside the game's official launcher settings.
 
 ### Fixed
 - **Proton-Wineland & runtime archive extraction:** Fixed installation failures on archives containing system symlinks (such as `/etc/drirc`) and resolved progress bars that stayed stalled while extracting.
-- **Neverness to Everness (`NTE`) direct launch & language:** Fixed an issue where starting the game could open the official launcher instead of launching directly into the game with the overlay ready, and ensured the game defaults to English instead of falling back to Chinese on unsupported system locales.
+- **Neverness to Everness (`NTE`) launch reliability & language:** Fixed quest resource download errors (**Error Code: 1,000**) and startup instability caused by launching before resource checks finished, ensured relaunching works even when the official launcher stays idle in the background, and ensured the game defaults to English instead of falling back to Chinese on unsupported system locales.
+- **Dropdown scrolling & scrollbar:** Fixed scrolling inside dropdown menus from also scrolling the page behind them, added a visible scrollbar for long lists, and kept long option labels neatly truncated.
 - **Uninstall prompts & cache notices:** Removed the duplicate confirmation question when uninstalling local runtime components (SteamRT, Proton, add-ons) and removed the stale offline/rate-limit notice banner.
 
 ## [0.17.0] - 2026-12-23
