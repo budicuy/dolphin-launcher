@@ -63,7 +63,7 @@ Dolphin Launcher mendukung 14 game bawaan untuk unduh, update, repair, maupun im
 - Stella Sora
 - Girls' Frontline 2: Exilium
 
-Di luar daftar di atas, kamu bisa menambahkan game Windows lain melalui fitur **Add Local Game** (eksperimental: beberapa game mungkin tidak berjalan karena banyak fitur di Dolphin Proton yang dipangkas di luar game yang didukung).
+Di luar daftar di atas, kamu bisa menambahkan game Windows lain melalui fitur **Add Local Game** (eksperimental: menggunakan **Local Game Runtime** terpisah dengan dukungan GE-Proton, Proton-CachyOS, DW-Proton, Proton-Wineland, dan Steam Linux Runtime).
 
 ## Laporan Bug & Permintaan Game
 
@@ -86,8 +86,12 @@ cargo build --workspace                              # Build profil debug
 cargo build --workspace --release                    # Build profil release
 ```
 
+## Penyangkalan
+
+Dolphin Launcher adalah proyek komunitas tidak resmi dan tidak berafiliasi dengan, didukung oleh, atau disponsori oleh penerbit maupun pengembang game mana pun. Seluruh nama game, logo, dan artwork merupakan milik pemiliknya masing-masing. Menjalankan game melalui launcher atau compatibility layer pihak ketiga menjadi risiko pengguna sendiri — silakan periksa Ketentuan Layanan masing-masing game terkait anti-cheat dan alat tidak resmi.
+
 ## Kredit & Lisensi
 
-Dolphin Launcher dibangun menggunakan [gpui-ce](https://crates.io/crates/gpui-ce), [tokio](https://tokio.rs/), [reqwest](https://github.com/seanmonstar/reqwest), [sevenz-rust2](https://crates.io/crates/sevenz-rust2), [Lucide Icons](https://github.com/lucide-icons/lucide) (ISC), [Inter](https://github.com/rsms/inter) (SIL OFL 1.1), dan [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (SIL OFL 1.1).
+Dolphin Launcher dibangun menggunakan [gpui-ce](https://crates.io/crates/gpui-ce) (Apache-2.0), [tokio](https://tokio.rs/) (MIT), [reqwest](https://github.com/seanmonstar/reqwest) (MIT/Apache-2.0), [sevenz-rust2](https://crates.io/crates/sevenz-rust2) (Apache-2.0), [Lucide Icons](https://github.com/lucide-icons/lucide) (ISC), [Inter](https://github.com/rsms/inter) (SIL OFL 1.1), dan [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (SIL OFL 1.1).
 
-Dirilis di bawah [MIT License](LICENSE).
+Lihat [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) untuk catatan dependensi tambahan. Dirilis di bawah [MIT License](LICENSE).

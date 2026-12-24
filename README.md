@@ -63,7 +63,7 @@ Dolphin Launcher includes 14 built-in games with native download, update, repair
 - Stella Sora
 - Girls' Frontline 2: Exilium
 
-You can also add other Windows games manually via **Add Local Game** (experimental: some games may not run because Dolphin Proton trims many components outside the supported titles).
+You can also add other Windows games manually via **Add Local Game** (experimental: uses a separate **Local Game Runtime** supporting GE-Proton, Proton-CachyOS, DW-Proton, Proton-Wineland, and Steam Linux Runtime).
 
 ## Bug Reports & Game Requests
 
@@ -86,8 +86,12 @@ cargo build --workspace                              # Build debug binaries
 cargo build --workspace --release                    # Build release binaries
 ```
 
+## Disclaimer
+
+Dolphin Launcher is an unofficial community project and is not affiliated with, endorsed by, or sponsored by any game publisher or developer. All game names, logos, and artwork belong to their respective owners. Running games through third-party launchers or compatibility layers is at your own risk — please review each game's Terms of Service regarding anti-cheat and unofficial tools.
+
 ## Credits & License
 
-Dolphin Launcher is built with [gpui-ce](https://crates.io/crates/gpui-ce), [tokio](https://tokio.rs/), [reqwest](https://github.com/seanmonstar/reqwest), [sevenz-rust2](https://crates.io/crates/sevenz-rust2), [Lucide Icons](https://github.com/lucide-icons/lucide) (ISC), [Inter](https://github.com/rsms/inter) (SIL OFL 1.1), and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (SIL OFL 1.1).
+Dolphin Launcher is built with [gpui-ce](https://crates.io/crates/gpui-ce) (Apache-2.0), [tokio](https://tokio.rs/) (MIT), [reqwest](https://github.com/seanmonstar/reqwest) (MIT/Apache-2.0), [sevenz-rust2](https://crates.io/crates/sevenz-rust2) (Apache-2.0), [Lucide Icons](https://github.com/lucide-icons/lucide) (ISC), [Inter](https://github.com/rsms/inter) (SIL OFL 1.1), and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (SIL OFL 1.1).
 
-Released under the [MIT License](LICENSE).
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for additional dependency notices. Released under the [MIT License](LICENSE).

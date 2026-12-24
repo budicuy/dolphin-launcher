@@ -69,7 +69,7 @@ Dolphin Launcher 内置 14 款游戏，支持直接下载、更新、修复和�
 | 星塔旅人 | Stella Sora |
 | 少女前线2：追放 | Girls' Frontline 2: Exilium |
 
-你还可以通过 **添加本地游戏**（Add Local Game）手动添加其他 Windows 游戏。这项功能仍处于实验阶段。Dolphin Proton 精简了许多内置游戏用不到的组件，因此部分游戏可能无法运行。
+你还可以通过 **添加本地游戏**（Add Local Game）手动添加其他 Windows 游戏（实验阶段：使用独立的 **Local Game Runtime**，支持 GE-Proton、Proton-CachyOS、DW-Proton、Proton-Wineland 以及 Steam Linux Runtime）。
 
 ## 问题反馈与游戏支持申请
 
@@ -92,8 +92,12 @@ cargo build --workspace                              # 构建调试版
 cargo build --workspace --release                    # 构建发布版
 ```
 
+## 免责声明
+
+Dolphin Launcher 是非官方社区项目，与任何游戏发行商或开发者均无关联、未获其认可或赞助。所有游戏名称、徽标和美术素材均归其各自权利人所有。通过第三方启动器或兼容层运行游戏风险自负，请自行查看各游戏关于反作弊与非官方工具的服务条款。
+
 ## 致谢与许可
 
-Dolphin Launcher 使用了 [gpui-ce](https://crates.io/crates/gpui-ce)、[Tokio](https://tokio.rs/)、[reqwest](https://github.com/seanmonstar/reqwest)、[sevenz-rust2](https://crates.io/crates/sevenz-rust2)、[Lucide Icons](https://github.com/lucide-icons/lucide)（ISC 许可证）、[Inter](https://github.com/rsms/inter) 和 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)（两款字体均采用 SIL OFL 1.1 许可证）。
+Dolphin Launcher 使用了 [gpui-ce](https://crates.io/crates/gpui-ce)（Apache-2.0）、[Tokio](https://tokio.rs/)（MIT）、[reqwest](https://github.com/seanmonstar/reqwest)（MIT/Apache-2.0）、[sevenz-rust2](https://crates.io/crates/sevenz-rust2)（Apache-2.0）、[Lucide Icons](https://github.com/lucide-icons/lucide)（ISC 许可证）、[Inter](https://github.com/rsms/inter) 和 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)（两款字体均采用 SIL OFL 1.1 许可证）。
 
-本项目采用 [MIT 许可证](LICENSE)。
+更多第三方依赖说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。本项目采用 [MIT 许可证](LICENSE)。
