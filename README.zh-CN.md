@@ -11,6 +11,7 @@
   <a href="https://dolphinlauncher.vercel.app"><img src="https://img.shields.io/badge/website-dolphinlauncher.vercel.app-7c3aed" alt="项目官网" /></a>
   <a href="https://github.com/budicuy/dolphin-proton"><img src="https://img.shields.io/badge/runtime-Dolphin%20Proton-2563eb?logo=github" alt="Dolphin Proton" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/budicuy/dolphin-launcher?color=22c55e" alt="MIT 许可证" /></a>
+  <a href="https://hits.sh/github.com/budicuy/dolphin-launcher/"><img src="https://hits.sh/github.com/budicuy/dolphin-launcher.svg?label=views&color=0e75b6" alt="仓库访问量" /></a>
 </p>
 
 # Dolphin Launcher
