@@ -628,7 +628,7 @@ impl GameSettingsModal {
                 crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 let val = *gb;
                 let _ = weak.update(cx, |modal, cx| {
-                    modal.select_shader_cache_size(val, cx);
+                    modal.select_shader_cache_size_from_dropdown(val, cx);
                 });
             }));
             dd

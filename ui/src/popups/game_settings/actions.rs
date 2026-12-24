@@ -2142,16 +2142,35 @@ impl GameSettingsModal {
     }
 
     pub fn select_shader_cache_size(&mut self, size_gb: u8, cx: &mut Context<Self>) {
+        self.select_shader_cache_size_inner(size_gb, true, cx);
+    }
+
+    pub(crate) fn select_shader_cache_size_from_dropdown(
+        &mut self,
+        size_gb: u8,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_shader_cache_size_inner(size_gb, false, cx);
+    }
+
+    fn select_shader_cache_size_inner(
+        &mut self,
+        size_gb: u8,
+        sync_dropdown: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.ctrl.install_id.is_empty() {
             return;
         }
         let normalized = dolphin_domain::normalize_shader_cache_size_gb(size_gb);
         let prev_gb = self.ctrl.active_shader_cache_size_gb;
         self.ctrl.active_shader_cache_size_gb = normalized;
-        let idx = dolphin_ui_controllers::game_settings::shader_cache_size_index(normalized);
-        self.shader_cache_size_dropdown.update(cx, |dd, cx| {
-            dd.set_selected_index(Some(idx), cx);
-        });
+        if sync_dropdown {
+            let idx = dolphin_ui_controllers::game_settings::shader_cache_size_index(normalized);
+            self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+                dd.set_selected_index(Some(idx), cx);
+            });
+        }
         cx.notify();
 
         let patch = dolphin_domain::InstallSettingPatch {
