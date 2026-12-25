@@ -83,7 +83,7 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
             crate::ops::changelog_cache::launcher_changelog_cache_path(&inner.config.dirs.cache_dir);
         let mut changelog_history = crate::ops::changelog_cache::fetch_or_cached_changelog(
             &inner.http,
-            crate::ops::changelog_cache::LAUNCHER_RELEASES_API,
+            crate::ops::changelog_cache::LAUNCHER_RELEASES_WEB,
             &launcher_cache_path,
             false,
         )
@@ -176,7 +176,7 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
             );
             let mut changelog_history = crate::ops::changelog_cache::fetch_or_cached_changelog(
                 &inner.http,
-                crate::ops::changelog_cache::LAUNCHER_RELEASES_API,
+                crate::ops::changelog_cache::LAUNCHER_RELEASES_WEB,
                 &launcher_cache_path,
                 false,
             )
@@ -239,7 +239,7 @@ impl LinuxBackend {
                 fetch_manifest(&inner.http, channel),
                 crate::ops::changelog_cache::fetch_or_cached_changelog(
                     &inner.http,
-                    crate::ops::changelog_cache::LAUNCHER_RELEASES_API,
+                    crate::ops::changelog_cache::LAUNCHER_RELEASES_WEB,
                     &launcher_cache_path,
                     true,
                 )

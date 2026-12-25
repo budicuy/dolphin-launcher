@@ -404,7 +404,7 @@ async fn fetch_hud_release_bundle(
     // and refresh the 5-release changelog via the 15-minute disk cache with graceful 403 fallback.
     if hud_releases_api_override().is_none() {
         let latest = fetch_latest_hud_via_web_redirect(http).await?;
-        let changelog = fetch_or_cached_changelog(http, HUD_RELEASES_API, cache_path, false).await;
+        let changelog = fetch_or_cached_changelog(http, HUD_RELEASES_WEB, cache_path, false).await;
         let release_notes = changelog
             .iter()
             .find(|e| e.version == latest.version)

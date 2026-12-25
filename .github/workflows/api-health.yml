@@ -26,3 +26,7 @@ jobs:
 
       - name: Run live API smoke tests
         run: cargo test -p dolphin-game-cdn -- --ignored --test-threads=1 --nocapture
+
+      # Verify live GitHub Releases HTML markup still matches `changelog_cache` strict parser.
+      - name: Verify live GitHub Releases changelog HTML parser
+        run: cargo test -p dolphin-backend-linux changelog_cache::tests::live_github_releases_web_parses_all_three_repos -- --ignored --test-threads=1 --nocapture
