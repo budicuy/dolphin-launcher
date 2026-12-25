@@ -1082,7 +1082,12 @@ impl Render for GameSettingsModal {
 
         let root = if self.embedded_mode {
             let group = FocusGroup::new(GAME_SETTINGS_DETAIL_BODY_GROUP, tab_content)
-                .scroll_handle(self.active_scroll_handle().clone());
+                .scroll_handle(self.active_scroll_handle().clone())
+                .spillover(
+                    FocusDirection::Up,
+                    "detail.tabs",
+                    dolphin_components::focus::SpilloverPolicy::LastFocusedOrNearest,
+                );
             div()
                 .id("game_settings_embedded_root")
                 .relative()
@@ -1397,7 +1402,6 @@ impl GameSettingsModal {
             &title,
             &description,
             &vm,
-            None,
             t,
             cx,
         )

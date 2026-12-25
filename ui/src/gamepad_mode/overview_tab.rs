@@ -223,7 +223,6 @@ pub fn render_overview_tab(
     title: &str,
     description: &str,
     vm: &OverviewViewModel,
-    focused_link_idx: Option<usize>,
     t: &DesignTokens,
     cx: &App,
 ) -> AnyElement {
@@ -395,11 +394,10 @@ pub fn render_overview_tab(
                                     OfficialLinkKind::Discord => t.colors.info,
                                     OfficialLinkKind::Instagram => t.colors.accent_primary,
                                 };
-                                let is_focused = focused_link_idx == Some(idx)
-                                    || dolphin_components::focus::is_node_visually_focused(
-                                        cx,
-                                        &node_id,
-                                    );
+                                let is_focused = dolphin_components::focus::is_node_visually_focused(
+                                    cx, &node_id,
+                                );
+                                let click_node_id = node_id.clone();
                                 let card = div()
                                     .id(("official-link", idx))
                                     .flex_1()
@@ -429,8 +427,13 @@ pub fn render_overview_tab(
                                     .items_center()
                                     .justify_between()
                                     .gap(t.scale.space_sm())
-                                    .on_click(move |_, _, _| {
-                                        if let Some(safe_url) = validate_official_link_url(&url) {
+                                    .on_click(move |_, window, cx| {
+                                        if !dolphin_components::focus::FocusEngine::activate_from_pointer(
+                                            click_node_id.clone(),
+                                            window,
+                                            cx,
+                                        ) && let Some(safe_url) = validate_official_link_url(&url)
+                                        {
                                             let _ = std::process::Command::new("xdg-open")
                                                 .arg(safe_url)
                                                 .spawn();

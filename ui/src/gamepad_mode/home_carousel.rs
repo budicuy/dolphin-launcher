@@ -6,7 +6,12 @@ use gpui::{
     ScrollWheelEvent, StatefulInteractiveElement, Styled, StyledImage,
 };
 use dolphin_components::LocaleExt;
-use dolphin_components::tokens::DesignTokens;
+use dolphin_components::focus::{
+    FocusCallback, FocusDirection, FocusGroup, FocusGroupHandler, FocusNode, FocusNodeId,
+    FocusRole, SpilloverPolicy,
+};
+use dolphin_components::tokens::{DesignTokens, focus_glow_shadow};
+use dolphin_components::ComponentSfxEvent;
 use dolphin_ui_controllers::gamepad_ui::CardMorphPhase;
 
 #[derive(gpui::IntoElement)]
@@ -125,6 +130,9 @@ pub fn render_home_carousel(
     is_dragging: bool,
     snap_from_offset: Option<f32>,
     snap_from_virtual_idx: Option<f32>,
+    carousel_ring_focused: bool,
+    virtual_handler: Option<FocusGroupHandler>,
+    on_activate_focused: Option<FocusCallback>,
     on_select_card: impl Fn(usize, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
     on_drag_start: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     on_scroll_wheel: impl Fn(&ScrollWheelEvent, &mut gpui::Window, &mut gpui::App) + 'static,
@@ -209,6 +217,7 @@ pub fn render_home_carousel(
             let hide_card_for_morph = morph_hidden_card_idx == Some(idx)
                 && detail_morph_phase != CardMorphPhase::Collapsing;
 
+            let activate_focused_cb = on_activate_focused.clone();
             let card = div()
                 .id(("gamepad-carousel-card", idx))
                 .cursor(if is_dragging {
@@ -225,7 +234,9 @@ pub fn render_home_carousel(
                 .overflow_hidden()
                 .bg(t.colors.bg_gamepad_card)
                 .border_2()
-                .border_color(if visual_focused {
+                .border_color(if is_focused && carousel_ring_focused {
+                    t.colors.border_focus
+                } else if visual_focused {
                     if item.is_installed {
                         t.colors.border_gamepad_card_focus
                     } else {
@@ -234,7 +245,11 @@ pub fn render_home_carousel(
                 } else {
                     t.colors.border_subtle
                 })
-                .shadow(card_shadow_idle.clone())
+                .shadow(if is_focused && carousel_ring_focused {
+                    focus_glow_shadow(t)
+                } else {
+                    card_shadow_idle.clone()
+                })
                 .on_click(move |_, window, cx| on_select(idx, window, cx))
                 .child(match item.poster_image.clone() {
                     Some(handle) => img(ImageSource::Render(handle))
@@ -300,7 +315,7 @@ pub fn render_home_carousel(
                         ),
                 );
 
-            if should_animate {
+            let card_el: AnyElement = if should_animate {
                 card.with_animation(
                     ("gp-card-focus", idx * 1024 + (focus_anim_gen % 1024)),
                     Animation::new(focus_dur).with_easing(ease_out_quint()),
@@ -313,6 +328,23 @@ pub fn render_home_carousel(
                 .into_any_element()
             } else {
                 card.into_any_element()
+            };
+
+            // Keep `gamepad.carousel.active` registered while DetailView Overlay is open so
+            // `repair_active()` never reassigns `gamepad_home`'s active node to a TopBar chip.
+            if is_focused {
+                let mut node = FocusNode::new(
+                    FocusNodeId::from("gamepad.carousel.active"),
+                    FocusRole::Action,
+                    card_el,
+                )
+                .activate_sfx(Some(ComponentSfxEvent::Confirm));
+                if let Some(cb) = activate_focused_cb {
+                    node = node.on_activate(move |w, cx| cb(w, cx));
+                }
+                node.into_any_element()
+            } else {
+                card_el
             }
         }));
 
@@ -373,8 +405,8 @@ pub fn render_home_carousel(
                 )))
                 // Full-bleed carousel viewport allowing cards to slide smoothly off left/right screen edges
                 // with direct mouse grab-drag, wheel scroll, and touchscreen horizontal swipe.
-                .child(
-                    div()
+                .child({
+                    let viewport = div()
                         .id("gamepad-carousel-viewport")
                         .w_full()
                         .overflow_hidden()
@@ -385,8 +417,17 @@ pub fn render_home_carousel(
                         })
                         .on_mouse_down(MouseButton::Left, on_drag_start)
                         .on_scroll_wheel(on_scroll_wheel)
-                        .child(track_el),
-                ),
+                        .child(track_el);
+                    let mut group = FocusGroup::new("gamepad.carousel", viewport).spillover(
+                        FocusDirection::Up,
+                        "gamepad.topbar",
+                        SpilloverPolicy::LastFocusedOrNearest,
+                    );
+                    if let Some(handler) = virtual_handler {
+                        group = group.virtual_handler(handler);
+                    }
+                    group
+                }),
         );
 
     let fade_dur = if morph_active {
@@ -558,6 +599,9 @@ use dolphin_ui_controllers::gamepad_ui::CardMorphPhase;
             false,
             None,
             None,
+            false,
+            None,
+            None,
             |_, _, _| {},
             |_, _, _| {},
             |_, _, _| {},
@@ -572,6 +616,9 @@ use dolphin_ui_controllers::gamepad_ui::CardMorphPhase;
             CardMorphPhase::Closed,
             0,
             0.0,
+            false,
+            None,
+            None,
             false,
             None,
             None,

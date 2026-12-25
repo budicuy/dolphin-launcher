@@ -766,6 +766,14 @@ impl RootShell {
     }
 
     fn start_classic_library_anim(&mut self, opening: bool, cx: &mut Context<Self>) {
+        self.library_view
+            .update(cx, |v, _| v.set_scope_active(opening));
+        if !opening
+            && let Some(_engine) = cx.try_global::<dolphin_components::focus::FocusEngine>()
+        {
+            cx.global_mut::<dolphin_components::focus::FocusEngine>()
+                .unmount_scope(&dolphin_components::focus::FocusScopeId::from("library_view"));
+        }
         self.classic_library_anim_gen = self.classic_library_anim_gen.wrapping_add(1);
         let gen_id = self.classic_library_anim_gen;
         self.classic_library_anim_opening = opening;
@@ -1186,9 +1194,83 @@ impl RootShell {
                 }
                 ActivePopup::GameSettings { .. } | ActivePopup::None => {}
             }
-            return self
-                .gamepad_shell
-                .update(cx, |g, cx| g.handle_gamepad_command(cmd, window, cx));
+            if self.global_hud.read(cx).is_hud_preview_lightbox_open(cx) {
+                if cmd == GamepadCommand::Back {
+                    self.global_hud
+                        .update(cx, |hud, cx| hud.close_hud_preview_lightbox(cx));
+                    dolphin_components::emit_component_sfx(
+                        cx,
+                        dolphin_components::ComponentSfxEvent::Back,
+                    );
+                    cx.notify();
+                }
+                return true;
+            }
+            if self.gamepad_shell.read(cx).is_morphing() {
+                return false;
+            }
+            let shell_busy = cx
+                .try_global::<dolphin_components::focus::FocusEngine>()
+                .is_some_and(|e| e.is_capturing_text_or_grab())
+                || (self.global_hud.read(cx).is_drawer_open()
+                    && (self.global_hud.read(cx).has_inline_confirmation(cx)
+                        || self.global_hud.read(cx).is_capturing_back(cx)));
+            if !shell_busy {
+                match cmd {
+                    GamepadCommand::Submit => {
+                        self.global_hud
+                            .update(cx, |hud, cx| hud.toggle_drawer(GlobalDrawer::Settings, cx));
+                        self.gamepad_shell
+                            .update(cx, |g, cx| g.sync_controller_from_global_hud(cx));
+                        cx.notify();
+                        return true;
+                    }
+                    GamepadCommand::CheckUpdate => {
+                        self.global_hud
+                            .update(cx, |hud, cx| hud.toggle_drawer(GlobalDrawer::Downloads, cx));
+                        self.gamepad_shell
+                            .update(cx, |g, cx| g.sync_controller_from_global_hud(cx));
+                        cx.notify();
+                        return true;
+                    }
+                    GamepadCommand::OpenSettings => {
+                        self.global_hud.update(cx, |hud, cx| {
+                            hud.toggle_drawer(GlobalDrawer::Notifications, cx);
+                        });
+                        self.gamepad_shell
+                            .update(cx, |g, cx| g.sync_controller_from_global_hud(cx));
+                        cx.notify();
+                        return true;
+                    }
+                    GamepadCommand::OpenContextMenu => {
+                        let handled = self
+                            .gamepad_shell
+                            .update(cx, |g, cx| g.toggle_library_overlay(window, cx));
+                        cx.notify();
+                        return handled;
+                    }
+                    GamepadCommand::ScrollY(delta)
+                        if self
+                            .gamepad_shell
+                            .update(cx, |g, cx| g.scroll_detail_by_gamepad(delta, cx)) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                    focus_cmd, input_mode, window, cx,
+                );
+                self.gamepad_shell
+                    .update(cx, |g, cx| g.sync_controller_from_global_hud(cx));
+                if res.handled {
+                    cx.notify();
+                    return true;
+                }
+            }
+            return false;
         }
 
         if !self.navigation.read(cx).dialog_queue.is_empty() {
@@ -1341,29 +1423,6 @@ impl RootShell {
         }
 
         match cmd {
-            GamepadCommand::Navigate(Direction::Up) => {
-                let moved = self.sidebar.update(cx, |s, cx| s.select_adjacent_game(-1, cx));
-                if moved {
-                    self.home_overlays.update(cx, |h, cx| h.reset_action_focus(cx));
-                }
-                moved
-            }
-            GamepadCommand::Navigate(Direction::Down) => {
-                let moved = self.sidebar.update(cx, |s, cx| s.select_adjacent_game(1, cx));
-                if moved {
-                    self.home_overlays.update(cx, |h, cx| h.reset_action_focus(cx));
-                }
-                moved
-            }
-            GamepadCommand::Navigate(Direction::Left) => {
-                self.home_overlays.update(cx, |h, cx| h.step_action_focus(-1, cx))
-            }
-            GamepadCommand::Navigate(Direction::Right) => {
-                self.home_overlays.update(cx, |h, cx| h.step_action_focus(1, cx))
-            }
-            GamepadCommand::Confirm => {
-                self.home_overlays.update(cx, |h, cx| h.activate_focused_action(cx))
-            }
             GamepadCommand::Submit => {
                 self.global_hud
                     .update(cx, |hud, cx| hud.toggle_drawer(GlobalDrawer::Settings, cx));
@@ -1390,7 +1449,23 @@ impl RootShell {
                 crate::play_ui_sfx(cx, library_open_shortcut_sfx(false));
                 true
             }
-            GamepadCommand::Back => false,
+            GamepadCommand::Navigate(_)
+            | GamepadCommand::Confirm
+            | GamepadCommand::Back
+            | GamepadCommand::PrevTab
+            | GamepadCommand::NextTab => {
+                if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                    let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                        focus_cmd, input_mode, window, cx,
+                    );
+                    if res.handled {
+                        cx.notify();
+                    }
+                    res.handled
+                } else {
+                    false
+                }
+            }
             _ => false,
         }
     }
@@ -2115,16 +2190,30 @@ impl Render for RootShell {
         }
 
         if self.displayed_gamepad_mode {
-            // Layer 1 (Gamepad Mode): Brand Logo, Carousel, Detail View, Controller Guide Bar
-            root = root.child(self.gamepad_shell.clone());
+            // Wrap GamepadShell + shared GlobalHud inside the single `gamepad_home` Base scope
+            // so `gamepad.carousel` spills directly up into `gamepad.topbar` chips.
+            let mut base_layer = div()
+                .size_full()
+                .absolute()
+                .inset_0()
+                .child(self.gamepad_shell.clone());
 
             // Layer 1.5: Frameless CSD top drag strip (below GlobalHud badges & modals)
             if let Some(drag_strip) = self.build_top_drag_strip(chrome_geom, &t, cx) {
-                root = root.child(drag_strip);
+                base_layer = base_layer.child(drag_strip);
             }
 
             // Layer 2: Shared Global HUD (above GamepadShell, below blocking modals/dialogs)
-            root = root.child(self.global_hud.clone());
+            base_layer = base_layer.child(self.global_hud.clone());
+
+            root = root.child(
+                dolphin_components::focus::FocusScope::new(
+                    "gamepad_home",
+                    dolphin_components::focus::ScopeLayer::Base,
+                    base_layer,
+                )
+                .default_node("gamepad.carousel.active"),
+            );
 
             // Layer 3: Blocking modals (DownloadGameModal, AddLocalGameModal)
             match &active_popup {
@@ -2218,10 +2307,16 @@ impl Render for RootShell {
                     .child(self.library_view.clone()),
             );
         }
-        root = root.child(home_stage);
+        // Wrap home_stage + sidebar + context menu + GlobalHud inside the single `classic_home` Base scope
+        // so `classic.sidebar`, `classic.actions`, and `classic.topbar` navigate as one 2D layout.
+        let mut classic_base = div()
+            .size_full()
+            .absolute()
+            .inset_0()
+            .child(home_stage);
 
         // Layer 1b: Persistent Sidebar Dock Rail
-        root = root.child(
+        classic_base = classic_base.child(
             div()
                 .absolute()
                 .top_0()
@@ -2233,14 +2328,14 @@ impl Render for RootShell {
 
         // Layer 1c: Context Menu
         if context_menu_open {
-            root = root.child(self.install_context_menu.clone());
+            classic_base = classic_base.child(self.install_context_menu.clone());
         }
 
         // Layer 1.5: Frameless CSD top drag strip over GameStage (offset past sidebar, below GlobalHud & modals)
         if main_view != MainView::Library
             && let Some(drag_strip) = self.build_top_drag_strip(chrome_geom, &t, cx)
         {
-            root = root.child(
+            classic_base = classic_base.child(
                 div()
                     .absolute()
                     .top_0()
@@ -2252,7 +2347,16 @@ impl Render for RootShell {
         }
 
         // Layer 2: Shared Global HUD (above Classic content, below blocking modals/dialogs)
-        root = root.child(self.global_hud.clone());
+        classic_base = classic_base.child(self.global_hud.clone());
+
+        root = root.child(
+            dolphin_components::focus::FocusScope::new(
+                "classic_home",
+                dolphin_components::focus::ScopeLayer::Base,
+                classic_base,
+            )
+            .default_node("classic.action.primary"),
+        );
 
         // Layer 3: Blocking Popup Modal Host (positioned above Guide Bar so it never overlaps)
         let popup_el: Option<AnyElement> = match &active_popup {
@@ -2342,5 +2446,328 @@ mod tests {
     fn library_open_shortcut_sfx_uses_confirm_when_opening_and_back_when_returning() {
         assert_eq!(library_open_shortcut_sfx(false), UiSfxKind::Confirm);
         assert_eq!(library_open_shortcut_sfx(true), UiSfxKind::Back);
+    }
+
+    #[test]
+    fn classic_home_2d_panes_sidebar_actions_and_topbar_spillover() {
+        use std::sync::Mutex;
+
+        use dolphin_components::focus::{
+            FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+        };
+        use dolphin_components::{ComponentSfxEvent, ComponentSfxSink};
+        use dolphin_domain::InstallCard;
+        use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+        let sfx_events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+        let sfx_log = Arc::clone(&sfx_events);
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(move |cx| {
+                let sfx_events = Arc::clone(&sfx_events);
+                cx.spawn(async move |cx| {
+                    let (win, shell, library, navigation) = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| {
+                            let mut lib = LibraryEntity::new();
+                            lib.0.installs = vec![
+                                InstallCard {
+                                    id: "inst-1".to_string(),
+                                    game_id: "game-1".to_string(),
+                                    display_name: "Alpha".to_string(),
+                                    installed_version: "1.0.0".to_string(),
+                                    latest_version: "1.0.0".to_string(),
+                                    icon_path: None,
+                                    background_image_path: None,
+                                    has_custom_background: false,
+                                    sort_order: 0,
+                                    is_local_game: false,
+                                    last_played_at: None,
+                                },
+                                InstallCard {
+                                    id: "inst-2".to_string(),
+                                    game_id: "game-2".to_string(),
+                                    display_name: "Beta".to_string(),
+                                    installed_version: "1.0.0".to_string(),
+                                    latest_version: "1.0.0".to_string(),
+                                    icon_path: None,
+                                    background_image_path: None,
+                                    has_custom_background: false,
+                                    sort_order: 1,
+                                    is_local_game: false,
+                                    last_played_at: None,
+                                },
+                            ];
+                            lib.0.active_install_id = Some("inst-1".to_string());
+                            lib
+                        });
+                        let navigation = cx.new(|_| NavigationEntity::new());
+                        let queue = cx.new(|_| QueueUiEntity::new());
+                        let session = cx.new(|_| {
+                            let mut sess = SessionEntity::new();
+                            sess.0.global_settings.setup_completed = true;
+                            sess.0.global_settings.gamepad_mode_ui = false;
+                            sess
+                        });
+                        let lib_c = library.clone();
+                        let nav_c = navigation.clone();
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(t.scale.pixels(1280.0), t.scale.pixels(800.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|cx| {
+                                        RootShell::new(backend, nav_c, lib_c, queue, session, cx)
+                                    })
+                                },
+                            )
+                            .expect("open window");
+                        let sink_log = Arc::clone(&sfx_log);
+                        cx.set_global(ComponentSfxSink(Arc::new(move |ev| {
+                            sink_log.lock().unwrap().push(ev);
+                        })));
+                        let shell = win.entity(cx).expect("shell entity");
+                        (win, shell, library, navigation)
+                    });
+
+                    let any_win: gpui::AnyWindowHandle = win.into();
+                    let redraw = |cx: &mut gpui::AsyncApp| {
+                        let _ = cx.update_window(any_win, |_, win, app| {
+                            let _ = win.draw(app);
+                        });
+                    };
+
+                    redraw(cx);
+
+                    let classic_scope = FocusScopeId::from("classic_home");
+                    let primary_id = FocusNodeId::from("classic.action.primary");
+                    let lib_btn_id = FocusNodeId::from("sidebar_library_btn");
+
+                    // 1. Default focus lands on classic.action.primary and scope holds 5 HUD icon chips (no window close).
+                    cx.update(|cx| {
+                        let engine = cx.global::<FocusEngine>();
+                        assert_eq!(engine.top_scope_id(), Some(&classic_scope));
+                        assert_eq!(engine.active_node(&classic_scope), Some(&primary_id));
+                        let node_ids: Vec<&str> = engine
+                            .scope_nodes(&classic_scope)
+                            .iter()
+                            .map(|n| n.id.as_str())
+                            .collect();
+                        for expected_chip in [
+                            "global-hud-downloads-chip",
+                            "global-hud-settings-chip",
+                            "global-hud-notifications-chip",
+                            "global-hud-website-chip",
+                            "global-hud-github-chip",
+                        ] {
+                            assert!(
+                                node_ids.contains(&expected_chip),
+                                "missing topbar chip {expected_chip} in {node_ids:?}"
+                            );
+                        }
+                        assert!(
+                            !node_ids.iter().any(|id| id.contains("close") || id.contains("minimize") || id.contains("maximize")),
+                            "OS window chrome must not register in classic_home: {node_ids:?}"
+                        );
+                    });
+
+                    // 2. Activating default Play button emits ComponentSfxEvent::Play.
+                    sfx_events.lock().unwrap().clear();
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, Some(ComponentSfxEvent::Play));
+                    });
+                    redraw(cx);
+
+                    // 3. Pressing Left repeatedly walks classic.actions and spills into classic.sidebar.
+                    let mut entered_sidebar = false;
+                    for _ in 0..6 {
+                        let _ = cx.update_window(any_win, |_, win, app| {
+                            FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Left),
+                                FocusInputMode::Gamepad,
+                                win,
+                                app,
+                            );
+                        });
+                        redraw(cx);
+                        let active = cx.update(|cx| {
+                            cx.global::<FocusEngine>()
+                                .active_node(&classic_scope)
+                                .map(|n| n.as_str().to_string())
+                        });
+                        if active
+                            .as_deref()
+                            .is_some_and(|id| id.starts_with("sidebar_"))
+                        {
+                            entered_sidebar = true;
+                            break;
+                        }
+                    }
+                    assert!(entered_sidebar, "expected Left to spill into classic.sidebar");
+
+                    // 4. Left spilled onto the bottommost game icon (inst-2); Up/Down switches active game with Move SFX.
+                    sfx_events.lock().unwrap().clear();
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Up),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, Some(ComponentSfxEvent::Move));
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        assert_eq!(library.read(cx).active_install_id.as_deref(), Some("inst-1"));
+                    });
+
+                    sfx_events.lock().unwrap().clear();
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Down),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, Some(ComponentSfxEvent::Move));
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        assert_eq!(library.read(cx).active_install_id.as_deref(), Some("inst-2"));
+                    });
+
+                    // 5. Navigating Up past game icons lands on sidebar_library_btn (Focus, does not open Library).
+                    sfx_events.lock().unwrap().clear();
+                    for _ in 0..3 {
+                        let _ = cx.update_window(any_win, |_, win, app| {
+                            FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Up),
+                                FocusInputMode::Gamepad,
+                                win,
+                                app,
+                            );
+                        });
+                        redraw(cx);
+                        let active = cx.update(|cx| {
+                            cx.global::<FocusEngine>().active_node(&classic_scope).cloned()
+                        });
+                        if active.as_ref() == Some(&lib_btn_id) {
+                            break;
+                        }
+                    }
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&classic_scope),
+                            Some(&lib_btn_id)
+                        );
+                        assert_eq!(navigation.read(cx).main_view, MainView::GameStage);
+                        assert_eq!(
+                            sfx_events.lock().unwrap().last().copied(),
+                            Some(ComponentSfxEvent::Focus)
+                        );
+                    });
+
+                    // 6. Activate on sidebar_library_btn opens Library with Confirm SFX.
+                    sfx_events.lock().unwrap().clear();
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, Some(ComponentSfxEvent::Confirm));
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        assert_eq!(navigation.read(cx).main_view, MainView::Library);
+                    });
+
+                    // Return to GameStage and move Down to the active game, then Activate jumps to classic.actions (Focus).
+                    cx.update(|cx| {
+                        navigation.update(cx, |n, cx| {
+                            n.show_game_stage();
+                            cx.notify();
+                        });
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        let active_game_id = FocusNodeId::from("sidebar_game_inst:inst-1");
+                        assert_eq!(library.read(cx).active_install_id.as_deref(), Some("inst-1"));
+                        cx.global_mut::<FocusEngine>()
+                            .set_active_node(&classic_scope, &active_game_id);
+                    });
+                    redraw(cx);
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, Some(ComponentSfxEvent::Focus));
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        let active = cx
+                            .global::<FocusEngine>()
+                            .active_node(&classic_scope)
+                            .map(|n| n.as_str().to_string());
+                        assert!(
+                            active
+                                .as_deref()
+                                .is_some_and(|id| id.starts_with("classic.action.")),
+                            "expected Activate on selected game to jump to classic.actions, got {active:?}"
+                        );
+                    });
+
+                    // 7. Up from classic.actions spills to classic.topbar.
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Up),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        let active = cx
+                            .global::<FocusEngine>()
+                            .active_node(&classic_scope)
+                            .map(|n| n.as_str().to_string());
+                        assert!(
+                            active
+                                .as_deref()
+                                .is_some_and(|id| id.starts_with("global-hud-") && id.ends_with("-chip")),
+                            "expected Up from classic.actions to land in classic.topbar, got {active:?}"
+                        );
+                    });
+
+                    let _ = shell;
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
     }
 }

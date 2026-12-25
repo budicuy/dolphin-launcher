@@ -2,14 +2,18 @@
 
 use chrono::Local;
 use dolphin_app_state::QueueState;
-use dolphin_components::CircularProgressRing;
-use dolphin_components::tokens::DesignTokens;
+use dolphin_components::focus::{
+    FocusDirection, FocusEngine, FocusGroup, FocusNode, FocusNodeId, FocusRole, SpilloverPolicy,
+    is_node_visually_focused,
+};
+use dolphin_components::tokens::{DesignTokens, focus_glow_shadow};
+use dolphin_components::{CircularProgressRing, ComponentSfxEvent};
 use dolphin_domain::{
     AppUpdateOperationState, AppUpdateStatus, NativeProtonStatus, QueueSnapshot,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, div, linear_color_stop, linear_gradient, svg,
 };
 
@@ -102,8 +106,14 @@ pub fn render_top_scrim(
 /// Renders the floating top-right HUD badges (Downloads, Settings, Notifications, Website, GitHub),
 /// 12h AM/PM clock, and optional native CSD window control buttons.
 /// Anchored at `top_0().right_0()` so clicks anywhere outside the badge cluster pass through cleanly.
+///
+/// Only the 5 HUD icon chips register inside `topbar_group_id` so OS window chrome and the clock
+/// stay excluded from spatial navigation.
 #[allow(clippy::too_many_arguments)]
 pub fn render_top_right_badges(
+    topbar_group_id: &'static str,
+    down_target_group: &'static str,
+    chips_disabled: bool,
     active_download_count: usize,
     download_progress: Option<f32>,
     settings_update_count: usize,
@@ -115,8 +125,76 @@ pub fn render_top_right_badges(
     on_open_github: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     window_controls: Option<AnyElement>,
     t: &DesignTokens,
+    cx: &App,
 ) -> AnyElement {
     let time_str = format_clock_12h(Local::now());
+
+    // Keep the 5 HUD icon chips inside their own FocusGroup, excluding the clock and OS window chrome.
+    let chips_row = div()
+        .flex()
+        .items_center()
+        .gap(t.scale.space_sm())
+        .child(render_top_icon_chip(
+            "global-hud-downloads-chip",
+            "icons/download.svg",
+            active_download_count,
+            download_progress,
+            chips_disabled,
+            None,
+            on_toggle_downloads,
+            t,
+            cx,
+        ))
+        .child(render_top_icon_chip(
+            "global-hud-settings-chip",
+            "icons/settings.svg",
+            settings_update_count,
+            None,
+            chips_disabled,
+            None,
+            on_toggle_settings,
+            t,
+            cx,
+        ))
+        .child(render_top_icon_chip(
+            "global-hud-notifications-chip",
+            "icons/bell.svg",
+            notification_count,
+            None,
+            chips_disabled,
+            None,
+            on_toggle_notifications,
+            t,
+            cx,
+        ))
+        .child(render_top_icon_chip(
+            "global-hud-website-chip",
+            "icons/globe.svg",
+            0,
+            None,
+            chips_disabled,
+            Some(ComponentSfxEvent::Confirm),
+            on_open_website,
+            t,
+            cx,
+        ))
+        .child(render_top_icon_chip(
+            "global-hud-github-chip",
+            "icons/github.svg",
+            0,
+            None,
+            chips_disabled,
+            Some(ComponentSfxEvent::Confirm),
+            on_open_github,
+            t,
+            cx,
+        ));
+
+    let focused_chips = FocusGroup::new(topbar_group_id, chips_row).spillover(
+        FocusDirection::Down,
+        down_target_group,
+        SpilloverPolicy::LastFocusedOrNearest,
+    );
 
     div()
         .id("global-hud-top-right-badges")
@@ -130,46 +208,7 @@ pub fn render_top_right_badges(
         .gap(t.scale.space_sm())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(render_top_icon_chip(
-            "global-hud-downloads-chip",
-            "icons/download.svg",
-            active_download_count,
-            download_progress,
-            on_toggle_downloads,
-            t,
-        ))
-        .child(render_top_icon_chip(
-            "global-hud-settings-chip",
-            "icons/settings.svg",
-            settings_update_count,
-            None,
-            on_toggle_settings,
-            t,
-        ))
-        .child(render_top_icon_chip(
-            "global-hud-notifications-chip",
-            "icons/bell.svg",
-            notification_count,
-            None,
-            on_toggle_notifications,
-            t,
-        ))
-        .child(render_top_icon_chip(
-            "global-hud-website-chip",
-            "icons/globe.svg",
-            0,
-            None,
-            on_open_website,
-            t,
-        ))
-        .child(render_top_icon_chip(
-            "global-hud-github-chip",
-            "icons/github.svg",
-            0,
-            None,
-            on_open_github,
-            t,
-        ))
+        .child(focused_chips)
         .child(
             div()
                 .pl(t.scale.space_xs())
@@ -182,15 +221,22 @@ pub fn render_top_right_badges(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_top_icon_chip(
     id: &'static str,
     icon_path: &'static str,
     count: usize,
     progress: Option<f32>,
+    disabled: bool,
+    activate_sfx: Option<ComponentSfxEvent>,
     on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     t: &DesignTokens,
+    cx: &App,
 ) -> AnyElement {
     let ring_size = t.scale.top_bar_ring_size();
+    let node_id = FocusNodeId::from(id);
+    let is_focused = !disabled && is_node_visually_focused(cx, &node_id);
+
     let icon_el: AnyElement = if let Some(progress) = progress {
         div()
             .relative()
@@ -227,19 +273,35 @@ fn render_top_icon_chip(
             .into_any_element()
     };
 
-    div()
+    let click_node_id = node_id.clone();
+    let on_click_rc = std::rc::Rc::new(on_click);
+    let on_click_fallback = std::rc::Rc::clone(&on_click_rc);
+    let chip = div()
         .id(id)
         .relative()
         .size(t.scale.control_height_sm())
+        .rounded(t.radius.md)
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
         .text_color(t.colors.text_primary)
+        // Paint an opaque backing surface under focus_glow_shadow to prevent interior glow bleed.
+        .when(is_focused, |d| {
+            d.bg(t.colors.bg_surface_elevated)
+                .border_2()
+                .border_color(t.colors.border_focus)
+                .shadow(focus_glow_shadow(t))
+        })
         .hover(|s| s.text_color(t.colors.accent_primary))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            on_click(window, cx);
+            if disabled {
+                return;
+            }
+            if !FocusEngine::activate_from_pointer(click_node_id.clone(), window, cx) {
+                on_click_fallback(window, cx);
+            }
         })
         .child(icon_el)
         .when(count > 0, |this| {
@@ -266,7 +328,15 @@ fn render_top_icon_chip(
                     .text_color(t.colors.text_on_accent)
                     .child(label),
             )
-        })
+        });
+
+    if disabled {
+        return chip.into_any_element();
+    }
+
+    FocusNode::new(node_id, FocusRole::Action, chip)
+        .activate_sfx(activate_sfx)
+        .on_activate(move |window, cx| on_click_rc(window, cx))
         .into_any_element()
 }
 

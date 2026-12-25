@@ -27,6 +27,7 @@ pub struct NotificationsPanel {
     copied_toast_id: Option<u64>,
     copied_reset_task: Option<Task<()>>,
     on_request_close: Option<RequestCloseCallback>,
+    scope_active: bool,
 }
 
 impl NotificationsPanel {
@@ -48,7 +49,13 @@ impl NotificationsPanel {
             copied_toast_id: None,
             copied_reset_task: None,
             on_request_close: None,
+            scope_active: true,
         }
+    }
+
+    /// Enables or disables mounting the `notifications_panel` `FocusScope` (false during close animation).
+    pub fn set_scope_active(&mut self, active: bool) {
+        self.scope_active = active;
     }
 
     /// Sets the callback invoked when `FocusScope("notifications_panel")` handles `Back`/`Esc`.
@@ -325,12 +332,15 @@ impl Render for NotificationsPanel {
             .child(footer);
         let body =
             FocusGroup::new("notifications.body", content).scroll_handle(self.scroll_handle.clone());
+        if !self.scope_active {
+            return body.into_any_element();
+        }
         let on_dismiss = self.on_request_close.clone();
         let mut scope = FocusScope::new("notifications_panel", ScopeLayer::Drawer, body);
         if let Some(cb) = on_dismiss {
             scope = scope.on_dismiss(move |window, cx| cb(window, cx));
         }
-        scope
+        scope.into_any_element()
     }
 }
 

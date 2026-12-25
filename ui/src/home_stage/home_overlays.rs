@@ -30,7 +30,12 @@ pub use dolphin_home_stage::overlays::{
 use dolphin_ui_sfx::UiSfxKind;
 
 use dolphin_components::button::ButtonTone;
-use dolphin_components::tokens::DesignTokens;
+use dolphin_components::focus::{
+    FocusDirection, FocusEngine, FocusGroup, FocusNode, FocusNodeId, FocusRole, SpilloverPolicy,
+    is_node_visually_focused,
+};
+use dolphin_components::tokens::{DesignTokens, focus_glow_shadow};
+use dolphin_components::ComponentSfxEvent;
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use crate::render_game_icon_badge;
 use crate::shared_actions::{
@@ -39,15 +44,6 @@ use crate::shared_actions::{
     render_check_update_button, render_hide_to_tray_button_with_locale,
     render_primary_action_button, spawn_check_update, trigger_hide_to_tray,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClassicActionTarget {
-    GameSettings,
-    CheckUpdate,
-    HideToTray,
-    Import,
-    Primary,
-}
 
 pub struct HomeOverlaysView {
     backend: Arc<dyn LauncherBackend>,
@@ -59,7 +55,6 @@ pub struct HomeOverlaysView {
     check_update: CheckUpdateTracker,
     pending_launches: HashSet<InstallId>,
     preflighted_catalog_games: HashSet<String>,
-    focused_action: ClassicActionTarget,
 }
 
 impl HomeOverlaysView {
@@ -174,19 +169,48 @@ impl HomeOverlaysView {
 
                     let view_for_click = view.clone();
                     let target_id = install_id.unwrap_or_default();
-                    render_check_update_button(
+                    let node_id = FocusNodeId::from("classic.action.check_update");
+                    let is_focused = !disabled && is_node_visually_focused(cx, &node_id);
+                    let click_id = node_id.clone();
+                    let view_for_activate = view.clone();
+                    let target_for_activate = target_id.clone();
+                    let btn = render_check_update_button(
                         "action_bar_check_update_btn",
                         is_checking,
                         disabled,
                         CheckUpdateButtonVariant::ClassicIconOnly,
-                        move |_, cx| {
-                            let target_id = target_id.clone();
-                            view_for_click.update(cx, |this, cx| {
-                                this.start_check_update(target_id, cx);
-                            });
+                        move |window, cx| {
+                            if !FocusEngine::activate_from_pointer(click_id.clone(), window, cx) {
+                                let target_id = target_id.clone();
+                                view_for_click.update(cx, |this, cx| {
+                                    this.start_check_update(target_id, true, cx);
+                                });
+                            }
                         },
                         &t,
-                    )
+                    );
+                    let wrapped = div()
+                        .rounded(t.radius.md)
+                        .when(is_focused, |d| {
+                            d.bg(t.colors.bg_surface_elevated)
+                                .border_2()
+                                .border_color(t.colors.border_focus)
+                                .shadow(focus_glow_shadow(&t))
+                        })
+                        .child(btn);
+                    if disabled {
+                        wrapped.into_any_element()
+                    } else {
+                        FocusNode::new(node_id, FocusRole::Action, wrapped)
+                            .activate_sfx(Some(ComponentSfxEvent::Confirm))
+                            .on_activate(move |_, cx| {
+                                let target_id = target_for_activate.clone();
+                                view_for_activate.update(cx, |this, cx| {
+                                    this.start_check_update(target_id, false, cx);
+                                });
+                            })
+                            .into_any_element()
+                    }
                 },
                 check_update_label,
             )
@@ -203,7 +227,6 @@ impl HomeOverlaysView {
             check_update: CheckUpdateTracker::new(),
             pending_launches: HashSet::new(),
             preflighted_catalog_games: HashSet::new(),
-            focused_action: ClassicActionTarget::Primary,
         }
     }
 
@@ -219,105 +242,15 @@ impl HomeOverlaysView {
         }
     }
 
-    fn available_action_targets(&self, cx: &App) -> Vec<ClassicActionTarget> {
-        let lib = self.library.read(cx);
-        let queue = self.queue.read(cx);
-        let sess = self.session.read(cx);
-        if let Some(card) = lib.active_install() {
-            let action_state = resolve_active_action_state(card, None, None, queue);
-            let mut targets = vec![ClassicActionTarget::GameSettings];
-            if !card.is_local_game {
-                targets.push(ClassicActionTarget::CheckUpdate);
-            }
-            if should_show_hide_to_tray_button(
-                action_state.button_type,
-                sess.running_state,
-                sess.global_settings.after_launch,
-            ) {
-                targets.push(ClassicActionTarget::HideToTray);
-            }
-            targets.push(ClassicActionTarget::Primary);
-            return targets;
-        }
-        if lib.active_catalog_entry().is_some() {
-            return vec![ClassicActionTarget::Import, ClassicActionTarget::Primary];
-        }
-        vec![ClassicActionTarget::Primary]
-    }
-
-    fn resolved_focused_action(&self, cx: &App) -> ClassicActionTarget {
-        let targets = self.available_action_targets(cx);
-        if targets.contains(&self.focused_action) {
-            self.focused_action
-        } else {
-            ClassicActionTarget::Primary
-        }
-    }
-
-    /// Resets horizontal action focus back to the primary CTA (`Play` / `Download`).
-    pub fn reset_action_focus(&mut self, cx: &mut Context<Self>) {
-        if self.focused_action != ClassicActionTarget::Primary {
-            self.focused_action = ClassicActionTarget::Primary;
-            cx.notify();
-        }
-    }
-
-    /// Moves horizontal focus across the Classic Desktop bottom-right action buttons.
-    pub fn step_action_focus(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
-        let targets = self.available_action_targets(cx);
-        if targets.len() <= 1 {
-            return false;
-        }
-        let current = self.resolved_focused_action(cx);
-        let cur_idx = targets.iter().position(|&t| t == current).unwrap_or(targets.len() - 1);
-        let next_idx = if delta < 0 {
-            cur_idx.saturating_sub(1)
-        } else {
-            (cur_idx + 1).min(targets.len() - 1)
-        };
-        if next_idx != cur_idx {
-            self.focused_action = targets[next_idx];
-            crate::play_ui_sfx(cx, UiSfxKind::Move);
-            cx.notify();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Activates the currently focused action button in Classic Desktop Mode.
-    pub fn activate_focused_action(&mut self, cx: &mut Context<Self>) -> bool {
-        match self.resolved_focused_action(cx) {
-            ClassicActionTarget::GameSettings => self.open_active_game_settings(cx),
-            ClassicActionTarget::CheckUpdate => self.trigger_check_update(cx),
-            ClassicActionTarget::HideToTray => {
-                trigger_hide_to_tray(&self.session, cx);
-                true
-            }
-            ClassicActionTarget::Import => {
-                let Some(cat) = self.library.read(cx).active_catalog_entry().cloned() else {
-                    return false;
-                };
-                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
-                    nav.request_download_import_mode();
-                    nav.open_popup(ActivePopup::DownloadGame { game_id: cat.id });
-                });
-                true
-            }
-            ClassicActionTarget::Primary => self.trigger_primary_action(cx),
-        }
-    }
-
+    /// Wraps a Classic Home action control in an opaque focus ring driven by [`FocusEngine`].
     fn action_focus_wrap(
         &self,
-        target: ClassicActionTarget,
+        node_id: &FocusNodeId,
         t: &DesignTokens,
         cx: &App,
         child: impl IntoElement,
     ) -> gpui::Div {
-        let focused = crate::gamepad::should_show_focus_ring(cx)
-            && self.resolved_focused_action(cx) == target;
+        let focused = is_node_visually_focused(cx, node_id);
         div()
             .rounded(t.radius.md)
             .border_2()
@@ -327,8 +260,8 @@ impl HomeOverlaysView {
                 t.colors.transparent
             })
             .when(focused, |d| {
-                d.bg(t.colors.bg_surface)
-                    .shadow(crate::gamepad::focus_glow_shadow(t))
+                d.bg(t.colors.bg_surface_elevated)
+                    .shadow(focus_glow_shadow(t))
             })
             .child(child)
     }
@@ -829,6 +762,9 @@ impl HomeOverlaysView {
             .gap(t.scale.space_sm());
 
         let id_settings = install_id.clone();
+        let settings_node_id = FocusNodeId::from("classic.action.settings");
+        let settings_click_id = settings_node_id.clone();
+        let settings_entity_act = cx.entity();
         let settings_gear_btn = div()
             .id("action_bar_settings_btn")
             .size(t.scale.control_height_lg())
@@ -850,40 +786,52 @@ impl HomeOverlaysView {
                     .size(t.scale.icon_md())
                     .text_color(t.colors.text_primary),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+            .on_click(move |_, window, cx| {
+                let _ = FocusEngine::activate_from_pointer(settings_click_id.clone(), window, cx);
+            });
+        buttons_row = buttons_row.child(
+            FocusNode::new(
+                settings_node_id.clone(),
+                FocusRole::Action,
+                self.action_focus_wrap(&settings_node_id, &t, cx, settings_gear_btn),
+            )
+            .activate_sfx(Some(ComponentSfxEvent::Confirm))
+            .on_activate(move |_, cx| {
                 let target_id = id_settings.clone();
-                this.update_navigation(cx, |nav| {
-                    nav.open_popup(ActivePopup::GameSettings {
-                        install_id: target_id,
-                        initial_tab: GameSettingTab::Launch,
+                settings_entity_act.update(cx, |this, cx| {
+                    this.update_navigation(cx, |nav| {
+                        nav.open_popup(ActivePopup::GameSettings {
+                            install_id: target_id,
+                            initial_tab: GameSettingTab::Launch,
+                        });
                     });
                 });
-            }));
-        buttons_row = buttons_row.child(self.action_focus_wrap(
-            ClassicActionTarget::GameSettings,
-            &t,
-            cx,
-            settings_gear_btn,
-        ));
+            }),
+        );
         let is_local_game = self
             .library
             .read(cx)
             .active_install()
             .is_some_and(|card| card.is_local_game);
         if !is_local_game {
-            buttons_row = buttons_row.child(self.action_focus_wrap(
-                ClassicActionTarget::CheckUpdate,
-                &t,
-                cx,
-                self.check_update_tooltip.clone(),
-            ));
+            buttons_row = buttons_row.child(self.check_update_tooltip.clone());
         }
 
         let id_primary = install_id;
         let job_id_opt = action_state.active_job_id.clone();
         let planned_action = presentation.action;
         let primary_entity = cx.entity();
+        let primary_entity_act = cx.entity();
+        let primary_node_id = FocusNodeId::from("classic.action.primary");
+        let primary_click_id = primary_node_id.clone();
+        let primary_sfx = match planned_action {
+            Some(GameAction::Launch) => Some(ComponentSfxEvent::Play),
+            Some(GameAction::Cancel) => Some(ComponentSfxEvent::Back),
+            Some(_) => Some(ComponentSfxEvent::Confirm),
+            None => None,
+        };
+        let id_primary_act = id_primary.clone();
+        let job_id_act = job_id_opt.clone();
 
         let primary_label = localize_primary_label(&presentation.label, cx.locale());
         let primary_btn = render_primary_action_button(
@@ -893,15 +841,17 @@ impl HomeOverlaysView {
             Some(presentation.icon_path),
             presentation.disabled,
             PrimaryActionButtonVariant::Classic { full_width: true },
-            move |_, cx| {
-                let Some(action) = planned_action else {
-                    return;
-                };
-                let id_primary = id_primary.clone();
-                let job_id_opt = job_id_opt.clone();
-                primary_entity.update(cx, |this, cx| {
-                    this.execute_primary_action(&id_primary, action, job_id_opt, cx);
-                });
+            move |window, cx| {
+                if !FocusEngine::activate_from_pointer(primary_click_id.clone(), window, cx) {
+                    let Some(action) = planned_action else {
+                        return;
+                    };
+                    let id_primary = id_primary.clone();
+                    let job_id_opt = job_id_opt.clone();
+                    primary_entity.update(cx, |this, cx| {
+                        this.execute_primary_action(&id_primary, action, job_id_opt, true, cx);
+                    });
+                }
             },
             &t,
         );
@@ -912,42 +862,87 @@ impl HomeOverlaysView {
             after_launch,
         ) {
             let sess_tray = self.session.clone();
+            let sess_tray_act = self.session.clone();
+            let tray_node_id = FocusNodeId::from("classic.action.hide_tray");
+            let tray_click_id = tray_node_id.clone();
             let hide_tray_btn = render_hide_to_tray_button_with_locale(
                 "action_bar_hide_tray_btn",
                 HideToTrayButtonVariant::Classic,
-                move |_, cx| {
-                    trigger_hide_to_tray(&sess_tray, cx);
+                move |window, cx| {
+                    if !FocusEngine::activate_from_pointer(tray_click_id.clone(), window, cx) {
+                        trigger_hide_to_tray(&sess_tray, cx);
+                    }
                 },
                 cx.locale(),
                 &t,
             );
-            buttons_row = buttons_row.child(self.action_focus_wrap(
-                ClassicActionTarget::HideToTray,
-                &t,
-                cx,
-                hide_tray_btn,
-            ));
+            buttons_row = buttons_row.child(
+                FocusNode::new(
+                    tray_node_id.clone(),
+                    FocusRole::Action,
+                    self.action_focus_wrap(&tray_node_id, &t, cx, hide_tray_btn),
+                )
+                .activate_sfx(Some(ComponentSfxEvent::Confirm))
+                .on_activate(move |_, cx| {
+                    trigger_hide_to_tray(&sess_tray_act, cx);
+                }),
+            );
         }
 
-        buttons_row = buttons_row.child(
-            self.action_focus_wrap(
-                ClassicActionTarget::Primary,
-                &t,
-                cx,
-                div()
-                    .min_w(t.scale.hud_action_btn_min_width())
-                    .child(primary_btn),
-            ),
+        let primary_wrapped = self.action_focus_wrap(
+            &primary_node_id,
+            &t,
+            cx,
+            div()
+                .min_w(t.scale.hud_action_btn_min_width())
+                .child(primary_btn),
         );
+        if presentation.disabled {
+            buttons_row = buttons_row.child(primary_wrapped);
+        } else {
+            buttons_row = buttons_row.child(
+                FocusNode::new(primary_node_id, FocusRole::Action, primary_wrapped)
+                    .activate_sfx(primary_sfx)
+                    .on_activate(move |_, cx| {
+                        let Some(action) = planned_action else {
+                            return;
+                        };
+                        let id_primary = id_primary_act.clone();
+                        let job_id_opt = job_id_act.clone();
+                        primary_entity_act.update(cx, |this, cx| {
+                            this.execute_primary_action(&id_primary, action, job_id_opt, false, cx);
+                        });
+                    }),
+            );
+        }
 
-        container.child(buttons_row)
+        let focused_actions = FocusGroup::new("classic.actions", buttons_row)
+            .spillover(
+                FocusDirection::Left,
+                "classic.sidebar",
+                SpilloverPolicy::LastFocusedOrNearest,
+            )
+            .spillover(
+                FocusDirection::Up,
+                "classic.topbar",
+                SpilloverPolicy::LastFocusedOrNearest,
+            );
+
+        container.child(focused_actions)
     }
 
-    fn start_check_update(&mut self, target_id: InstallId, cx: &mut Context<Self>) -> bool {
+    fn start_check_update(
+        &mut self,
+        target_id: InstallId,
+        emit_sfx: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.check_update.is_checking() || self.pending_launches.contains(&target_id) {
             return false;
         }
-        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+        if emit_sfx {
+            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+        }
         self.check_update.begin(target_id.clone());
         self.check_update_tooltip.update(cx, |_, cx| cx.notify());
         cx.notify();
@@ -974,11 +969,14 @@ impl HomeOverlaysView {
         install_id: &InstallId,
         action: GameAction,
         job_id_opt: Option<String>,
+        emit_sfx: bool,
         cx: &mut Context<Self>,
     ) {
         match (action, job_id_opt) {
             (GameAction::Download, _) => {
-                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                if emit_sfx {
+                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                }
                 let lib = self.library.read(cx);
                 let game_id = lib
                     .installs
@@ -995,7 +993,9 @@ impl HomeOverlaysView {
                 if self.pending_launches.contains(install_id) || self.check_update.is_checking() {
                     return;
                 }
-                crate::play_ui_sfx(cx, UiSfxKind::Play);
+                if emit_sfx {
+                    crate::play_ui_sfx(cx, UiSfxKind::Play);
+                }
                 self.pending_launches.insert(install_id.clone());
                 self.check_update.clear_up_to_date();
                 self.check_update_tooltip.update(cx, |_, cx| cx.notify());
@@ -1022,21 +1022,27 @@ impl HomeOverlaysView {
                 .detach();
             }
             (GameAction::Pause, Some(job_id)) => {
-                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                if emit_sfx {
+                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                }
                 let fut = self.backend.queue_command(QueueCommand::Pause(job_id));
                 self.dispatch_backend_future(cx, fut);
             }
             (GameAction::Resume, Some(job_id)) => {
-                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                if emit_sfx {
+                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                }
                 let fut = self.backend.queue_command(QueueCommand::Resume(job_id));
                 self.dispatch_backend_future(cx, fut);
             }
             _ => {
-                let sfx = match action {
-                    GameAction::Cancel => UiSfxKind::Back,
-                    _ => UiSfxKind::Confirm,
-                };
-                crate::play_ui_sfx(cx, sfx);
+                if emit_sfx {
+                    let sfx = match action {
+                        GameAction::Cancel => UiSfxKind::Back,
+                        _ => UiSfxKind::Confirm,
+                    };
+                    crate::play_ui_sfx(cx, sfx);
+                }
                 let fut = self.backend.trigger_game_action(install_id, action);
                 self.dispatch_backend_future(cx, fut);
             }
@@ -1057,7 +1063,7 @@ impl HomeOverlaysView {
             let Some(action) = presentation.action else {
                 return false;
             };
-            self.execute_primary_action(&card.id, action, action_state.active_job_id, cx);
+            self.execute_primary_action(&card.id, action, action_state.active_job_id, true, cx);
             return true;
         }
 
@@ -1095,6 +1101,7 @@ impl HomeOverlaysView {
                     &synthetic_card.id,
                     action,
                     action_state.active_job_id,
+                    true,
                     cx,
                 );
                 return true;
@@ -1144,7 +1151,7 @@ impl HomeOverlaysView {
         {
             return false;
         }
-        self.start_check_update(card.id, cx)
+        self.start_check_update(card.id, true, cx)
     }
 
     /// Opens Game Settings for the active installed game.
@@ -1275,6 +1282,8 @@ impl Render for HomeOverlaysView {
             } else {
                 let nav_import = self.navigation.clone();
                 let gid_import = cat_entry.id.clone();
+                let import_node_id = FocusNodeId::from("classic.action.import");
+                let import_click_id = import_node_id.clone();
                 let import_btn = div()
                     .id("classic_catalog_import_btn")
                     .h(t.scale.control_height_lg())
@@ -1292,13 +1301,12 @@ impl Render for HomeOverlaysView {
                     .items_center()
                     .justify_center()
                     .gap(t.scale.space_xs())
-                    .on_click(move |_, _, cx| {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                        let gid = gid_import.clone();
-                        NavigationEntity::update_and_notify(&nav_import, cx, |nav| {
-                            nav.request_download_import_mode();
-                            nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
-                        });
+                    .on_click(move |_, window, cx| {
+                        let _ = FocusEngine::activate_from_pointer(
+                            import_click_id.clone(),
+                            window,
+                            cx,
+                        );
                     })
                     .child(
                         svg()
@@ -1316,37 +1324,72 @@ impl Render for HomeOverlaysView {
 
                 let nav_dl = self.navigation.clone();
                 let gid_dl = cat_entry.id.clone();
-                div()
+                let dl_node_id = FocusNodeId::from("classic.action.primary");
+                let dl_click_id = dl_node_id.clone();
+                let catalog_actions = div()
                     .flex()
                     .items_center()
                     .gap(t.scale.space_sm())
-                    .child(self.action_focus_wrap(
-                        ClassicActionTarget::Import,
-                        &t,
-                        cx,
-                        import_btn,
-                    ))
-                    .child(self.action_focus_wrap(
-                        ClassicActionTarget::Primary,
-                        &t,
-                        cx,
-                        render_primary_action_button(
-                            None,
-                            cx.tr("common.download"),
-                            ButtonTone::Blue,
-                            None,
-                            false,
-                            PrimaryActionButtonVariant::Classic { full_width: false },
-                            move |_, cx| {
-                                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                                let gid = gid_dl.clone();
-                                NavigationEntity::update_and_notify(&nav_dl, cx, |nav| {
-                                    nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
-                                });
-                            },
-                            &t,
-                        ),
-                    ))
+                    .child(
+                        FocusNode::new(
+                            import_node_id.clone(),
+                            FocusRole::Action,
+                            self.action_focus_wrap(&import_node_id, &t, cx, import_btn),
+                        )
+                        .activate_sfx(Some(ComponentSfxEvent::Confirm))
+                        .on_activate(move |_, cx| {
+                            let gid = gid_import.clone();
+                            NavigationEntity::update_and_notify(&nav_import, cx, |nav| {
+                                nav.request_download_import_mode();
+                                nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
+                            });
+                        }),
+                    )
+                    .child(
+                        FocusNode::new(
+                            dl_node_id.clone(),
+                            FocusRole::Action,
+                            self.action_focus_wrap(
+                                &dl_node_id,
+                                &t,
+                                cx,
+                                render_primary_action_button(
+                                    None,
+                                    cx.tr("common.download"),
+                                    ButtonTone::Blue,
+                                    None,
+                                    false,
+                                    PrimaryActionButtonVariant::Classic { full_width: false },
+                                    move |window, cx| {
+                                        let _ = FocusEngine::activate_from_pointer(
+                                            dl_click_id.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                    &t,
+                                ),
+                            ),
+                        )
+                        .activate_sfx(Some(ComponentSfxEvent::Confirm))
+                        .on_activate(move |_, cx| {
+                            let gid = gid_dl.clone();
+                            NavigationEntity::update_and_notify(&nav_dl, cx, |nav| {
+                                nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
+                            });
+                        }),
+                    );
+                FocusGroup::new("classic.actions", catalog_actions)
+                    .spillover(
+                        FocusDirection::Left,
+                        "classic.sidebar",
+                        SpilloverPolicy::LastFocusedOrNearest,
+                    )
+                    .spillover(
+                        FocusDirection::Up,
+                        "classic.topbar",
+                        SpilloverPolicy::LastFocusedOrNearest,
+                    )
                     .into_any_element()
             };
 

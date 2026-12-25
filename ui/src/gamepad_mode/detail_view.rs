@@ -5,11 +5,32 @@ use gpui::{
     IntoElement, ObjectFit, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
     StyledImage,
 };
-use dolphin_components::LocaleExt;
+use dolphin_components::focus::{
+    FocusDirection, FocusEngine, FocusGroup, FocusNode, FocusNodeId, FocusNodeSfx, FocusRole,
+    FocusScope, ScopeLayer, SpilloverPolicy, is_node_visually_focused,
+};
 use dolphin_components::tokens::DesignTokens;
-use dolphin_domain::{ButtonTone, ButtonType};
+use dolphin_components::{ComponentSfxEvent, LocaleExt};
+use dolphin_domain::{ButtonTone, ButtonType, GameAction};
 use dolphin_ui_controllers::gamepad_ui::{CardMorphPhase, GamepadDetailTab};
 use dolphin_home_stage::PrimaryButtonPresentation;
+
+/// Focus scope identifier for Gamepad Mode's trapped Detail view overlay.
+pub const GAMEPAD_DETAIL_SCOPE: &str = "gamepad_detail";
+
+/// Returns the stable focus node ID for a `GamepadDetailTab` pill.
+pub fn detail_tab_focus_id(tab: GamepadDetailTab) -> &'static str {
+    match tab {
+        GamepadDetailTab::Overview => "detail.tab.overview",
+        GamepadDetailTab::Launch => "detail.tab.launch",
+        GamepadDetailTab::Compatibility => "detail.tab.compatibility",
+        GamepadDetailTab::LocalRuntime => "detail.tab.local_runtime",
+        GamepadDetailTab::Shader => "detail.tab.shader",
+        GamepadDetailTab::Manage => "detail.tab.manage",
+        GamepadDetailTab::Appearance => "detail.tab.appearance",
+        GamepadDetailTab::Uninstall => "detail.tab.uninstall",
+    }
+}
 
 #[derive(gpui::IntoElement)]
 struct LocalizedText {
@@ -45,16 +66,6 @@ use crate::shared_actions::{
 
 use super::home_carousel::CardRect;
 use super::overview_tab::{render_overview_tab, OverviewViewModel};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DetailFocusZone {
-    ActionPrimary,
-    ActionCheckUpdate,
-    ActionSecondary,
-    Tab(GamepadDetailTab),
-    OverviewLink(usize),
-    EmbeddedTabContent,
-}
 
 /// Computes Layer B (target hero banner) crossfade opacity from morph progress `p` in `[0.0, 1.0]`
 /// using a smoothstep S-curve so the poster-to-banner image transition blends without a sudden snap.
@@ -103,8 +114,6 @@ pub struct DetailViewProps<'a> {
     pub size_label: &'a str,
     pub status_label: &'a str,
     pub active_tab: GamepadDetailTab,
-    pub focused_zone: Option<DetailFocusZone>,
-    pub show_focus_ring: bool,
     pub overview_vm: &'a OverviewViewModel,
     pub overview_scroll: &'a gpui::ScrollHandle,
     pub game_settings_modal: &'a Entity<GameSettingsModal>,
@@ -115,6 +124,7 @@ pub struct DetailViewProps<'a> {
 pub fn render_detail_view(
     props: DetailViewProps<'_>,
     on_back: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_cycle_tab: impl Fn(i8, &mut gpui::Window, &mut gpui::App) + 'static,
     on_primary_cta: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_check_update: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_import_game: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
@@ -136,37 +146,30 @@ pub fn render_detail_view(
         ButtonType::Download | ButtonType::Queued => t.colors.text_secondary,
     };
 
-    let focused_link_idx = if props.show_focus_ring {
-        match props.focused_zone {
-            Some(DetailFocusZone::OverviewLink(idx)) => Some(idx),
-            _ => None,
-        }
-    } else {
-        None
-    };
-
     let tab_content: AnyElement =
         if !props.is_installed || props.active_tab == GamepadDetailTab::Overview {
-            div()
+            let overview_el = div()
                 .id("gamepad-detail-overview-content")
                 .w_full()
                 .child(render_overview_tab(
                     props.title,
                     props.description,
                     props.overview_vm,
-                    focused_link_idx,
                     t,
                     cx,
-                ))
+                ));
+            FocusGroup::new("detail.body", overview_el)
+                .spillover(
+                    FocusDirection::Up,
+                    "detail.tabs",
+                    SpilloverPolicy::LastFocusedOrNearest,
+                )
                 .into_any_element()
         } else {
+            // GameSettingsModal in embedded mode already mounts FocusGroup("detail.body").
             div()
                 .w_full()
-                .child(dolphin_components::focus::FocusScope::new(
-                    "game_settings_embedded_bridge",
-                    dolphin_components::focus::ScopeLayer::Base,
-                    props.game_settings_modal.clone(),
-                ))
+                .child(props.game_settings_modal.clone())
                 .into_any_element()
         };
 
@@ -324,6 +327,8 @@ pub fn render_detail_view(
         top_scrim.into_any_element()
     };
 
+    let on_back_cb = std::rc::Rc::new(on_back);
+    let on_back_btn = std::rc::Rc::clone(&on_back_cb);
     let fixed_back_btn: Option<AnyElement> = (props.phase == CardMorphPhase::Open).then(|| {
         div()
             .id("gamepad-detail-back-btn-wrap")
@@ -348,7 +353,8 @@ pub fn render_detail_view(
                     })
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        on_back(window, cx);
+                        dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
+                        on_back_btn(window, cx);
                     })
                     .child(
                         div()
@@ -464,10 +470,312 @@ pub fn render_detail_view(
         hero_banner_base.into_any_element()
     };
 
-    let primary_focused =
-        props.show_focus_ring && props.focused_zone == Some(DetailFocusZone::ActionPrimary);
-    let secondary_focused =
-        props.show_focus_ring && props.focused_zone == Some(DetailFocusZone::ActionSecondary);
+    let primary_node_id = FocusNodeId::from("detail.action.primary");
+    let check_node_id = FocusNodeId::from("detail.action.check_update");
+    let hide_tray_node_id = FocusNodeId::from("detail.action.hide_tray");
+    let import_node_id = FocusNodeId::from("detail.action.import");
+
+    let primary_focused = !is_animating && is_node_visually_focused(cx, &primary_node_id);
+    let check_focused = !is_animating && is_node_visually_focused(cx, &check_node_id);
+    let hide_tray_focused = !is_animating && is_node_visually_focused(cx, &hide_tray_node_id);
+    let import_focused = !is_animating && is_node_visually_focused(cx, &import_node_id);
+
+    let use_cta_presentation = should_render_cta_presentation(props.is_installed, props.button_type);
+    let primary_disabled = use_cta_presentation && props.cta_presentation.disabled;
+    let primary_sfx = if use_cta_presentation {
+        match props.cta_presentation.action {
+            Some(GameAction::Launch) => Some(ComponentSfxEvent::Play),
+            Some(GameAction::Cancel) => Some(ComponentSfxEvent::Back),
+            Some(_) => Some(ComponentSfxEvent::Confirm),
+            None => None,
+        }
+    } else {
+        Some(ComponentSfxEvent::Confirm)
+    };
+    let on_primary_cb = std::rc::Rc::new(on_primary_cta);
+    let on_primary_click = std::rc::Rc::clone(&on_primary_cb);
+    let primary_click_id = primary_node_id.clone();
+
+    let on_check_cb = std::rc::Rc::new(on_check_update);
+    let on_check_click = std::rc::Rc::clone(&on_check_cb);
+    let check_click_id = check_node_id.clone();
+
+    let on_hide_cb = std::rc::Rc::new(on_hide_to_tray);
+    let on_hide_click = std::rc::Rc::clone(&on_hide_cb);
+    let hide_click_id = hide_tray_node_id.clone();
+
+    let on_import_cb = std::rc::Rc::new(on_import_game);
+    let on_import_click = std::rc::Rc::clone(&on_import_cb);
+    let import_click_id = import_node_id.clone();
+
+    let primary_btn_el = if use_cta_presentation {
+        render_primary_action_button(
+            Some(ElementId::Name("gamepad-detail-primary-cta".into())),
+            localize_primary_label(&props.cta_presentation.label, cx.locale()),
+            props.cta_presentation.tone,
+            Some(props.cta_presentation.icon_path),
+            props.cta_presentation.disabled,
+            PrimaryActionButtonVariant::Gamepad {
+                focused: primary_focused,
+                interactive: !is_animating,
+            },
+            move |window, cx| {
+                if !FocusEngine::activate_from_pointer(primary_click_id.clone(), window, cx) {
+                    on_primary_click(window, cx);
+                }
+            },
+            t,
+        )
+    } else {
+        render_primary_action_button(
+            Some(ElementId::Name("gamepad-detail-install-cta".into())),
+            props.install_label.to_string(),
+            ButtonTone::Blue,
+            Some("icons/download.svg"),
+            false,
+            PrimaryActionButtonVariant::Gamepad {
+                focused: primary_focused,
+                interactive: !is_animating,
+            },
+            move |window, cx| {
+                if !FocusEngine::activate_from_pointer(primary_click_id.clone(), window, cx) {
+                    on_primary_click(window, cx);
+                }
+            },
+            t,
+        )
+    };
+    let primary_action_el: AnyElement = if !is_animating && !primary_disabled {
+        FocusNode::new(primary_node_id, FocusRole::Action, primary_btn_el)
+            .activate_sfx(primary_sfx)
+            .on_activate(move |window, cx| on_primary_cb(window, cx))
+            .into_any_element()
+    } else {
+        primary_btn_el
+    };
+
+    let actions_row = div()
+        .flex()
+        .items_center()
+        .gap(t.scale.space_sm())
+        .child(primary_action_el)
+        .when(props.is_installed && !props.is_local_game, |this| {
+            let check_btn = render_check_update_button_with_locale(
+                "gamepad-detail-check-update-btn",
+                props.is_checking_update,
+                props.check_update_disabled,
+                CheckUpdateButtonVariant::GamepadLabeled {
+                    focused: check_focused,
+                    interactive: !is_animating,
+                },
+                move |window, cx| {
+                    if !FocusEngine::activate_from_pointer(check_click_id.clone(), window, cx) {
+                        on_check_click(window, cx);
+                    }
+                },
+                cx.locale(),
+                t,
+            );
+            let el: AnyElement = if !is_animating && !props.check_update_disabled {
+                FocusNode::new(check_node_id.clone(), FocusRole::Action, check_btn)
+                    .activate_sfx(Some(ComponentSfxEvent::Confirm))
+                    .on_activate(move |window, cx| on_check_cb(window, cx))
+                    .into_any_element()
+            } else {
+                check_btn
+            };
+            this.child(el)
+        })
+        .when(props.is_installed && props.show_hide_to_tray, |this| {
+            let tray_btn = render_hide_to_tray_button_with_locale(
+                "gamepad-detail-hide-to-tray-btn",
+                HideToTrayButtonVariant::Gamepad {
+                    focused: hide_tray_focused,
+                    interactive: !is_animating,
+                },
+                move |window, cx| {
+                    if !FocusEngine::activate_from_pointer(hide_click_id.clone(), window, cx) {
+                        on_hide_click(window, cx);
+                    }
+                },
+                cx.locale(),
+                t,
+            );
+            let el: AnyElement = if !is_animating {
+                FocusNode::new(hide_tray_node_id.clone(), FocusRole::Action, tray_btn)
+                    .activate_sfx(Some(ComponentSfxEvent::Confirm))
+                    .on_activate(move |window, cx| on_hide_cb(window, cx))
+                    .into_any_element()
+            } else {
+                tray_btn
+            };
+            this.child(el)
+        })
+        .when(
+            should_show_import_button(props.is_installed, props.button_type),
+            |this| {
+                let import_btn = div()
+                    .id("gamepad-detail-import-btn")
+                    .px(t.scale.space_lg())
+                    .py(t.scale.space_md())
+                    .rounded(t.radius.md)
+                    .bg(t.colors.bg_surface_elevated)
+                    .border_2()
+                    .border_color(if import_focused {
+                        t.colors.border_focus
+                    } else {
+                        t.colors.border_subtle
+                    })
+                    .when(import_focused, |d| {
+                        d.shadow(crate::gamepad::focus_glow_shadow(t))
+                    })
+                    .when(!is_animating, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| {
+                                s.bg(t.colors.bg_surface_hover)
+                                    .border_color(t.colors.accent_primary)
+                            })
+                            .on_click(move |_, window, cx| {
+                                if !FocusEngine::activate_from_pointer(
+                                    import_click_id.clone(),
+                                    window,
+                                    cx,
+                                ) {
+                                    on_import_click(window, cx);
+                                }
+                            })
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        svg()
+                            .path("icons/folder.svg")
+                            .size(t.scale.icon_sm())
+                            .text_color(t.colors.text_primary),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.typography.body())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child(LocalizedText {
+                                key: "common.import",
+                            }),
+                    );
+                let el: AnyElement = if !is_animating {
+                    FocusNode::new(import_node_id.clone(), FocusRole::Action, import_btn)
+                        .activate_sfx(Some(ComponentSfxEvent::Confirm))
+                        .on_activate(move |window, cx| on_import_cb(window, cx))
+                        .into_any_element()
+                } else {
+                    import_btn.into_any_element()
+                };
+                this.child(el)
+            },
+        );
+
+    // No Up spillover: DetailView traps focus above HomeCarousel and TopBar.
+    let actions_group = FocusGroup::new("detail.actions", actions_row).spillover(
+        FocusDirection::Down,
+        "detail.tabs",
+        SpilloverPolicy::LastFocusedOrNearest,
+    );
+
+    let tabs_row = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(t.scale.space_xs())
+        .children(
+            if props.is_installed {
+                GamepadDetailTab::tabs_for(props.is_local_game)
+            } else {
+                &[GamepadDetailTab::Overview]
+            }
+            .iter()
+            .copied()
+            .map(|tab| {
+                let is_active = !props.is_installed || tab == props.active_tab;
+                let tab_node_id = FocusNodeId::from(detail_tab_focus_id(tab));
+                let tab_click_id = tab_node_id.clone();
+                let is_tab_focused = !is_animating && is_node_visually_focused(cx, &tab_node_id);
+                let on_tab_focus = on_select_tab.clone();
+                let on_tab_activate = on_select_tab.clone();
+                let pill = div()
+                    .id(("gamepad-detail-tab", tab as usize))
+                    .px(t.scale.space_lg())
+                    .py(t.scale.space_xs())
+                    .rounded(t.radius.full)
+                    .bg(if is_active {
+                        t.colors.bg_surface_elevated
+                    } else if is_tab_focused {
+                        t.colors.bg_surface
+                    } else {
+                        t.colors.transparent
+                    })
+                    .border_2()
+                    .border_color(if is_tab_focused {
+                        t.colors.border_focus
+                    } else if is_active {
+                        t.colors.border_strong
+                    } else {
+                        t.colors.transparent
+                    })
+                    .when(is_tab_focused, |d| {
+                        d.shadow(crate::gamepad::focus_glow_shadow(t))
+                    })
+                    .when(!is_animating, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(t.colors.bg_surface_hover))
+                            .on_click(move |_, window, cx| {
+                                let _ = FocusEngine::activate_from_pointer(
+                                    tab_click_id.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })
+                    })
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(if is_active {
+                                t.colors.text_primary
+                            } else {
+                                t.colors.text_muted
+                            })
+                            .child(LocalizedText {
+                                key: detail_tab_label_key(tab),
+                            }),
+                    );
+                FocusNode::new(tab_node_id, FocusRole::Tab, pill)
+                    .active_item(is_active)
+                    .enter_content_group("detail.body")
+                    .sfx(FocusNodeSfx {
+                        focus_enter: Some(ComponentSfxEvent::Move),
+                        activate: Some(ComponentSfxEvent::Move),
+                        release_grab: None,
+                        pointer_reclick_active: None,
+                    })
+                    .on_focus_change(move |window, cx| on_tab_focus(tab, window, cx))
+                    .on_activate(move |window, cx| on_tab_activate(tab, window, cx))
+            }),
+        );
+
+    let tabs_group = FocusGroup::new("detail.tabs", tabs_row)
+        .spillover(
+            FocusDirection::Up,
+            "detail.actions",
+            SpilloverPolicy::LastFocusedOrNearest,
+        )
+        .spillover(
+            FocusDirection::Down,
+            "detail.body",
+            SpilloverPolicy::LastFocusedOrNearest,
+        );
 
     // Lower ~54% Detail Overlay Sheet INSIDE the same card — 100% solid opaque obsidian (`bg_canvas`)
     let sheet_inner = div()
@@ -502,129 +810,7 @@ pub fn render_detail_view(
                         .flex()
                         .items_center()
                         .gap(t.scale.space_xl())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t.scale.space_sm())
-                                .child(if should_render_cta_presentation(
-                                    props.is_installed,
-                                    props.button_type,
-                                ) {
-                                    render_primary_action_button(
-                                        Some(ElementId::Name("gamepad-detail-primary-cta".into())),
-                                        localize_primary_label(
-                                            &props.cta_presentation.label,
-                                            cx.locale(),
-                                        ),
-                                        props.cta_presentation.tone,
-                                        Some(props.cta_presentation.icon_path),
-                                        props.cta_presentation.disabled,
-                                        PrimaryActionButtonVariant::Gamepad {
-                                            focused: primary_focused,
-                                            interactive: !is_animating,
-                                        },
-                                        on_primary_cta,
-                                        t,
-                                    )
-                                } else {
-                                    render_primary_action_button(
-                                        Some(ElementId::Name("gamepad-detail-install-cta".into())),
-                                        props.install_label.to_string(),
-                                        ButtonTone::Blue,
-                                        Some("icons/download.svg"),
-                                        false,
-                                        PrimaryActionButtonVariant::Gamepad {
-                                            focused: primary_focused,
-                                            interactive: !is_animating,
-                                        },
-                                        on_primary_cta,
-                                        t,
-                                    )
-                                })
-                                .when(props.is_installed && !props.is_local_game, |this| {
-                                    let check_focused = props.show_focus_ring
-                                        && props.focused_zone
-                                            == Some(DetailFocusZone::ActionCheckUpdate);
-                                    this.child(render_check_update_button_with_locale(
-                                        "gamepad-detail-check-update-btn",
-                                        props.is_checking_update,
-                                        props.check_update_disabled,
-                                        CheckUpdateButtonVariant::GamepadLabeled {
-                                            focused: check_focused,
-                                            interactive: !is_animating,
-                                        },
-                                        on_check_update,
-                                        cx.locale(),
-                                        t,
-                                    ))
-                                })
-                                .when(props.is_installed && props.show_hide_to_tray, |this| {
-                                    this.child(render_hide_to_tray_button_with_locale(
-                                        "gamepad-detail-hide-to-tray-btn",
-                                        HideToTrayButtonVariant::Gamepad {
-                                            focused: secondary_focused,
-                                            interactive: !is_animating,
-                                        },
-                                        on_hide_to_tray,
-                                        cx.locale(),
-                                        t,
-                                    ))
-                                })
-                                .when(
-                                    should_show_import_button(
-                                        props.is_installed,
-                                        props.button_type,
-                                    ),
-                                    |this| {
-                                    this.child(
-                                        div()
-                                            .id("gamepad-detail-import-btn")
-                                            .px(t.scale.space_lg())
-                                            .py(t.scale.space_md())
-                                            .rounded(t.radius.md)
-                                            .bg(t.colors.bg_surface_elevated)
-                                            .border_2()
-                                            .border_color(if secondary_focused {
-                                                t.colors.border_focus
-                                            } else {
-                                                t.colors.border_subtle
-                                            })
-                                            .when(secondary_focused, |d| {
-                                                d.shadow(crate::gamepad::focus_glow_shadow(t))
-                                            })
-                                            .when(!is_animating, |d| {
-                                                d.cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(t.colors.bg_surface_hover)
-                                                            .border_color(t.colors.accent_primary)
-                                                    })
-                                                    .on_click(move |_, window, cx| {
-                                                        on_import_game(window, cx)
-                                                    })
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap(t.scale.space_sm())
-                                            .child(
-                                                svg()
-                                                    .path("icons/folder.svg")
-                                                    .size(t.scale.icon_sm())
-                                                    .text_color(t.colors.text_primary),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(t.typography.body())
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(t.colors.text_primary)
-                                                    .child(LocalizedText {
-                                                        key: "common.import",
-                                                    }),
-                                            ),
-                                    )
-                                }),
-                        )
+                        .child(actions_group)
                         .child(render_inline_meta(
                             "home.detail_version",
                             props.version_label,
@@ -645,71 +831,8 @@ pub fn render_detail_view(
                         )),
                 ),
         )
-        // Centered pill tabs (all 6 when installed, OVERVIEW-only when uninstalled)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(t.scale.space_xs())
-                .children(
-                    if props.is_installed {
-                        GamepadDetailTab::tabs_for(props.is_local_game)
-                    } else {
-                        &[GamepadDetailTab::Overview]
-                    }
-                    .iter()
-                    .copied()
-                    .map(|tab| {
-                        let is_active = !props.is_installed || tab == props.active_tab;
-                        let is_tab_focused = props.show_focus_ring
-                            && props.focused_zone == Some(DetailFocusZone::Tab(tab));
-                        let on_tab = on_select_tab.clone();
-                        div()
-                            .id(("gamepad-detail-tab", tab as usize))
-                            .px(t.scale.space_lg())
-                            .py(t.scale.space_xs())
-                            .rounded(t.radius.full)
-                            .bg(if is_active {
-                                t.colors.bg_surface_elevated
-                            } else if is_tab_focused {
-                                t.colors.bg_surface
-                            } else {
-                                t.colors.transparent
-                            })
-                            .border_2()
-                            .border_color(if is_tab_focused {
-                                t.colors.border_focus
-                            } else if is_active {
-                                t.colors.border_strong
-                            } else {
-                                t.colors.transparent
-                            })
-                            .when(is_tab_focused, |d| {
-                                d.shadow(crate::gamepad::focus_glow_shadow(t))
-                            })
-                            .when(!is_animating, |d| {
-                                d.cursor_pointer()
-                                    .hover(|s| s.bg(t.colors.bg_surface_hover))
-                                    .on_click(move |_, window, cx| on_tab(tab, window, cx))
-                            })
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(if is_active {
-                                        t.colors.text_primary
-                                    } else {
-                                        t.colors.text_muted
-                                    })
-                                    .child(LocalizedText {
-                                        key: detail_tab_label_key(tab),
-                                    }),
-                            )
-                    }),
-                ),
-        )
+        // Centered pill tabs (all tabs when installed, OVERVIEW-only when uninstalled)
+        .child(tabs_group)
         // Tab Content
         .child(tab_content);
 
@@ -731,6 +854,18 @@ pub fn render_detail_view(
     };
 
     let border_col = t.colors.border_gamepad_card_focus;
+    let default_tab_id = FocusNodeId::from(detail_tab_focus_id(props.active_tab));
+
+    let wrap_scope = move |shell: AnyElement| -> AnyElement {
+        if is_collapsing {
+            return shell;
+        }
+        FocusScope::new(GAMEPAD_DETAIL_SCOPE, ScopeLayer::Overlay, shell)
+            .default_node(default_tab_id)
+            .on_cycle_tab(on_cycle_tab)
+            .on_dismiss(move |window, cx| on_back_cb(window, cx))
+            .into_any_element()
+    };
 
     if !is_animating {
         let unified_scroll = div()
@@ -749,7 +884,7 @@ pub fn render_detail_view(
                     .child(sheet_el),
             );
 
-        return div()
+        let shell = div()
             .id("gamepad-detail-morph-shell")
             .absolute()
             .inset_0()
@@ -762,6 +897,7 @@ pub fn render_detail_view(
             .child(top_scrim_el)
             .children(fixed_back_btn)
             .into_any_element();
+        return wrap_scope(shell);
     }
 
     let shell = div()
@@ -775,7 +911,7 @@ pub fn render_detail_view(
         .child(sheet_el)
         .child(top_scrim_el);
 
-    shell
+    let animated = shell
         .with_animation(
             ("gamepad-card-morph", props.morph_gen),
             Animation::new(card_morph_dur).with_easing(ease_out_quint()),
@@ -796,7 +932,8 @@ pub fn render_detail_view(
                     .border_color(border_col.opacity(inv))
             },
         )
-        .into_any_element()
+        .into_any_element();
+    wrap_scope(animated)
 }
 
 fn render_inline_meta(

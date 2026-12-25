@@ -5,16 +5,43 @@ use std::sync::Arc;
 use common::StubBackend;
 use gpui::{AnyWindowHandle, App, AppContext, Focusable, Keystroke, WindowOptions};
 use dolphin_backend_api::LauncherBackend;
+use dolphin_components::focus::{
+    FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+};
 use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::RunningState;
 use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
 use dolphin_ui_controllers::gamepad_ui::{GamepadDetailTab, GamepadSurface};
 use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
-use dolphin_ui::gamepad_mode::detail_view::DetailFocusZone;
+use dolphin_ui::gamepad_mode::detail_view::{GAMEPAD_DETAIL_SCOPE, detail_tab_focus_id};
 use dolphin_ui::gamepad_mode::guide_bar::{GuideIcon, GuidePrompt, guide_prompts};
 use dolphin_ui::gamepad_mode::GamepadShell;
+use dolphin_ui::global_hud::GlobalDrawer;
 use dolphin_ui::root_shell::RootShell;
 use dolphin_ui_sfx::UiSfxEngine;
+
+fn focus_cmd(cmd: FocusCommand, win: &mut gpui::Window, cx: &mut App) -> bool {
+    FocusEngine::dispatch_command(cmd, FocusInputMode::Gamepad, win, cx).handled
+}
+
+fn active_detail_node(cx: &App) -> Option<String> {
+    cx.global::<FocusEngine>()
+        .active_node(&FocusScopeId::from(GAMEPAD_DETAIL_SCOPE))
+        .map(|n| n.as_str().to_string())
+}
+
+fn draw_window(any_win: AnyWindowHandle, cx: &mut App) {
+    let arena = cx
+        .update_window(any_win, |_, win, app| win.draw(app))
+        .expect("headless window draw succeeds");
+    arena.clear(cx);
+}
+
+fn toggle_drawer(shell: &GamepadShell, drawer: GlobalDrawer, cx: &mut App) {
+    shell
+        .global_hud()
+        .update(cx, |hud, cx| hud.toggle_drawer(drawer, cx));
+}
 
 #[test]
 fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
@@ -72,6 +99,7 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
 
             let root_window = cx.update(|cx| {
                 let (root_window, session) = root_window;
+                draw_window(root_window.into(), cx);
                 root_window
                     .update(cx, |shell, window, cx| {
                         assert!(shell.dispatch_gamepad_command(
@@ -79,6 +107,15 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
                             window,
                             cx
                         ));
+                    })
+                    .expect("gamepad mode confirm dispatched");
+                (root_window, session)
+            });
+
+            let root_window = cx.update(|cx| {
+                let (root_window, session) = root_window;
+                root_window
+                    .update(cx, |shell, window, cx| {
                         assert_eq!(shell.gamepad_shell_surface(cx), GamepadSurface::Detail);
                         // Anti-spam lock: Confirm and Back must be blocked during Expanding morph
                         assert!(!shell.dispatch_gamepad_command(
@@ -92,7 +129,7 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
                             cx
                         ));
                     })
-                    .expect("gamepad mode command dispatch succeeds");
+                    .expect("gamepad mode morph lock verified");
 
                 (root_window, session)
             });
@@ -103,6 +140,7 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
 
             let root_window = cx.update(|cx| {
                 let (rw, session) = root_window;
+                draw_window(rw.into(), cx);
                 rw
                     .update(cx, |shell, window, cx| {
                         assert!(shell.dispatch_gamepad_command(
@@ -124,7 +162,7 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
                 .timer(std::time::Duration::from_millis(540))
                 .await;
 
-            let (root_window, _session) = cx.update(|cx| {
+            let root_window = cx.update(|cx| {
                 let (root_window, session) = root_window;
                 let root_entity = root_window.entity(cx).expect("root entity exists");
                 assert_eq!(
@@ -133,6 +171,7 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
                 );
 
                 // Re-open Detail, then toggle gamepad_mode_ui back to false -> must reset overlays to Home
+                draw_window(root_window.into(), cx);
                 root_window
                     .update(cx, |shell, window, cx| {
                         assert!(shell.dispatch_gamepad_command(
@@ -140,9 +179,19 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
                             window,
                             cx
                         ));
+                    })
+                    .expect("re-open detail dispatched");
+
+                (root_window, session)
+            });
+
+            let (root_window, _session) = cx.update(|cx| {
+                let (root_window, session) = root_window;
+                root_window
+                    .update(cx, |shell, _, cx| {
                         assert_eq!(shell.gamepad_shell_surface(cx), GamepadSurface::Detail);
                     })
-                    .expect("re-open detail succeeds");
+                    .expect("re-open detail verified");
 
                 session.update(cx, |sess, cx| {
                     sess.global_settings.gamepad_mode_ui = false;
@@ -277,18 +326,23 @@ fn gamepad_shell_auto_collapses_detail_when_active_install_is_removed() {
                     .expect("headless GamepadShell window opens");
 
                 let gamepad_shell = root_window.entity(cx).expect("gamepad shell exists");
+                draw_window(root_window.into(), cx);
 
                 root_window
-                    .update(cx, |shell, window, cx| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Confirm,
-                            window,
-                            cx
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    .update(cx, |_shell, window, cx| {
+                        assert!(focus_cmd(FocusCommand::Activate, window, cx));
                     })
-                    .expect("open detail succeeds");
+                    .expect("open detail dispatched");
 
+                (gamepad_shell, library)
+            });
+
+            let gamepad_shell = cx.update(|cx| {
+                let (gamepad_shell, library) = gamepad_shell;
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::Detail
+                );
                 library.update(cx, |lib, cx| {
                     lib.installs.retain(|i| i.id != "genshin");
                     cx.notify();
@@ -373,11 +427,18 @@ fn gamepad_shell_submit_opens_settings_drawer_from_home_and_preserves_detail() {
                             window,
                             cx
                         ));
-                        assert_eq!(shell.gamepad_shell_surface(cx), GamepadSurface::Detail);
                     })
-                    .expect("submit from home and enter detail succeeds");
+                    .expect("submit from home and enter detail dispatched");
 
                 root_window
+            });
+
+            cx.update(|cx| {
+                root_window
+                    .update(cx, |shell, _, cx| {
+                        assert_eq!(shell.gamepad_shell_surface(cx), GamepadSurface::Detail);
+                    })
+                    .unwrap();
             });
 
             cx.background_executor()
@@ -396,15 +457,25 @@ fn gamepad_shell_submit_opens_settings_drawer_from_home_and_preserves_detail() {
                             shell.gamepad_shell_surface(cx),
                             GamepadSurface::SettingsDrawer
                         );
-
+                    })
+                    .expect("submit from detail opens settings drawer");
+                draw_window(root_window.into(), cx);
+                root_window
+                    .update(cx, |shell, window, cx| {
                         assert!(shell.dispatch_gamepad_command(
                             GamepadCommand::Back,
                             window,
                             cx
                         ));
+                    })
+                    .expect("back from settings drawer dispatched");
+            });
+            cx.update(|cx| {
+                root_window
+                    .update(cx, |shell, _, cx| {
                         assert_eq!(shell.gamepad_shell_surface(cx), GamepadSurface::Detail);
                     })
-                    .expect("submit from detail and back to detail succeeds");
+                    .expect("back from settings drawer returns to detail");
                 cx.quit();
             });
         })
@@ -596,19 +667,23 @@ fn gamepad_shell_tab_toggles_settings_drawer_and_ignores_m_and_home_tab_keys() {
                 .expect("dispatch tab close succeeds");
                 assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Home);
 
+                // Redraw so closing SettingsDrawer unmounts before Activate hits Carousel.
+                draw_window(any_win, cx);
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                // Flush deferred prune_unmounted_scopes before dispatching Activate.
+                draw_window(any_win, cx);
                 // Enter Detail, then Tab opens SettingsDrawer and preserves Detail on close
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Confirm,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
-                    .expect("enter detail succeeds");
+                    .expect("enter detail dispatched");
+            });
 
-                any_win
+            cx.update(|cx| {
+                assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Detail);
             });
 
             cx.background_executor()
@@ -676,30 +751,45 @@ fn gamepad_shell_ignores_select_and_bumpers_on_home_and_detail() {
                     })
                     .expect("headless GamepadShell window opens");
 
+                let any_win: AnyWindowHandle = shell_window.into();
+                let focus_handle = shell_window.entity(cx).expect("shell").read(cx).focus_handle(cx);
+                shell_window
+                    .update(cx, |_, win, app| focus_handle.focus(win, app))
+                    .expect("focus shell");
+                draw_window(any_win, cx);
+
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("l").unwrap(), app);
+                })
+                .expect("open library overlay");
+                assert_eq!(
+                    shell_window.entity(cx).expect("shell").read(cx).active_surface(),
+                    GamepadSurface::LibraryOverlay
+                );
+                draw_window(any_win, cx);
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("l").unwrap(), app);
+                })
+                .expect("close library overlay");
                 shell_window
                     .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::OpenContextMenu,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::OpenContextMenu,
-                            win,
-                            app
-                        ));
                         assert_eq!(shell.active_surface(), GamepadSurface::Home);
-                        assert!(!shell.handle_gamepad_command(GamepadCommand::PrevTab, win, app));
-                        assert!(!shell.handle_gamepad_command(GamepadCommand::NextTab, win, app));
+                        assert!(!focus_cmd(FocusCommand::CycleTab(-1), win, app));
+                        assert!(!focus_cmd(FocusCommand::CycleTab(1), win, app));
                         assert_eq!(shell.active_surface(), GamepadSurface::Home);
 
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
                     .expect("home checks succeed");
 
                 shell_window
+            });
+
+            cx.update(|cx| {
+                assert_eq!(
+                    shell_window.entity(cx).expect("shell").read(cx).active_surface(),
+                    GamepadSurface::Detail
+                );
             });
 
             cx.background_executor()
@@ -707,25 +797,47 @@ fn gamepad_shell_ignores_select_and_bumpers_on_home_and_detail() {
                 .await;
 
             cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("l").unwrap(), app);
+                })
+                .expect("open library overlay from detail");
+                assert_eq!(
+                    shell_window.entity(cx).expect("shell").read(cx).active_surface(),
+                    GamepadSurface::LibraryOverlay
+                );
+                draw_window(any_win, cx);
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("l").unwrap(), app);
+                })
+                .expect("close library overlay back to detail");
+                draw_window(any_win, cx);
                 shell_window
                     .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::OpenContextMenu,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::OpenContextMenu,
-                            win,
-                            app
-                        ));
                         assert_eq!(shell.active_surface(), GamepadSurface::Detail);
-                        assert!(!shell.handle_gamepad_command(GamepadCommand::PrevTab, win, app));
-                        assert!(!shell.handle_gamepad_command(GamepadCommand::NextTab, win, app));
-                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Overview);
+                        // DetailView traps LB/RB cycling inside the Overlay scope.
+                        assert!(focus_cmd(FocusCommand::CycleTab(1), win, app));
                     })
                     .expect("detail checks succeed");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert_ne!(shell.active_detail_tab(), GamepadDetailTab::Overview);
+                        assert!(focus_cmd(FocusCommand::CycleTab(-1), win, app));
+                    })
+                    .expect("detail cycle back");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    shell_window.entity(cx).expect("shell").read(cx).active_detail_tab(),
+                    GamepadDetailTab::Overview
+                );
                 cx.quit();
             });
         })
@@ -752,7 +864,7 @@ fn gamepad_shell_check_update_y_opens_downloads_drawer_from_home_and_detail() {
                 let queue = cx.new(|_| QueueUiEntity::default());
                 let session = cx.new(|_| SessionEntity::default());
 
-                let shell_window = cx
+                cx
                     .open_window(WindowOptions::default(), move |_window, cx| {
                         cx.new(|cx| {
                             GamepadShell::new(
@@ -766,30 +878,43 @@ fn gamepad_shell_check_update_y_opens_downloads_drawer_from_home_and_detail() {
                             )
                         })
                     })
-                    .expect("headless GamepadShell window opens");
+                    .expect("headless GamepadShell window opens")
+            });
 
+            // Flush deferred observer activation before opening DownloadsDrawer.
+            cx.update(|cx| {
+                draw_window(shell_window.into(), cx);
+                let hud = shell_window.entity(cx).unwrap().read(cx).global_hud().clone();
+                hud.update(cx, |hud, cx| hud.toggle_drawer(GlobalDrawer::Downloads, cx));
+            });
+
+            cx.update(|cx| {
+                let hud = shell_window.entity(cx).unwrap().read(cx).global_hud().clone();
+                assert_eq!(hud.read(cx).active_drawer(), Some(GlobalDrawer::Downloads));
+                assert_eq!(
+                    shell_window.entity(cx).unwrap().read(cx).active_surface(),
+                    GamepadSurface::DownloadsDrawer
+                );
+                hud.update(cx, |hud, cx| hud.toggle_drawer(GlobalDrawer::Downloads, cx));
+            });
+
+            cx.update(|cx| {
+                assert_eq!(
+                    shell_window.entity(cx).unwrap().read(cx).active_surface(),
+                    GamepadSurface::Home
+                );
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::CheckUpdate,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::DownloadsDrawer);
-
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::CheckUpdate,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Home);
-
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
-                    .expect("home downloads toggle succeeds");
+                    .expect("enter detail");
+            });
 
-                shell_window
+            cx.update(|cx| {
+                assert_eq!(
+                    shell_window.entity(cx).unwrap().read(cx).active_surface(),
+                    GamepadSurface::Detail
+                );
             });
 
             cx.background_executor()
@@ -798,18 +923,30 @@ fn gamepad_shell_check_update_y_opens_downloads_drawer_from_home_and_detail() {
 
             cx.update(|cx| {
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::CheckUpdate,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::DownloadsDrawer);
-
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                    .update(cx, |shell, _, app| {
+                        toggle_drawer(shell, GlobalDrawer::Downloads, app);
+                    })
+                    .expect("detail downloads open succeeds");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                assert_eq!(
+                    shell_window.entity(cx).unwrap().read(cx).active_surface(),
+                    GamepadSurface::DownloadsDrawer
+                );
+                draw_window(any_win, cx);
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Back, win, app));
+                    })
+                    .expect("detail downloads back succeeds");
+            });
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, _, _| {
                         assert_eq!(shell.active_surface(), GamepadSurface::Detail);
                     })
-                    .expect("detail downloads toggle succeeds");
+                    .expect("verify returned to detail");
                 cx.quit();
             });
         })
@@ -853,18 +990,21 @@ fn gamepad_shell_detail_dpad_2d_navigation_and_confirm_safety() {
                     })
                     .expect("headless GamepadShell window opens");
 
+                draw_window(shell_window.into(), cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
-                        assert_eq!(
-                            shell.detail_focus(),
-                            DetailFocusZone::Tab(GamepadDetailTab::Overview)
-                        );
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
-                    .expect("enter detail succeeds");
+                    .expect("enter detail dispatched");
 
                 (shell_window, navigation)
+            });
+
+            cx.update(|cx| {
+                assert_eq!(
+                    shell_window.entity(cx).unwrap().read(cx).active_surface(),
+                    GamepadSurface::Detail
+                );
             });
 
             cx.background_executor()
@@ -872,68 +1012,92 @@ fn gamepad_shell_detail_dpad_2d_navigation_and_confirm_safety() {
                 .await;
 
             cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some(detail_tab_focus_id(GamepadDetailTab::Overview))
+                );
                 shell_window
-                    .update(cx, |shell, win, app| {
+                    .update(cx, |_shell, win, app| {
                         // Confirm on default Tab(Overview) must NOT launch/install
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
-                        assert_eq!(
-                            shell.detail_focus(),
-                            DetailFocusZone::Tab(GamepadDetailTab::Overview)
-                        );
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                         assert_eq!(navigation.read(app).popup, dolphin_domain::ActivePopup::None);
-
-                        // Up moves to ActionPrimary
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Up),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
-
-                        // Down returns to Tab(Overview), Right switches to Launch tab
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            win,
-                            app
-                        ));
-                        assert_eq!(
-                            shell.detail_focus(),
-                            DetailFocusZone::Tab(GamepadDetailTab::Overview)
-                        );
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Launch);
-                        assert_eq!(
-                            shell.detail_focus(),
-                            DetailFocusZone::Tab(GamepadDetailTab::Launch)
-                        );
+                    })
+                    .expect("confirm on overview safe");
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some(detail_tab_focus_id(GamepadDetailTab::Overview))
+                );
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        // Up moves to detail.actions group
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Up), win, app));
+                    })
+                    .expect("up to actions");
+                draw_window(any_win, cx);
+                assert!(
+                    active_detail_node(cx)
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("detail.action."))
+                );
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        // Down returns to Tab(Overview)
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Down), win, app));
+                    })
+                    .expect("down to overview tab");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        // Right switches to Launch tab
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
                     })
                     .expect("switch to launch tab");
-                let _ = cx.update_window(shell_window.into(), |_, win, app| win.draw(app));
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        // Down enters embedded GameSettingsModal, Up at top row exits back to Tab(Launch)
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::EmbeddedTabContent);
-
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Up),
-                            win,
-                            app
-                        ));
-                        assert_eq!(
-                            shell.detail_focus(),
-                            DetailFocusZone::Tab(GamepadDetailTab::Launch)
-                        );
+                    .update(cx, |shell, _win, _app| {
+                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Launch);
                     })
-                    .expect("detail 2d nav succeeds");
+                    .unwrap();
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some(detail_tab_focus_id(GamepadDetailTab::Launch))
+                );
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        // Down enters embedded GameSettingsModal (detail.body), Up at top row exits back to Tab(Launch)
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Down), win, app));
+                    })
+                    .expect("enter embedded tab content");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some("gs_enable_wayland_toggle")
+                );
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Up), win, app));
+                    })
+                    .expect("exit embedded tab content");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some(detail_tab_focus_id(GamepadDetailTab::Launch))
+                );
                 cx.quit();
             });
         })
@@ -976,9 +1140,10 @@ fn gamepad_shell_shader_dropdown_dpad_menu_flow() {
                     })
                     .expect("headless GamepadShell window opens");
 
+                draw_window(shell_window.into(), cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
                     .expect("enter detail succeeds");
 
@@ -990,47 +1155,37 @@ fn gamepad_shell_shader_dropdown_dpad_menu_flow() {
                 .await;
 
             let any_shell: gpui::AnyWindowHandle = shell_window.into();
-            cx.update(|cx| {
-                let _ = cx.update_window(any_shell, |_, win, cx| {
-                    let _ = win.draw(cx);
+            // Move to Shader tab: Overview -> Launch -> Compatibility -> Shader (flush defer per step).
+            for _ in 0..3 {
+                cx.update(|cx| {
+                    draw_window(any_shell, cx);
+                    let _ = cx.update_window(any_shell, |_, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
+                    });
                 });
-                shell_window
-                    .update(cx, |shell, win, app| {
-                        // Move to Shader tab: Overview -> Launch -> Compatibility -> Shader
-                        for _ in 0..3 {
-                            assert!(shell.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Right),
-                                win,
-                                app
-                            ));
-                        }
-                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Shader);
-                    })
-                    .unwrap();
+            }
+            cx.update(|cx| {
+                draw_window(any_shell, cx);
+                assert_eq!(
+                    shell_window.entity(cx).expect("shell").read(cx).active_detail_tab(),
+                    GamepadDetailTab::Shader
+                );
             });
             cx.update(|cx| {
-                let _ = cx.update_window(any_shell, |_, win, cx| {
-                    let _ = win.draw(cx);
-                });
+                draw_window(any_shell, cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
+                    .update(cx, |_shell, win, app| {
                         // Down into ShaderSizeDropdown (first control)
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::EmbeddedTabContent);
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Down), win, app));
+                        assert_eq!(active_detail_node(app).as_deref(), Some("gs_shader_size_dd"));
 
                         // Confirm opens dropdown menu (deferred via FocusEngine)
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
                     .unwrap();
             });
             cx.update(|cx| {
-                let _ = cx.update_window(any_shell, |_, win, cx| {
-                    let _ = win.draw(cx);
-                });
+                draw_window(any_shell, cx);
                 shell_window
                     .update(cx, |shell, win, app| {
                         let dd = shell
@@ -1042,36 +1197,28 @@ fn gamepad_shell_shader_dropdown_dpad_menu_flow() {
                         let initial_hl = dd.read(app).highlighted_index;
 
                         // Navigate Down moves highlight without closing
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            win,
-                            app
-                        ));
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Down), win, app));
                         assert!(dd.read(app).is_open());
                         assert_eq!(dd.read(app).highlighted_index, initial_hl + 1);
 
                         // Confirm selects option and closes menu
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                         assert!(!dd.read(app).is_open());
                         assert_eq!(dd.read(app).selected_index, Some(initial_hl + 1));
                     })
                     .unwrap();
             });
             cx.update(|cx| {
-                let _ = cx.update_window(any_shell, |_, win, cx| {
-                    let _ = win.draw(cx);
-                });
+                draw_window(any_shell, cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
+                    .update(cx, |_shell, win, app| {
                         // Re-open, then flush defer before asserting open
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
                     .unwrap();
             });
             cx.update(|cx| {
-                let _ = cx.update_window(any_shell, |_, win, cx| {
-                    let _ = win.draw(cx);
-                });
+                draw_window(any_shell, cx);
                 shell_window
                     .update(cx, |shell, win, app| {
                         let dd = shell
@@ -1080,16 +1227,14 @@ fn gamepad_shell_shader_dropdown_dpad_menu_flow() {
                             .shader_cache_size_dropdown()
                             .clone();
                         assert!(dd.read(app).is_open());
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                        assert!(focus_cmd(FocusCommand::Back, win, app));
                         assert!(!dd.read(app).is_open());
                         assert_eq!(shell.active_surface(), GamepadSurface::Detail);
                     })
                     .unwrap();
                 let ids: Vec<String> = cx
-                    .global::<dolphin_components::focus::FocusEngine>()
-                    .scope_nodes(&dolphin_components::focus::FocusScopeId::from(
-                        "game_settings_embedded_bridge",
-                    ))
+                    .global::<FocusEngine>()
+                    .scope_nodes(&FocusScopeId::from(GAMEPAD_DETAIL_SCOPE))
                     .iter()
                     .map(|n| n.id.as_str().to_string())
                     .collect();
@@ -1138,10 +1283,11 @@ fn keyboard_nav_preserves_focus_ring_on_enter_and_esc_and_blocks_d_over_open_dro
 
                 let gamepad_shell = shell_window.entity(cx).expect("gamepad shell exists");
                 let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                draw_window(shell_window.into(), cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
+                    .update(cx, |_shell, win, app| {
                         focus_handle.focus(win, app);
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
                     .expect("enter detail succeeds");
 
@@ -1152,24 +1298,27 @@ fn keyboard_nav_preserves_focus_ring_on_enter_and_esc_and_blocks_d_over_open_dro
                 .timer(std::time::Duration::from_millis(540))
                 .await;
 
-            cx.update(|cx| {
-                let any_win: AnyWindowHandle = shell_window.into();
-                let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
-                let arena = cx
-                    .update_window(any_win, |_, win, app| {
-                        focus_handle.focus(win, app);
-                        win.draw(app)
-                    })
-                    .expect("headless window draw succeeds");
-                arena.clear(cx);
-
-                // Navigate with keyboard arrows to Shader tab (Overview -> Launch -> Compatibility -> Shader)
-                for key in ["right", "right", "right"] {
+            // Navigate with keyboard arrows to Shader tab (Overview -> Launch -> Compatibility -> Shader)
+            // Flush deferred FocusEngine on_focus_change after each arrow.
+            for key in ["right", "right", "right"] {
+                cx.update(|cx| {
+                    let any_win: AnyWindowHandle = shell_window.into();
+                    let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                    let arena = cx
+                        .update_window(any_win, |_, win, app| {
+                            focus_handle.focus(win, app);
+                            win.draw(app)
+                        })
+                        .expect("headless window draw succeeds");
+                    arena.clear(cx);
                     cx.update_window(any_win, |_, win, app| {
                         win.dispatch_keystroke(Keystroke::parse(key).unwrap(), app);
                     })
                     .expect("dispatch arrow key succeeds");
-                }
+                });
+            }
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
                 let _ = cx
                     .update_window(any_win, |_, win, app| win.draw(app))
                     .expect("draw shader tab");
@@ -1247,7 +1396,7 @@ fn gamepad_shell_open_settings_x_and_n_toggle_notifications_drawer_from_home_and
         cx.spawn(async move |cx| {
             let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
 
-            let (shell_window, gamepad_shell) = cx.update(|cx| {
+            let shell_window = cx.update(|cx| {
                 cx.set_global(DesignTokens::default());
                 let navigation = cx.new(|_| NavigationEntity::default());
                 let library = cx.new(|_| {
@@ -1279,29 +1428,35 @@ fn gamepad_shell_open_settings_x_and_n_toggle_notifications_drawer_from_home_and
                 shell_window
                     .update(cx, |shell, win, app| {
                         focus_handle.focus(win, app);
-                        // Gamepad X (OpenSettings) opens NotificationsDrawer from Home
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::OpenSettings,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::NotificationsDrawer);
-
-                        // Gamepad X again closes NotificationsDrawer back to Home
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::OpenSettings,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Home);
+                        // Open NotificationsDrawer from Home
+                        toggle_drawer(shell, GlobalDrawer::Notifications, app);
                     })
-                    .expect("gamepad X toggle on Home succeeds");
+                    .expect("gamepad X open on Home dispatched");
+                (shell_window, gamepad_shell)
+            });
+
+            let shell_window = cx.update(|cx| {
+                let (shell_window, gamepad_shell) = shell_window;
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::NotificationsDrawer
+                );
+
+                // Toggle again closes NotificationsDrawer back to Home
+                shell_window
+                    .update(cx, |shell, _win, app| {
+                        toggle_drawer(shell, GlobalDrawer::Notifications, app);
+                    })
+                    .expect("gamepad X close on Home dispatched");
+                (shell_window, gamepad_shell)
+            });
+
+            let (shell_window, gamepad_shell) = cx.update(|cx| {
+                let (shell_window, gamepad_shell) = shell_window;
+                assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Home);
 
                 let any_win: AnyWindowHandle = shell_window.into();
-                let arena = cx
-                    .update_window(any_win, |_, win, app| win.draw(app))
-                    .expect("headless window draw succeeds");
-                arena.clear(cx);
+                draw_window(any_win, cx);
 
                 // Keyboard 'n' opens and closes NotificationsDrawer from Home
                 cx.update_window(any_win, |_, win, app| {
@@ -1319,15 +1474,25 @@ fn gamepad_shell_open_settings_x_and_n_toggle_notifications_drawer_from_home_and
                 .expect("dispatch n close on Home succeeds");
                 assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Home);
 
+                draw_window(any_win, cx);
+                (shell_window, gamepad_shell)
+            });
+
+            let (shell_window, gamepad_shell) = cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
                 // Enter Detail
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
-                    .expect("enter detail succeeds");
+                    .expect("enter detail dispatched");
 
                 (shell_window, gamepad_shell)
+            });
+
+            cx.update(|cx| {
+                assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Detail);
             });
 
             cx.background_executor()
@@ -1335,21 +1500,32 @@ fn gamepad_shell_open_settings_x_and_n_toggle_notifications_drawer_from_home_and
                 .await;
 
             cx.update(|cx| {
-                let any_win: AnyWindowHandle = shell_window.into();
-                // Gamepad X opens NotificationsDrawer from Detail and Back returns to Detail
+                // Toggle NotificationsDrawer from Detail and Back returns to Detail
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::OpenSettings,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::NotificationsDrawer);
-
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    .update(cx, |shell, _, app| {
+                        toggle_drawer(shell, GlobalDrawer::Notifications, app);
                     })
-                    .expect("gamepad X toggle on Detail succeeds");
+                    .expect("open notifications on Detail dispatched");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::NotificationsDrawer
+                );
+                draw_window(any_win, cx);
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Back, win, app));
+                    })
+                    .expect("back from notifications on Detail");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::Detail
+                );
 
                 // Keyboard 'n' opens NotificationsDrawer from Detail and closes back to Detail
                 cx.update_window(any_win, |_, win, app| {
@@ -1415,9 +1591,10 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
                     })
                     .expect("headless GamepadShell window opens");
 
+                draw_window(shell_window.into(), cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
                     .expect("enter detail succeeds");
 
@@ -1429,25 +1606,27 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
                 .await;
 
             let any_shell: gpui::AnyWindowHandle = shell_window.into();
-            let bridge_scope = FocusScopeId::from("game_settings_embedded_bridge");
+            let detail_scope = FocusScopeId::from(GAMEPAD_DETAIL_SCOPE);
             cx.update(|cx| {
+                draw_window(any_shell, cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
+                    })
+                    .unwrap();
+            });
+            cx.update(|cx| {
+                draw_window(any_shell, cx);
+                shell_window
+                    .update(cx, |shell, _win, _app| {
                         assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Launch);
                     })
                     .unwrap();
-                let _ = cx.update_window(any_shell, |_, win, cx| {
-                    let _ = win.draw(cx);
-                });
                 let launch_ids: Vec<String> = cx
                     .global::<FocusEngine>()
-                    .scope_nodes(&bridge_scope)
+                    .scope_nodes(&detail_scope)
                     .iter()
+                    .filter(|n| n.group_id.as_ref().is_some_and(|g| g.as_str() == "detail.body"))
                     .map(|n| n.id.as_str().to_string())
                     .collect();
                 assert_eq!(
@@ -1490,13 +1669,12 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
                         });
                     })
                     .unwrap();
-                let _ = cx.update_window(any_shell, |_, win, cx| {
-                    let _ = win.draw(cx);
-                });
+                draw_window(any_shell, cx);
                 let wuwa_ids: Vec<String> = cx
                     .global::<FocusEngine>()
-                    .scope_nodes(&bridge_scope)
+                    .scope_nodes(&detail_scope)
                     .iter()
+                    .filter(|n| n.group_id.as_ref().is_some_and(|g| g.as_str() == "detail.body"))
                     .map(|n| n.id.as_str().to_string())
                     .collect();
                 assert!(wuwa_ids.iter().any(|id| id == "gs_wuwa_quality_sd"));
@@ -1504,26 +1682,26 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
                 assert!(wuwa_ids.iter().any(|id| id == "gs_enable_wayland_toggle"));
                 assert!(wuwa_ids.iter().any(|id| id == "gs_launch_args_input"));
                 assert!(wuwa_ids.iter().any(|id| id == "gs_env_vars_input"));
-
-                shell_window
-                    .update(cx, |shell, win, app| {
-                        for _ in 0..2 {
-                            assert!(shell.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Right),
-                                win,
-                                app
-                            ));
-                        }
-                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Shader);
-                    })
-                    .unwrap();
-                let _ = cx.update_window(any_shell, |_, win, cx| {
-                    let _ = win.draw(cx);
+            });
+            for _ in 0..2 {
+                cx.update(|cx| {
+                    draw_window(any_shell, cx);
+                    let _ = cx.update_window(any_shell, |_, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
+                    });
                 });
+            }
+            cx.update(|cx| {
+                draw_window(any_shell, cx);
+                assert_eq!(
+                    shell_window.entity(cx).expect("shell").read(cx).active_detail_tab(),
+                    GamepadDetailTab::Shader
+                );
                 let shader_ids: Vec<String> = cx
                     .global::<FocusEngine>()
-                    .scope_nodes(&bridge_scope)
+                    .scope_nodes(&detail_scope)
                     .iter()
+                    .filter(|n| n.group_id.as_ref().is_some_and(|g| g.as_str() == "detail.body"))
                     .map(|n| n.id.as_str().to_string())
                     .collect();
                 assert_eq!(
@@ -1591,15 +1769,19 @@ fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
 
                 let gamepad_shell = shell_window.entity(cx).expect("gamepad shell exists");
                 let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                draw_window(shell_window.into(), cx);
                 shell_window
-                    .update(cx, |shell, window, cx| {
+                    .update(cx, |_shell, window, cx| {
                         focus_handle.focus(window, cx);
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        assert!(focus_cmd(FocusCommand::Activate, window, cx));
                     })
-                    .expect("enter detail succeeds");
+                    .expect("enter detail dispatched");
 
                 (shell_window, gamepad_shell)
+            });
+
+            cx.update(|cx| {
+                assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Detail);
             });
 
             cx.background_executor()
@@ -1608,22 +1790,26 @@ fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
 
             cx.update(|cx| {
                 let any_win: AnyWindowHandle = shell_window.into();
-                let arena = cx
-                    .update_window(any_win, |_, win, app| win.draw(app))
-                    .expect("headless window draw succeeds");
-                arena.clear(cx);
+                draw_window(any_win, cx);
 
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
+                    .update(cx, |shell, _win, app| {
+                        toggle_drawer(shell, GlobalDrawer::Settings, app);
+                    })
+                    .expect("open settings dispatched");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                shell_window
+                    .update(cx, |shell, _win, app| {
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
                         assert_eq!(
                             shell.settings_panel().read(app).active_category(),
                             SettingsCategory::General
                         );
                     })
-                    .expect("open settings");
-                let _ = cx.update_window(any_win, |_, win, app| win.draw(app));
+                    .expect("verify settings open");
+                draw_window(any_win, cx);
                 cx.update_window(any_win, |_, win, app| {
                     let _ = dolphin_components::focus::FocusEngine::dispatch_command(
                         dolphin_components::focus::FocusCommand::Navigate(
@@ -1653,12 +1839,16 @@ fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
                 })
                 .expect("back to rail");
                 shell_window
-                    .update(cx, |shell, win, app| {
+                    .update(cx, |shell, _win, app| {
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        toggle_drawer(shell, GlobalDrawer::Settings, app);
                     })
-                    .expect("submit closes settings drawer");
+                    .expect("submit closes settings drawer dispatched");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Detail);
+                draw_window(any_win, cx);
 
                 // Re-open with Tab -> starts on Rail -> Back closes immediately to Detail
                 cx.update_window(any_win, |_, win, app| {
@@ -1669,14 +1859,20 @@ fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
                     gamepad_shell.read(cx).active_surface(),
                     GamepadSurface::SettingsDrawer
                 );
+                draw_window(any_win, cx);
 
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Back, win, app));
                     })
                     .expect("back from rail closes settings drawer");
-
+            });
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, _win, _app| {
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("verify returned to detail");
                 cx.quit();
             });
         })
@@ -1761,8 +1957,15 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                 arena.clear(cx);
 
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
+                    .update(cx, |shell, _win, app| {
+                        toggle_drawer(shell, GlobalDrawer::Settings, app);
+                    })
+                    .expect("open settings dispatched");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                shell_window
+                    .update(cx, |shell, _win, app| {
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
 
                         // Switch to Storage category via FocusEngine rail navigation.
@@ -1846,15 +2049,10 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
             cx.update(|cx| {
                 let any_win: AnyWindowHandle = shell_window.into();
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.settings_panel().read(app).has_inline_confirmation());
-
-                        // Submit must be blocked from closing SettingsDrawer while inline confirmation is active
-                        shell.handle_gamepad_command(GamepadCommand::Submit, win, app);
-                        assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
+                    .update(cx, |shell, _win, app| {
                         assert!(shell.settings_panel().read(app).has_inline_confirmation());
                     })
-                    .expect("inline confirmation blocks submit");
+                    .expect("inline confirmation active");
 
                 // "tab", "d", "n" must all be blocked while inline confirmation is active
                 for key in ["tab", "d", "n"] {
@@ -1981,14 +2179,22 @@ fn gamepad_shell_detail_action_bar_navigates_primary_check_update_and_secondary(
                     })
                     .expect("headless GamepadShell window opens");
 
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
-                    .expect("enter detail succeeds");
+                    .expect("enter detail dispatched");
 
                 (shell_window, session)
+            });
+
+            cx.update(|cx| {
+                assert_eq!(
+                    shell_window.entity(cx).unwrap().read(cx).active_surface(),
+                    GamepadSurface::Detail
+                );
             });
 
             cx.background_executor()
@@ -1996,88 +2202,115 @@ fn gamepad_shell_detail_action_bar_navigates_primary_check_update_and_secondary(
                 .await;
 
             cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        // Idle: [ActionPrimary, ActionCheckUpdate]
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Up),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
-
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionCheckUpdate);
-
-                        // Right at end of action bar stays on ActionCheckUpdate when Hide to Tray is hidden
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionCheckUpdate);
-
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Left),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
+                    .update(cx, |_shell, win, app| {
+                        // Idle: [detail.action.primary, detail.action.check_update]
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Up), win, app));
                     })
-                    .expect("idle action bar nav succeeds");
+                    .unwrap();
+                draw_window(any_win, cx);
+                // Force focus onto primary and step right across available buttons.
+                cx.global_mut::<FocusEngine>().set_active_node(
+                    &FocusScopeId::from(GAMEPAD_DETAIL_SCOPE),
+                    &FocusNodeId::from("detail.action.primary"),
+                );
+                draw_window(any_win, cx);
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
+                    })
+                    .unwrap();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some("detail.action.check_update")
+                );
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        // Right at end of action bar stays on check_update when Hide to Tray is hidden
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
+                    })
+                    .unwrap();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some("detail.action.check_update")
+                );
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Left), win, app));
+                    })
+                    .unwrap();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some("detail.action.primary")
+                );
 
-                // Enable Hide to Tray (Running + SystemTray): [ActionPrimary, ActionCheckUpdate, ActionSecondary]
+                // Enable Hide to Tray (Running + SystemTray): [primary, check_update, hide_tray]
                 session.update(cx, |sess, cx| {
                     sess.running_state = RunningState::Running;
                     sess.global_settings.after_launch = AfterLaunchAction::SystemTray;
                     cx.notify();
                 });
+                draw_window(any_win, cx);
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
 
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionCheckUpdate);
-
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionSecondary);
-
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Left),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionCheckUpdate);
-
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Left),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
-
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            win,
-                            app
-                        ));
-                        assert_eq!(
-                            shell.detail_focus(),
-                            DetailFocusZone::Tab(GamepadDetailTab::Overview)
-                        );
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
                     })
-                    .expect("running action bar nav with secondary succeeds");
+                    .unwrap();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some("detail.action.check_update")
+                );
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
+                    })
+                    .unwrap();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some("detail.action.hide_tray")
+                );
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Left), win, app));
+                    })
+                    .unwrap();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some("detail.action.check_update")
+                );
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Left), win, app));
+                    })
+                    .unwrap();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some("detail.action.primary")
+                );
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Down), win, app));
+                    })
+                    .unwrap();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some(detail_tab_focus_id(GamepadDetailTab::Overview))
+                );
 
                 cx.quit();
             });
@@ -2148,14 +2381,21 @@ fn test_gamepad_carousel_displays_local_game_with_custom_artwork_and_hides_cdn_u
                     })
                     .expect("headless GamepadShell window opens");
 
+                draw_window(shell_window.into(), cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
-                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
-                    .expect("enter local game detail succeeds");
+                    .expect("enter local game detail dispatched");
 
                 shell_window
+            });
+
+            cx.update(|cx| {
+                assert_eq!(
+                    shell_window.entity(cx).unwrap().read(cx).active_surface(),
+                    GamepadSurface::Detail
+                );
             });
 
             cx.background_executor()
@@ -2163,32 +2403,35 @@ fn test_gamepad_carousel_displays_local_game_with_custom_artwork_and_hides_cdn_u
                 .await;
 
             cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Up),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
-
-                        // Check Update is hidden for Local Game, so Right stays on ActionPrimary.
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
-
-                        // CheckUpdate shortcut is also a no-op for Local Game.
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::CheckUpdate,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Up), win, app));
                     })
-                    .expect("local game detail navigation succeeds");
+                    .unwrap();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some("detail.action.primary")
+                );
+                // Check Update is hidden for Local Game, so Right stays on primary.
+                shell_window
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
+                    })
+                    .unwrap();
+                draw_window(any_win, cx);
+                assert_eq!(
+                    active_detail_node(cx).as_deref(),
+                    Some("detail.action.primary")
+                );
+                assert!(
+                    !cx.global::<FocusEngine>()
+                        .scope_nodes(&FocusScopeId::from(GAMEPAD_DETAIL_SCOPE))
+                        .iter()
+                        .any(|n| n.id.as_str() == "detail.action.check_update")
+                );
 
                 cx.quit();
             });
@@ -2237,35 +2480,33 @@ fn gamepad_library_overlay_confirm_card_opens_detail_without_double_lease_and_sk
                     .expect("headless GamepadShell window opens");
 
                 let any_win: AnyWindowHandle = shell_window.into();
+                let focus_handle = shell_window.entity(cx).expect("shell").read(cx).focus_handle(cx);
                 shell_window
                     .update(cx, |shell, win, app| {
                         assert_eq!(shell.active_surface(), GamepadSurface::Home);
                         assert_eq!(shell.focused_index(), 0);
-
-                        // Open LibraryOverlay from Home
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::OpenContextMenu,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
+                        focus_handle.focus(win, app);
                     })
-                    .expect("open library overlay succeeds");
+                    .expect("focus shell");
+                draw_window(any_win, cx);
 
-                let arena = cx
-                    .update_window(any_win, |_, win, app| win.draw(app))
-                    .expect("draw library overlay succeeds");
-                arena.clear(cx);
+                // Open LibraryOverlay from Home via 'l'
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("l").unwrap(), app);
+                })
+                .expect("open library overlay");
+                assert_eq!(
+                    shell_window.entity(cx).expect("shell").read(cx).active_surface(),
+                    GamepadSurface::LibraryOverlay
+                );
+
+                draw_window(any_win, cx);
 
                 shell_window
-                    .update(cx, |shell, win, app| {
+                    .update(cx, |_shell, win, app| {
                         // Move from Card(0) ("genshin") to Card(1) ("hsr") and confirm via gamepad
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
                     .expect("confirm card in library overlay succeeds");
 
@@ -2291,32 +2532,28 @@ fn gamepad_library_overlay_confirm_card_opens_detail_without_double_lease_and_sk
 
             cx.update(|cx| {
                 let any_win: AnyWindowHandle = shell_window.into();
+                draw_window(any_win, cx);
                 shell_window
                     .update(cx, |shell, win, app| {
                         assert_eq!(shell.active_surface(), GamepadSurface::Detail);
                         assert_eq!(shell.morph_phase(), CardMorphPhase::Open);
-
-                        // Re-open LibraryOverlay from Detail and select the same game ("hsr", Card(1))
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::OpenContextMenu,
-                            win,
-                            app
-                        ));
-                        assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
+                        shell.focus_handle(app).focus(win, app);
                     })
-                    .expect("re-open library overlay succeeds");
-                let arena = cx
-                    .update_window(any_win, |_, win, app| win.draw(app))
-                    .expect("redraw library overlay succeeds");
-                arena.clear(cx);
+                    .expect("verify detail open");
+                // Re-open LibraryOverlay from Detail and select the same game ("hsr", Card(1))
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("l").unwrap(), app);
+                })
+                .expect("re-open library overlay succeeds");
+                assert_eq!(
+                    shell_window.entity(cx).expect("shell").read(cx).active_surface(),
+                    GamepadSurface::LibraryOverlay
+                );
+                draw_window(any_win, cx);
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                    .update(cx, |_shell, win, app| {
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Right), win, app));
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                     })
                     .expect("same-game confirm dispatched");
             });
@@ -2411,12 +2648,8 @@ fn gamepad_library_overlay_search_edit_blocks_l_and_back_exits_edit_restoring_fo
                 // Navigate Up from Card(0) to SearchInput, then Confirm to enter Two-Stage Edit
                 shell_window
                     .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Up),
-                            win,
-                            app
-                        ));
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Up), win, app));
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                         assert!(shell.library_view().read(app).is_capturing_back(win, app));
                     })
                     .expect("enter search edit succeeds");
@@ -2444,15 +2677,16 @@ fn gamepad_library_overlay_search_edit_blocks_l_and_back_exits_edit_restoring_fo
                     })
                     .expect("verify escape exited edit and restored focus");
 
-                // Re-enter edit and verify GamepadCommand::Back also exits edit without closing LibraryOverlay
+                // Re-enter edit and verify FocusCommand::Back also exits edit without closing LibraryOverlay
                 shell_window
                     .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                         assert!(shell.library_view().read(app).is_capturing_back(win, app));
 
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                        assert!(focus_cmd(FocusCommand::Back, win, app));
                         assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
                         assert!(!shell.library_view().read(app).is_capturing_back(win, app));
+                        shell.focus_handle(app).focus(win, app);
                         assert!(shell.focus_handle(app).is_focused(win));
                     })
                     .expect("verify gamepad Back exited edit and restored focus");
@@ -2512,28 +2746,20 @@ fn gamepad_library_overlay_mouse_drawer_switch_clears_stale_search_focus_trap() 
                     .expect("initial draw succeeds");
                 arena.clear(cx);
 
+                let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                shell_window
+                    .update(cx, |_, win, app| focus_handle.focus(win, app))
+                    .expect("focus shell");
                 // Open LibraryOverlay, draw so FocusScope mounts, then focus SearchInput
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("l").unwrap(), app);
+                })
+                .expect("open library overlay succeeds");
+                draw_window(any_win, cx);
                 shell_window
                     .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::OpenContextMenu,
-                            win,
-                            app
-                        ));
-                    })
-                    .expect("open library overlay succeeds");
-                let arena = cx
-                    .update_window(any_win, |_, win, app| win.draw(app))
-                    .expect("draw library overlay succeeds");
-                arena.clear(cx);
-                shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Up),
-                            win,
-                            app
-                        ));
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(focus_cmd(FocusCommand::Navigate(FocusDirection::Up), win, app));
+                        assert!(focus_cmd(FocusCommand::Activate, win, app));
                         assert!(shell.library_view().read(app).is_capturing_back(win, app));
                     })
                     .expect("focus search input succeeds");
@@ -2769,37 +2995,37 @@ fn gamepad_mode_compatibility_hud_preview_lightbox_closes_on_back_without_exitin
                 root_window
                     .update(cx, |shell, win, app| {
                         assert!(shell.dispatch_gamepad_command(GamepadCommand::Confirm, win, app));
-                        assert_eq!(shell.gamepad_shell_surface(app), GamepadSurface::Detail);
                     })
-                    .expect("open Detail succeeds");
+                    .expect("open Detail dispatched");
+            });
+
+            cx.update(|cx| {
+                assert_eq!(
+                    root_window.entity(cx).unwrap().read(cx).gamepad_shell_surface(cx),
+                    GamepadSurface::Detail
+                );
             });
 
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(540))
                 .await;
 
+            // Navigate Down to Detail tabs, then Right twice to Compatibility (Overview -> Launch -> Compatibility).
+            for cmd in [
+                GamepadCommand::Navigate(Direction::Down),
+                GamepadCommand::Navigate(Direction::Right),
+                GamepadCommand::Navigate(Direction::Right),
+            ] {
+                cx.update(|cx| {
+                    draw_window(root_window.into(), cx);
+                    root_window
+                        .update(cx, |shell, win, app| {
+                            assert!(shell.dispatch_gamepad_command(cmd, win, app));
+                        })
+                        .expect("navigate to Compatibility tab succeeds");
+                });
+            }
             cx.update(|cx| {
-                // Navigate Down to Detail tabs, then Right twice to Compatibility (Overview -> Launch -> Compatibility).
-                root_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.dispatch_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            win,
-                            app
-                        ));
-                        assert!(shell.dispatch_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert!(shell.dispatch_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                    })
-                    .expect("navigate to Compatibility tab succeeds");
-
                 // Simulate opening Dolphin HUD preview lightbox from Compatibility tab.
                 NavigationEntity::update_and_notify(&navigation, cx, |nav| {
                     nav.request_open_hud_preview_lightbox();

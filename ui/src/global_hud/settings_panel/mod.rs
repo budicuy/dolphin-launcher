@@ -243,6 +243,7 @@ pub struct SettingsPanel {
     pub(super) on_open_game_settings: Option<OpenGameSettingsCallback>,
     on_request_close: Option<RequestCloseCallback>,
     pub(super) pending_focus_node: Option<FocusNodeId>,
+    scope_active: bool,
 }
 
 impl SettingsPanel {
@@ -568,7 +569,13 @@ impl SettingsPanel {
             on_open_game_settings: None,
             on_request_close: None,
             pending_focus_node: None,
+            scope_active: true,
         }
+    }
+
+    /// Enables or disables mounting the `settings_panel` `FocusScope` (false during close animation).
+    pub fn set_scope_active(&mut self, active: bool) {
+        self.scope_active = active;
     }
 
     /// Sets the callback invoked when the `settings_panel` scope dismisses on `Back`/`Esc`.
@@ -2518,6 +2525,9 @@ impl Render for SettingsPanel {
             .child(rail_group)
             .child(content_group);
 
+        if !self.scope_active {
+            return root.into_any_element();
+        }
         let on_close = self.on_request_close.clone();
         let weak_cycle = cx.entity().downgrade();
         let mut scope = FocusScope::new("settings_panel", ScopeLayer::Drawer, root)
@@ -2532,7 +2542,7 @@ impl Render for SettingsPanel {
                 cb(window, cx);
             });
         }
-        scope
+        scope.into_any_element()
     }
 }
 

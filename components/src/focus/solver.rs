@@ -160,12 +160,32 @@ fn pick_best<'a>(
     best.map(|(_, node)| node)
 }
 
-fn rect_distance_sq(a: FocusRect, b: FocusRect) -> f32 {
-    let dx = interval_distance(a.x, a.right(), b.x, b.right());
-    let dy = interval_distance(a.y, a.bottom(), b.y, b.bottom());
-    let cdx = a.center_x() - b.center_x();
-    let cdy = a.center_y() - b.center_y();
-    (dx * dx + dy * dy) + (cdx * cdx + cdy * cdy) * CENTER_DIST_WEIGHT
+const SPILLOVER_BAND_PX: f32 = 16.0;
+
+/// Returns `(primary_gap, ortho_edge_distance, center_tie)` oriented along `dir`.
+fn spillover_metrics(cur: FocusRect, cand: FocusRect, dir: FocusDirection) -> (f32, f32, f32) {
+    match dir {
+        FocusDirection::Down => (
+            (cand.y - cur.bottom()).max(0.0),
+            interval_distance(cur.x, cur.right(), cand.x, cand.right()),
+            (cand.center_x() - cur.center_x()).abs(),
+        ),
+        FocusDirection::Up => (
+            (cur.y - cand.bottom()).max(0.0),
+            interval_distance(cur.x, cur.right(), cand.x, cand.right()),
+            (cand.center_x() - cur.center_x()).abs(),
+        ),
+        FocusDirection::Left => (
+            (cur.x - cand.right()).max(0.0),
+            interval_distance(cur.y, cur.bottom(), cand.y, cand.bottom()),
+            (cand.center_y() - cur.center_y()).abs(),
+        ),
+        FocusDirection::Right => (
+            (cand.x - cur.right()).max(0.0),
+            interval_distance(cur.y, cur.bottom(), cand.y, cand.bottom()),
+            (cand.center_y() - cur.center_y()).abs(),
+        ),
+    }
 }
 
 /// Resolves the next focus target in `dir` from `current` across `nodes`.
@@ -240,8 +260,21 @@ pub fn resolve_spatial_move(
                     crossed_group: true,
                 };
             }
-            if let Some(nearest) = pick_best(target_nodes.into_iter(), |cand| {
-                Some(rect_distance_sq(cur_node.rect, cand.rect))
+            // Quantize spillover candidates into bands relative to the closest edge along `dir`
+            // so downward jumps into a form always land on Row 1 (even if right-aligned) instead
+            // of skipping to a wider centered Row 2 control.
+            let min_primary = target_nodes
+                .iter()
+                .map(|cand| spillover_metrics(cur_node.rect, cand.rect, dir).0)
+                .fold(f32::INFINITY, f32::min);
+            if let Some(nearest) = target_nodes.into_iter().min_by(|a, b| {
+                let (pa, oa, ca) = spillover_metrics(cur_node.rect, a.rect, dir);
+                let (pb, ob, cb) = spillover_metrics(cur_node.rect, b.rect, dir);
+                let ba = ((pa - min_primary) / SPILLOVER_BAND_PX).floor() as i32;
+                let bb = ((pb - min_primary) / SPILLOVER_BAND_PX).floor() as i32;
+                ba.cmp(&bb)
+                    .then_with(|| oa.total_cmp(&ob))
+                    .then_with(|| ca.total_cmp(&cb))
             }) {
                 return SolverResult::Moved {
                     target: nearest.id.clone(),
@@ -586,6 +619,52 @@ mod tests {
             SolverResult::Moved {
                 target: FocusNodeId::from("b"),
                 crossed_group: false,
+            }
+        );
+    }
+
+    #[test]
+    fn down_spillover_prefers_top_row_even_when_right_aligned() {
+        let nodes = vec![
+            node(
+                "tab_center",
+                Some("tabs"),
+                FocusRect::new(460.0, 460.0, 80.0, 30.0),
+            ),
+            node(
+                "row1_right_toggle",
+                Some("body"),
+                FocusRect::new(1120.0, 530.0, 48.0, 26.0),
+            ),
+            node(
+                "row2_full_input",
+                Some("body"),
+                FocusRect::new(80.0, 610.0, 1088.0, 40.0),
+            ),
+        ];
+        let mut spillovers = HashMap::new();
+        spillovers.insert(
+            FocusGroupId::from("tabs"),
+            vec![SpilloverRule {
+                dir: FocusDirection::Down,
+                target_group: FocusGroupId::from("body"),
+                policy: SpilloverPolicy::LastFocusedOrNearest,
+            }],
+        );
+        let empty_last = HashMap::new();
+
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("tab_center"),
+                &nodes,
+                &spillovers,
+                &empty_last,
+                None,
+                FocusDirection::Down,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("row1_right_toggle"),
+                crossed_group: true,
             }
         );
     }

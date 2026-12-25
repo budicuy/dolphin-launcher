@@ -110,6 +110,7 @@ pub struct LibraryView {
     gamepad_overlay_mode: bool,
     on_game_selected: Option<LibraryGameSelectCallback>,
     on_request_close: Option<LibraryDismissCallback>,
+    scope_active: bool,
     scroll_handle: ScrollHandle,
 }
 
@@ -205,6 +206,7 @@ impl LibraryView {
             gamepad_overlay_mode,
             on_game_selected,
             on_request_close: None,
+            scope_active: true,
             scroll_handle: ScrollHandle::new(),
         }
     }
@@ -233,6 +235,12 @@ impl LibraryView {
         engine.exit_text_edit(Some(&FocusNodeId::from(LIBRARY_SEARCH_INPUT_ID)));
         engine.set_active_node(&FocusScopeId::from(LIBRARY_SCOPE_ID), &default_node);
         cx.notify();
+    }
+
+    /// Controls whether this view mounts its `FocusScope` (disabled during closing fade-outs
+    /// so focus immediately returns to the underlying base screen).
+    pub fn set_scope_active(&mut self, active: bool) {
+        self.scope_active = active;
     }
 
     /// Exits text-editing state when closing the Library overlay.
@@ -1012,6 +1020,13 @@ impl Render for LibraryView {
                     ),
             );
 
+        if !self.scope_active
+            || (!self.gamepad_overlay_mode
+                && self.navigation.read(cx).main_view != dolphin_domain::MainView::Library)
+        {
+            return root.into_any_element();
+        }
+
         FocusScope::new(LIBRARY_SCOPE_ID, ScopeLayer::Overlay, root)
             .default_node(default_node)
             .on_dismiss(move |window, cx| {
@@ -1031,6 +1046,7 @@ impl Render for LibraryView {
                     });
                 }
             })
+            .into_any_element()
     }
 }
 

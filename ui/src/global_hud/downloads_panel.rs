@@ -32,6 +32,7 @@ pub struct DownloadsPanel {
     scroll_handle: ScrollHandle,
     pending_queue_cmd: bool,
     on_request_close: Option<RequestCloseCallback>,
+    scope_active: bool,
 }
 
 impl DownloadsPanel {
@@ -58,7 +59,13 @@ impl DownloadsPanel {
             scroll_handle: ScrollHandle::new(),
             pending_queue_cmd: false,
             on_request_close: None,
+            scope_active: true,
         }
+    }
+
+    /// Enables or disables mounting the `downloads_panel` `FocusScope` (false during close animation).
+    pub fn set_scope_active(&mut self, active: bool) {
+        self.scope_active = active;
     }
 
     /// Sets the callback invoked when `FocusScope("downloads_panel")` handles `Back`/`Esc`.
@@ -652,12 +659,15 @@ impl Render for DownloadsPanel {
         }
 
         let body = FocusGroup::new("downloads.body", root).scroll_handle(self.scroll_handle.clone());
+        if !self.scope_active {
+            return body.into_any_element();
+        }
         let on_dismiss = self.on_request_close.clone();
         let mut scope = FocusScope::new("downloads_panel", ScopeLayer::Drawer, body);
         if let Some(cb) = on_dismiss {
             scope = scope.on_dismiss(move |window, cx| cb(window, cx));
         }
-        scope
+        scope.into_any_element()
     }
 }
 

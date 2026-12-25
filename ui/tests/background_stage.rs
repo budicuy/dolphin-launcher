@@ -524,7 +524,6 @@ fn gamepad_shell_preserves_detail_behind_settings_drawer_and_clears_on_install_r
     use common::StubBackend;
     use gpui::WindowOptions;
     use dolphin_backend_api::LauncherBackend;
-    use dolphin_gamepad::GamepadCommand;
     use dolphin_ui_controllers::gamepad_ui::GamepadSurface;
     use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
     use dolphin_ui::gamepad_mode::GamepadShell;
@@ -570,50 +569,78 @@ fn gamepad_shell_preserves_detail_behind_settings_drawer_and_clears_on_install_r
                         })
                         .expect("open GamepadShell window");
 
-                    // 1. Enter Detail -> detail_focus_active becomes true
+                    let any_win: gpui::AnyWindowHandle = shell_win.into();
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        let _ = window.draw(cx);
+                    });
+
+                    // 1. Enter Detail -> detail_focus_active becomes true (flush deferred on_activate)
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Activate,
+                            dolphin_components::focus::FocusInputMode::Gamepad,
+                            window,
+                            cx,
+                        );
+                        assert!(res.handled);
+                    });
+
+                    (shell_win, stage, library)
+                });
+
+                cx.update(|cx| {
                     shell_win
-                        .update(cx, |shell, window, cx| {
-                            assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        .update(cx, |shell, _, _| {
                             assert_eq!(shell.active_surface(), GamepadSurface::Detail);
                         })
                         .unwrap();
                     assert!(stage.read(cx).is_detail_focus_active());
-
-                    (shell_win, stage, library)
                 });
 
                 // Wait for Expanding morph (480ms) to finish before opening SettingsDrawer.
                 cx.background_executor().timer(Duration::from_millis(540)).await;
 
                 cx.update(|cx| {
-                    // 2. Open SettingsDrawer from Detail via Submit (Start) -> detail_focus_active stays true
+                    // 2. Open SettingsDrawer from Detail via global HUD toggle -> detail_focus_active stays true
                     shell_win
-                        .update(cx, |shell, window, cx| {
-                            assert!(shell.handle_gamepad_command(GamepadCommand::Submit, window, cx));
-                            assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
+                        .update(cx, |shell, _, cx| {
+                            shell
+                                .global_hud()
+                                .update(cx, |hud, cx| hud.toggle_drawer(dolphin_ui::global_hud::GlobalDrawer::Settings, cx));
                         })
                         .unwrap();
+                });
+                cx.update(|cx| {
+                    assert_eq!(shell_win.entity(cx).unwrap().read(cx).active_surface(), GamepadSurface::SettingsDrawer);
                     assert!(
                         stage.read(cx).is_detail_focus_active(),
                         "opening SettingsDrawer from Detail must preserve Layer 0 detail focus dim"
                     );
 
-                    // 3. Close SettingsDrawer via Submit -> returns to Detail with detail_focus_active still true
+                    // 3. Close SettingsDrawer -> returns to Detail with detail_focus_active still true
                     shell_win
-                        .update(cx, |shell, window, cx| {
-                            assert!(shell.handle_gamepad_command(GamepadCommand::Submit, window, cx));
-                            assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        .update(cx, |shell, _, cx| {
+                            shell
+                                .global_hud()
+                                .update(cx, |hud, cx| hud.toggle_drawer(dolphin_ui::global_hud::GlobalDrawer::Settings, cx));
                         })
                         .unwrap();
+                });
+                cx.update(|cx| {
+                    assert_eq!(shell_win.entity(cx).unwrap().read(cx).active_surface(), GamepadSurface::Detail);
                     assert!(stage.read(cx).is_detail_focus_active());
 
                     // 4. Open SettingsDrawer again, then remove active install -> detail_focus_active must clear
                     shell_win
-                        .update(cx, |shell, window, cx| {
-                            assert!(shell.handle_gamepad_command(GamepadCommand::Submit, window, cx));
-                            assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
+                        .update(cx, |shell, _, cx| {
+                            shell
+                                .global_hud()
+                                .update(cx, |hud, cx| hud.toggle_drawer(dolphin_ui::global_hud::GlobalDrawer::Settings, cx));
                         })
                         .unwrap();
+                });
+                cx.update(|cx| {
+                    assert_eq!(shell_win.entity(cx).unwrap().read(cx).active_surface(), GamepadSurface::SettingsDrawer);
 
                     library.update(cx, |lib, cx| {
                         lib.installs.retain(|i| i.id != "genshin");
@@ -629,11 +656,15 @@ fn gamepad_shell_preserves_detail_behind_settings_drawer_and_clears_on_install_r
                         "removing opened install while drawer is open must clear Layer 0 detail focus dim"
                     );
                     shell_win
-                        .update(cx, |shell, window, cx| {
-                            assert!(shell.handle_gamepad_command(GamepadCommand::Submit, window, cx));
-                            assert_eq!(shell.active_surface(), GamepadSurface::Home);
+                        .update(cx, |shell, _, cx| {
+                            shell
+                                .global_hud()
+                                .update(cx, |hud, cx| hud.toggle_drawer(dolphin_ui::global_hud::GlobalDrawer::Settings, cx));
                         })
                         .unwrap();
+                });
+                cx.update(|cx| {
+                    assert_eq!(shell_win.entity(cx).unwrap().read(cx).active_surface(), GamepadSurface::Home);
                     cx.quit();
                 });
             })

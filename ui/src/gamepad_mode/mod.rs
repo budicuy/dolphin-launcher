@@ -21,14 +21,19 @@ use gpui::{
 };
 use dolphin_app_state::format_bytes;
 use dolphin_backend_api::LauncherBackend;
+use dolphin_components::focus::{
+    FocusDirection, FocusEngine, FocusGroupHandler, FocusHandlerOutcome, FocusInputMode,
+    FocusNodeId, FocusScope, FocusScopeId, ScopeLayer, is_node_visually_focused,
+    sync_pointer_focus,
+};
 use dolphin_components::select_dropdown::SelectDropdown;
 use dolphin_components::tokens::DesignTokens;
-use dolphin_components::{LocaleExt, ThemeExt};
+use dolphin_components::{ComponentSfxEvent, LocaleExt, ThemeExt};
 use dolphin_domain::{
     ButtonType, GameAction, GameEntry, GameId, GameSettingTab, InstallCard, InstallId,
     QueueCommand, RunningState,
 };
-use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
+use dolphin_gamepad::InputMode;
 use dolphin_ui_controllers::gamepad_ui::{
     CardMorphPhase, GamepadDetailTab, GamepadSurface, GamepadUiController, GamepadUiEffect,
 };
@@ -55,7 +60,7 @@ use crate::shared_actions::{
 };
 
 use self::detail_view::{
-    DetailFocusZone, DetailViewProps, render_detail_view, should_show_import_button,
+    DetailViewProps, GAMEPAD_DETAIL_SCOPE, detail_tab_focus_id, render_detail_view,
 };
 use self::guide_bar::render_controller_guide_bar;
 use self::home_carousel::{
@@ -301,7 +306,6 @@ pub struct GamepadShell {
     poster_key_cache: PosterKeyCache,
     opened_target: Option<GamepadCardRef>,
     preflighted_catalog_games: std::collections::HashSet<String>,
-    detail_focus: DetailFocusZone,
     pending_launches: HashSet<InstallId>,
     check_update: CheckUpdateTracker,
     prev_focused_index: usize,
@@ -629,7 +633,6 @@ impl GamepadShell {
             poster_key_cache,
             opened_target: None,
             preflighted_catalog_games: std::collections::HashSet::new(),
-            detail_focus: DetailFocusZone::Tab(GamepadDetailTab::Overview),
             pending_launches: HashSet::new(),
             check_update: CheckUpdateTracker::new(),
             prev_focused_index: initial_focused_index,
@@ -827,7 +830,7 @@ impl GamepadShell {
 
     /// Idempotently aligns `GamepadUiController`'s drawer surface with `GlobalHud::active_drawer()`
     /// without mutating `GlobalHud` or triggering duplicate SFX.
-    fn sync_controller_from_global_hud(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_controller_from_global_hud(&mut self, cx: &mut Context<Self>) {
         let hud_drawer = self.global_hud.read(cx).active_drawer();
         let ctrl_drawer = surface_drawer(self.controller.surface());
         if hud_drawer == ctrl_drawer {
@@ -889,11 +892,122 @@ impl GamepadShell {
         self.background_stage = Some(stage);
     }
 
-    fn is_morphing(&self) -> bool {
+    pub(crate) fn is_morphing(&self) -> bool {
         matches!(
             self.controller.morph_phase(),
             CardMorphPhase::Expanding | CardMorphPhase::Collapsing
         )
+    }
+
+    /// Toggles the Library overlay inside Gamepad Mode, emitting `Confirm` or `Back` once.
+    pub(crate) fn toggle_library_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_morphing() {
+            return false;
+        }
+        let open = self.controller.surface() != GamepadSurface::LibraryOverlay;
+        let res = self.controller.toggle_library_overlay(open);
+        match res.effect {
+            GamepadUiEffect::OpenLibraryOverlay => {
+                self.play_sfx(res.sfx);
+                self.open_library_overlay_visual(cx);
+                true
+            }
+            GamepadUiEffect::CloseLibraryOverlay => {
+                self.play_sfx(res.sfx);
+                self.close_library_overlay_visual(cx);
+                self.focus_handle.focus(window, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Scrolls the active `DetailView` unified page container via analog stick `ScrollY`.
+    pub(crate) fn scroll_detail_by_gamepad(
+        &mut self,
+        delta: i8,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.controller.surface() != GamepadSurface::Detail {
+            return false;
+        }
+        let step = cx.tokens().scale.gamepad_scroll_step();
+        scroll_handle_by_gamepad(&self.overview_scroll, delta, step);
+        cx.notify();
+        true
+    }
+
+    /// Cycles the active `DetailView` tab by `delta` (`-1` or `1`) silently; `FocusEngine` emits `Move`.
+    fn cycle_detail_tab(&mut self, delta: i8, cx: &mut Context<Self>) {
+        if self.is_morphing() || !self.controller.opened_is_installed() {
+            return;
+        }
+        let is_local_game = self.opened_is_local_game(cx);
+        let tabs = GamepadDetailTab::tabs_for(is_local_game);
+        if tabs.len() <= 1 {
+            return;
+        }
+        let active_tab = self.controller.active_detail_tab();
+        let cur_idx = tabs.iter().position(|&t| t == active_tab).unwrap_or(0);
+        let next_idx = if delta < 0 {
+            if cur_idx == 0 {
+                tabs.len() - 1
+            } else {
+                cur_idx - 1
+            }
+        } else {
+            (cur_idx + 1) % tabs.len()
+        };
+        let next_tab = tabs[next_idx];
+        self.select_detail_tab_silent(next_tab, cx);
+        let detail_scope = FocusScopeId::from(GAMEPAD_DETAIL_SCOPE);
+        let next_node = FocusNodeId::from(detail_tab_focus_id(next_tab));
+        cx.global_mut::<FocusEngine>()
+            .set_active_node(&detail_scope, &next_node);
+    }
+
+    fn opened_is_local_game(&self, cx: &App) -> bool {
+        match self.opened_target.as_ref() {
+            Some(GamepadCardRef::Installed(install_id)) => self
+                .library
+                .read(cx)
+                .installs
+                .iter()
+                .find(|i| &i.id == install_id)
+                .is_some_and(|i| i.is_local_game),
+            _ => false,
+        }
+    }
+
+    fn select_detail_tab_silent(&mut self, tab: GamepadDetailTab, cx: &mut Context<Self>) {
+        if self.is_morphing() {
+            return;
+        }
+        let _ = self.controller.set_detail_tab(tab);
+        self.scroll_overview_to_top();
+        if let Some(mapped) = map_detail_tab_to_game_setting_tab(tab) {
+            self.game_settings_modal.update(cx, |modal, cx| {
+                modal.set_active_tab(mapped, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn collapse_detail_silent(&mut self, cx: &mut Context<Self>) {
+        if self.is_morphing() || self.controller.surface() != GamepadSurface::Detail {
+            return;
+        }
+        let _ = self.controller.begin_collapse_detail();
+        if cx.try_global::<FocusEngine>().is_some() {
+            cx.global_mut::<FocusEngine>()
+                .unmount_scope(&FocusScopeId::from(GAMEPAD_DETAIL_SCOPE));
+        }
+        self.start_morph_timer(true, cx);
+        cx.notify();
     }
 
     pub fn active_surface(&self) -> GamepadSurface {
@@ -910,10 +1024,6 @@ impl GamepadShell {
 
     pub fn active_detail_tab(&self) -> GamepadDetailTab {
         self.controller.active_detail_tab()
-    }
-
-    pub fn detail_focus(&self) -> DetailFocusZone {
-        self.detail_focus
     }
 
     pub fn game_settings_modal(&self) -> &Entity<GameSettingsModal> {
@@ -935,7 +1045,6 @@ impl GamepadShell {
     pub fn reset_overlays(&mut self, cx: &mut Context<Self>) {
         self.controller = GamepadUiController::new();
         self.opened_target = None;
-        self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
         self.scroll_overview_to_top();
         self.library_view
             .update(cx, |v, cx| v.clear_gamepad_focus(cx));
@@ -982,7 +1091,12 @@ impl GamepadShell {
         }
     }
 
-    fn apply_carousel_focus_index(&mut self, next_idx: usize, cx: &mut Context<Self>) -> bool {
+    fn apply_carousel_focus_index(
+        &mut self,
+        next_idx: usize,
+        emit_sfx: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let cards = build_card_refs(self.library.read(cx));
         let card_count = cards.len();
         if card_count == 0 || next_idx >= card_count {
@@ -997,10 +1111,53 @@ impl GamepadShell {
             if let Some(card) = cards.get(next_idx) {
                 self.sync_selected_card(card, cx);
             }
-            self.play_sfx(Some(sfx));
+            if emit_sfx {
+                self.play_sfx(Some(sfx));
+            }
             return true;
         }
         false
+    }
+
+    /// Handles directional commands for the virtualized `gamepad.carousel` group.
+    /// Returns `Ignored` for `Up` so `FocusGroup` spillover transitions to `gamepad.topbar`.
+    fn handle_carousel_virtual_command(
+        &mut self,
+        cmd: dolphin_components::focus::FocusCommand,
+        cx: &mut Context<Self>,
+    ) -> FocusHandlerOutcome {
+        if self.is_morphing() || self.controller.surface() != GamepadSurface::Home {
+            return FocusHandlerOutcome::ConsumedSilent;
+        }
+        let card_count = build_card_refs(self.library.read(cx)).len();
+        let focused = self.controller.focused_index();
+        match cmd {
+            dolphin_components::focus::FocusCommand::Navigate(FocusDirection::Left) => {
+                if focused > 0 && self.apply_carousel_focus_index(focused - 1, false, cx) {
+                    cx.notify();
+                    FocusHandlerOutcome::Consumed(ComponentSfxEvent::Move)
+                } else {
+                    FocusHandlerOutcome::ConsumedSilent
+                }
+            }
+            dolphin_components::focus::FocusCommand::Navigate(FocusDirection::Right) => {
+                if focused + 1 < card_count
+                    && self.apply_carousel_focus_index(focused + 1, false, cx)
+                {
+                    cx.notify();
+                    FocusHandlerOutcome::Consumed(ComponentSfxEvent::Move)
+                } else {
+                    FocusHandlerOutcome::ConsumedSilent
+                }
+            }
+            dolphin_components::focus::FocusCommand::Navigate(FocusDirection::Up) => {
+                FocusHandlerOutcome::Ignored
+            }
+            dolphin_components::focus::FocusCommand::Navigate(FocusDirection::Down) => {
+                FocusHandlerOutcome::ConsumedSilent
+            }
+            _ => FocusHandlerOutcome::Ignored,
+        }
     }
 
     fn handle_carousel_drag_start(&mut self, ev: &MouseDownEvent, _cx: &mut Context<Self>) {
@@ -1066,7 +1223,7 @@ impl GamepadShell {
             .clamp(0.0, card_count.saturating_sub(1) as f32);
         let target_idx = resolve_carousel_drop_index(offset, focused, card_count, step_px);
 
-        let changed = self.apply_carousel_focus_index(target_idx, cx);
+        let changed = self.apply_carousel_focus_index(target_idx, true, cx);
         // Always animate track & card scale smoothly from the exact release point (never jump back!)
         self.carousel_snap_from_offset = Some(release_track_offset);
         self.carousel_snap_from_virtual_idx = Some(release_virtual_idx);
@@ -1120,7 +1277,7 @@ impl GamepadShell {
                 if step != 0 {
                     let next_idx = (focused as isize + step)
                         .clamp(0, card_count.saturating_sub(1) as isize) as usize;
-                    if self.apply_carousel_focus_index(next_idx, cx) {
+                    if self.apply_carousel_focus_index(next_idx, true, cx) {
                         cx.notify();
                     }
                 }
@@ -1129,37 +1286,22 @@ impl GamepadShell {
     }
 
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if matches!(
-            self.controller.morph_phase(),
-            CardMorphPhase::Expanding | CardMorphPhase::Collapsing
-        ) {
+        if self.is_morphing() {
             return true;
         }
         match self.controller.surface() {
             GamepadSurface::Home => false,
             GamepadSurface::Detail => {
-                let engine = cx.try_global::<dolphin_components::focus::FocusEngine>();
+                let engine = cx.try_global::<FocusEngine>();
                 let focus_trapped = engine.is_some_and(|e| {
                     e.is_capturing_text_or_grab()
                         || matches!(
                             e.top_scope_layer(),
-                            Some(
-                                dolphin_components::focus::ScopeLayer::Dialog
-                                    | dolphin_components::focus::ScopeLayer::Popup
-                            )
+                            Some(ScopeLayer::Dialog | ScopeLayer::Popup)
                         )
                 });
-                if focus_trapped {
-                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
-                        dolphin_components::focus::FocusCommand::Back,
-                        dolphin_components::focus::FocusInputMode::Gamepad,
-                        window,
-                        cx,
-                    );
-                    cx.notify();
-                    return true;
-                }
-                if self.controller.active_detail_tab() != GamepadDetailTab::Overview
+                if !focus_trapped
+                    && self.controller.active_detail_tab() != GamepadDetailTab::Overview
                     && self
                         .game_settings_modal
                         .update(cx, |m, cx| m.dismiss_back_capture(cx))
@@ -1168,18 +1310,22 @@ impl GamepadShell {
                     cx.notify();
                     return true;
                 }
-                let res = self.controller.begin_collapse_detail();
-                self.play_sfx(res.sfx);
-                self.start_morph_timer(true, cx);
+                let handled = FocusEngine::dispatch_command(
+                    dolphin_components::focus::FocusCommand::Back,
+                    FocusInputMode::Keyboard,
+                    window,
+                    cx,
+                )
+                .handled;
                 cx.notify();
-                true
+                handled
             }
             GamepadSurface::DownloadsDrawer
             | GamepadSurface::SettingsDrawer
             | GamepadSurface::NotificationsDrawer => {
-                let handled = dolphin_components::focus::FocusEngine::dispatch_command(
+                let handled = FocusEngine::dispatch_command(
                     dolphin_components::focus::FocusCommand::Back,
-                    dolphin_components::focus::FocusInputMode::Keyboard,
+                    FocusInputMode::Keyboard,
                     window,
                     cx,
                 )
@@ -1190,9 +1336,9 @@ impl GamepadShell {
             }
             GamepadSurface::LibraryOverlay => {
                 let was_capturing = self.library_view.read(cx).is_capturing_back(window, cx);
-                let handled = dolphin_components::focus::FocusEngine::dispatch_command(
+                let handled = FocusEngine::dispatch_command(
                     dolphin_components::focus::FocusCommand::Back,
-                    dolphin_components::focus::FocusInputMode::Keyboard,
+                    FocusInputMode::Keyboard,
                     window,
                     cx,
                 )
@@ -1256,14 +1402,22 @@ impl GamepadShell {
 
     fn open_library_overlay_visual(&mut self, cx: &mut Context<Self>) {
         self.global_hud.update(cx, |hud, cx| hud.close_drawer(cx));
-        self.library_view
-            .update(cx, |v, cx| v.reset_for_overlay_open(cx));
+        self.library_view.update(cx, |v, cx| {
+            v.set_scope_active(true);
+            v.reset_for_overlay_open(cx);
+        });
         self.start_library_overlay_anim(true, cx);
     }
 
     fn close_library_overlay_visual(&mut self, cx: &mut Context<Self>) {
-        self.library_view
-            .update(cx, |v, cx| v.clear_gamepad_focus(cx));
+        self.library_view.update(cx, |v, cx| {
+            v.set_scope_active(false);
+            v.clear_gamepad_focus(cx);
+        });
+        if let Some(_engine) = cx.try_global::<FocusEngine>() {
+            cx.global_mut::<FocusEngine>()
+                .unmount_scope(&FocusScopeId::from("library_view"));
+        }
         if self.library_anim_visible {
             self.start_library_overlay_anim(false, cx);
         }
@@ -1315,17 +1469,20 @@ impl GamepadShell {
             GameSettingTab::Launch
         };
         self.controller.set_detail_tab(target_tab);
-        self.detail_focus = DetailFocusZone::Tab(target_tab);
         self.game_settings_modal.update(cx, |modal, cx| {
             modal.sync_for_install(install_id, modal_tab, cx);
         });
+        cx.global_mut::<FocusEngine>().set_active_node(
+            &FocusScopeId::from(GAMEPAD_DETAIL_SCOPE),
+            &FocusNodeId::from(detail_tab_focus_id(target_tab)),
+        );
         cx.notify();
     }
 
     fn open_detail_for_card(&mut self, card: &GamepadCardRef, cx: &mut Context<Self>) {
         self.prev_focused_index = self.controller.focused_index();
-        self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
         self.scroll_overview_to_top();
+        let mut target_tab = GamepadDetailTab::Overview;
         match card {
             GamepadCardRef::Installed(install_id) => {
                 let (is_installed, is_local_game) = self
@@ -1353,7 +1510,7 @@ impl GamepadShell {
                 self.start_morph_timer(false, cx);
                 if is_local_game {
                     self.controller.set_detail_tab(GamepadDetailTab::LocalRuntime);
-                    self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::LocalRuntime);
+                    target_tab = GamepadDetailTab::LocalRuntime;
                 }
             }
             GamepadCardRef::Catalog(game_id) => {
@@ -1372,6 +1529,10 @@ impl GamepadShell {
                 }
             }
         }
+        cx.global_mut::<FocusEngine>().set_active_node(
+            &FocusScopeId::from(GAMEPAD_DETAIL_SCOPE),
+            &FocusNodeId::from(detail_tab_focus_id(target_tab)),
+        );
     }
 
     fn handle_library_game_selected(
@@ -1431,534 +1592,33 @@ impl GamepadShell {
         cx.notify();
     }
 
-    pub fn handle_gamepad_command(
-        &mut self,
-        cmd: GamepadCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.global_hud.read(cx).is_hud_preview_lightbox_open(cx) {
-            if cmd == GamepadCommand::Back {
-                self.global_hud
-                    .update(cx, |hud, cx| hud.close_hud_preview_lightbox(cx));
-                self.play_sfx(Some(UiSfxKind::Back));
-                self.focus_handle.focus(window, cx);
-                cx.notify();
-            }
-            return true;
+    fn open_focused_card_detail_silent(&mut self, cx: &mut Context<Self>) {
+        if self.is_morphing() || self.controller.surface() != GamepadSurface::Home {
+            return;
         }
-
         let cards = build_card_refs(self.library.read(cx));
-        let game_count = cards.len();
-        let prev_idx = self.controller.focused_index();
-        let embedded_capturing_back = match self.controller.surface() {
-            GamepadSurface::SettingsDrawer => {
-                let hud = self.global_hud.read(cx);
-                if cmd == GamepadCommand::Back {
-                    hud.is_capturing_back(cx)
-                } else {
-                    hud.has_inline_confirmation(cx)
-                }
-            }
-            GamepadSurface::Detail
-                if self.controller.active_detail_tab() != GamepadDetailTab::Overview =>
-            {
-                self.game_settings_modal.read(cx).is_capturing_back(cx)
-            }
-            GamepadSurface::LibraryOverlay => {
-                self.library_view.read(cx).is_capturing_back(window, cx)
-            }
-            _ => false,
+        let idx = self.controller.focused_index();
+        let Some(card) = cards.get(idx).cloned() else {
+            return;
         };
-
-        let result = self
-            .controller
-            .handle_command(cmd, game_count, embedded_capturing_back);
-        let is_drawer_transition = matches!(
-            result.effect,
-            GamepadUiEffect::OpenSettingsDrawer
-                | GamepadUiEffect::OpenDownloadsDrawer
-                | GamepadUiEffect::OpenNotificationsDrawer
-                | GamepadUiEffect::CloseDownloadsDrawer
-                | GamepadUiEffect::CloseSettingsDrawer
-                | GamepadUiEffect::CloseNotificationsDrawer
-        );
-        if !is_drawer_transition {
-            self.play_sfx(result.sfx);
-        }
-
-        match result.effect {
-            GamepadUiEffect::None => return false,
-            GamepadUiEffect::SelectCard(idx) => {
-                self.note_focus_changed(prev_idx, idx);
-                if let Some(card) = cards.get(idx) {
-                    self.sync_selected_card(card, cx);
-                }
-            }
-            GamepadUiEffect::EnterDetail { card_idx } => {
-                if let Some(card) = cards.get(card_idx).cloned() {
-                    self.open_detail_for_card(&card, cx);
-                }
-            }
-            GamepadUiEffect::CollapseDetail => {
-                self.start_morph_timer(true, cx);
-            }
-            GamepadUiEffect::DetailInput(sub_cmd) => {
-                self.handle_detail_input(sub_cmd, window, cx);
-            }
-            GamepadUiEffect::OpenSettingsDrawer => {
-                if self.library_anim_visible {
-                    self.close_library_overlay_visual(cx);
-                }
-                if self.library_view.read(cx).is_capturing_back(window, cx) {
-                    self.focus_handle.focus(window, cx);
-                }
-                self.global_hud
-                    .update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Settings, cx));
-            }
-            GamepadUiEffect::OpenDownloadsDrawer => {
-                if self.library_anim_visible {
-                    self.close_library_overlay_visual(cx);
-                }
-                if self.library_view.read(cx).is_capturing_back(window, cx) {
-                    self.focus_handle.focus(window, cx);
-                }
-                self.global_hud
-                    .update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Downloads, cx));
-            }
-            GamepadUiEffect::OpenNotificationsDrawer => {
-                if self.library_anim_visible {
-                    self.close_library_overlay_visual(cx);
-                }
-                if self.library_view.read(cx).is_capturing_back(window, cx) {
-                    self.focus_handle.focus(window, cx);
-                }
-                self.global_hud.update(cx, |hud, cx| {
-                    hud.open_drawer(GlobalDrawer::Notifications, cx)
-                });
-            }
-            GamepadUiEffect::CloseDownloadsDrawer
-            | GamepadUiEffect::CloseSettingsDrawer
-            | GamepadUiEffect::CloseNotificationsDrawer => {
-                self.global_hud.update(cx, |hud, cx| hud.close_drawer(cx));
-            }
-            GamepadUiEffect::OpenLibraryOverlay => {
-                self.open_library_overlay_visual(cx);
-            }
-            GamepadUiEffect::CloseLibraryOverlay => {
-                self.close_library_overlay_visual(cx);
-                self.focus_handle.focus(window, cx);
-            }
-            GamepadUiEffect::DelegateToLibrary(sub_cmd) => {
-                if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
-                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
-                        focus_cmd,
-                        dolphin_components::focus::FocusInputMode::Gamepad,
-                        window,
-                        cx,
-                    );
-                }
-                if sub_cmd == GamepadCommand::Back
-                    && !self.library_view.read(cx).is_capturing_back(window, cx)
-                {
-                    self.focus_handle.focus(window, cx);
-                }
-            }
-            GamepadUiEffect::DelegateToEmbeddedSettings(sub_cmd) => {
-                if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
-                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
-                        focus_cmd,
-                        dolphin_components::focus::FocusInputMode::Gamepad,
-                        window,
-                        cx,
-                    );
-                }
-            }
-            GamepadUiEffect::DelegateToDownloads(sub_cmd) => {
-                if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
-                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
-                        focus_cmd,
-                        dolphin_components::focus::FocusInputMode::Gamepad,
-                        window,
-                        cx,
-                    );
-                }
-            }
-            GamepadUiEffect::DelegateToSettings(sub_cmd) => {
-                if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
-                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
-                        focus_cmd,
-                        dolphin_components::focus::FocusInputMode::Gamepad,
-                        window,
-                        cx,
-                    );
-                }
-            }
-            GamepadUiEffect::DelegateToNotifications(sub_cmd) => {
-                if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
-                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
-                        focus_cmd,
-                        dolphin_components::focus::FocusInputMode::Gamepad,
-                        window,
-                        cx,
-                    );
-                }
-            }
-        }
-
-        cx.notify();
-        true
-    }
-
-    fn detail_action_zones(&self, cx: &App) -> Vec<DetailFocusZone> {
-        match &self.opened_target {
-            Some(GamepadCardRef::Catalog(game_id)) => {
-                let mut zones = vec![DetailFocusZone::ActionPrimary];
-                let lib = self.library.read(cx);
-                let btn_type = lib
-                    .catalog
-                    .iter()
-                    .find(|g| &g.id == game_id)
-                    .map(|game| {
-                        let synthetic = catalog_synthetic_card(game);
-                        let state =
-                            resolve_active_action_state(&synthetic, None, None, self.queue.read(cx));
-                        if state.active_job_id.is_some() {
-                            state.button_type
-                        } else {
-                            ButtonType::Download
-                        }
-                    })
-                    .unwrap_or(ButtonType::Download);
-                if should_show_import_button(false, btn_type) {
-                    zones.push(DetailFocusZone::ActionSecondary);
-                }
-                zones
-            }
-            Some(GamepadCardRef::Installed(install_id)) => {
-                let mut zones = vec![DetailFocusZone::ActionPrimary];
-                let lib = self.library.read(cx);
-                if let Some(install) = lib.installs.iter().find(|i| &i.id == install_id) {
-                    let is_installed =
-                        install.is_local_game || install.installed_version != "0.0.0";
-                    if is_installed && !install.is_local_game {
-                        zones.push(DetailFocusZone::ActionCheckUpdate);
-                    }
-                    let queue = self.queue.read(cx);
-                    let action_state = resolve_active_action_state(install, None, None, queue);
-                    let sess = self.session.read(cx);
-                    if (is_installed
-                        && should_show_hide_to_tray_button(
-                            action_state.button_type,
-                            sess.running_state,
-                            sess.global_settings.after_launch,
-                        ))
-                        || should_show_import_button(is_installed, action_state.button_type)
-                    {
-                        zones.push(DetailFocusZone::ActionSecondary);
-                    }
-                }
-                zones
-            }
-            None => Vec::new(),
-        }
-    }
-
-    fn current_overview_links(&self, cx: &App) -> Vec<String> {
-        let lib = self.library.read(cx);
-        let game = match &self.opened_target {
-            Some(GamepadCardRef::Installed(install_id)) => lib
+        let is_installed = match &card {
+            GamepadCardRef::Installed(id) => self
+                .library
+                .read(cx)
                 .installs
                 .iter()
-                .find(|i| &i.id == install_id)
-                .and_then(|install| lib.catalog.iter().find(|g| g.id == install.game_id)),
-            Some(GamepadCardRef::Catalog(game_id)) => {
-                lib.catalog.iter().find(|g| &g.id == game_id)
-            }
-            None => None,
+                .find(|i| i.id == *id)
+                .is_some_and(|i| i.is_local_game || i.installed_version != "0.0.0"),
+            GamepadCardRef::Catalog(_) => false,
         };
-        let vm = OverviewViewModel::from_sources(game.map(|g| &g.overview), None, None);
-        vm.official_links.into_iter().map(|l| l.url).collect()
+        let _ = self.controller.enter_detail_for(cards.len(), is_installed);
+        self.open_detail_for_card(&card, cx);
+        cx.notify();
     }
 
     fn scroll_overview_to_top(&self) {
         self.overview_scroll
             .set_offset(gpui::Point::new(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
-    }
-
-    fn scroll_overview_to_bottom(&self) {
-        let max_y = f32::from(self.overview_scroll.max_offset().y);
-        if max_y > 0.0 {
-            self.overview_scroll.set_offset(gpui::Point::new(
-                gpui::Pixels::ZERO,
-                gpui::Pixels::from(-max_y),
-            ));
-        }
-    }
-
-    fn handle_detail_input(
-        &mut self,
-        cmd: GamepadCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let is_installed = self.controller.opened_is_installed();
-        let active_tab = self.controller.active_detail_tab();
-
-        if let GamepadCommand::ScrollY(delta) = cmd
-            && !matches!(self.detail_focus, DetailFocusZone::EmbeddedTabContent)
-        {
-            let step = cx.global::<DesignTokens>().scale.gamepad_scroll_step();
-            scroll_handle_by_gamepad(&self.overview_scroll, delta, step);
-            return;
-        }
-
-        match self.detail_focus {
-            zone @ (DetailFocusZone::ActionPrimary
-            | DetailFocusZone::ActionCheckUpdate
-            | DetailFocusZone::ActionSecondary) => match cmd {
-                GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
-                    let zones = self.detail_action_zones(cx);
-                    if let Some(cur_idx) = zones.iter().position(|&z| z == zone) {
-                        let next_idx = if matches!(cmd, GamepadCommand::Navigate(Direction::Left)) {
-                            cur_idx.saturating_sub(1)
-                        } else {
-                            (cur_idx + 1).min(zones.len().saturating_sub(1))
-                        };
-                        if next_idx != cur_idx {
-                            self.detail_focus = zones[next_idx];
-                            self.play_sfx(Some(UiSfxKind::Move));
-                        }
-                    }
-                }
-                GamepadCommand::Navigate(Direction::Down) => {
-                    self.detail_focus = DetailFocusZone::Tab(active_tab);
-                    self.scroll_overview_to_top();
-                    self.play_sfx(Some(UiSfxKind::Move));
-                }
-                GamepadCommand::Confirm => match zone {
-                    DetailFocusZone::ActionPrimary => self.trigger_primary_cta(cx),
-                    DetailFocusZone::ActionCheckUpdate => self.start_check_update(cx),
-                    DetailFocusZone::ActionSecondary => match self.opened_target.clone() {
-                        Some(GamepadCardRef::Installed(install_id)) => {
-                            if self
-                                .detail_action_zones(cx)
-                                .contains(&DetailFocusZone::ActionSecondary)
-                            {
-                                let install_info = {
-                                    let lib = self.library.read(cx);
-                                    lib.installs
-                                        .iter()
-                                        .find(|i| i.id == install_id)
-                                        .map(|i| {
-                                            (
-                                                i.game_id.clone(),
-                                                i.is_local_game || i.installed_version != "0.0.0",
-                                            )
-                                        })
-                                };
-                                if let Some((game_id, installed)) = install_info {
-                                    if installed {
-                                        trigger_hide_to_tray(&self.session, cx);
-                                    } else {
-                                        self.play_sfx(Some(UiSfxKind::Confirm));
-                                        self.open_download_modal(game_id, true, cx);
-                                    }
-                                }
-                            }
-                        }
-                        Some(GamepadCardRef::Catalog(game_id))
-                            if self
-                                .detail_action_zones(cx)
-                                .contains(&DetailFocusZone::ActionSecondary) =>
-                        {
-                            self.play_sfx(Some(UiSfxKind::Confirm));
-                            self.open_download_modal(game_id, true, cx);
-                        }
-                        Some(GamepadCardRef::Catalog(_)) | None => {}
-                    },
-                    _ => {}
-                },
-                _ => {}
-            },
-            DetailFocusZone::Tab(tab) => match cmd {
-                GamepadCommand::Navigate(Direction::Left | Direction::Right) if is_installed => {
-                    let is_local_game = match self.opened_target.as_ref() {
-                        Some(GamepadCardRef::Installed(install_id)) => self
-                            .library
-                            .read(cx)
-                            .installs
-                            .iter()
-                            .find(|i| &i.id == install_id)
-                            .is_some_and(|i| i.is_local_game),
-                        _ => false,
-                    };
-                    let tabs = GamepadDetailTab::tabs_for(is_local_game);
-                    let cur_idx = tabs
-                        .iter()
-                        .position(|&t| t == tab)
-                        .unwrap_or(0);
-                    let next_idx = if matches!(cmd, GamepadCommand::Navigate(Direction::Left)) {
-                        cur_idx.saturating_sub(1)
-                    } else {
-                        (cur_idx + 1).min(tabs.len() - 1)
-                    };
-                    if next_idx != cur_idx {
-                        let next_tab = tabs[next_idx];
-                        let sfx = self.controller.set_detail_tab(next_tab);
-                        self.play_sfx(sfx);
-                        if let Some(mapped) = map_detail_tab_to_game_setting_tab(next_tab) {
-                            self.game_settings_modal.update(cx, |modal, cx| {
-                                modal.set_active_tab(mapped, cx);
-                            });
-                        }
-                        self.detail_focus = DetailFocusZone::Tab(next_tab);
-                    }
-                }
-                GamepadCommand::Navigate(Direction::Up) => {
-                    self.detail_focus = DetailFocusZone::ActionPrimary;
-                    self.scroll_overview_to_top();
-                    self.play_sfx(Some(UiSfxKind::Move));
-                }
-                GamepadCommand::Navigate(Direction::Down) => {
-                    if active_tab == GamepadDetailTab::Overview {
-                        if !self.current_overview_links(cx).is_empty() {
-                            self.detail_focus = DetailFocusZone::OverviewLink(0);
-                            self.scroll_overview_to_bottom();
-                            self.play_sfx(Some(UiSfxKind::Move));
-                        }
-                    } else {
-                        let scope = dolphin_components::focus::FocusScopeId::from(
-                            "game_settings_embedded_bridge",
-                        );
-                        let group = dolphin_components::focus::FocusGroupId::from(
-                            crate::popups::game_settings::GAME_SETTINGS_DETAIL_BODY_GROUP,
-                        );
-                        let entered = cx
-                            .global_mut::<dolphin_components::focus::FocusEngine>()
-                            .focus_group(&scope, &group);
-                        if entered {
-                            let _ = cx
-                                .global_mut::<dolphin_components::focus::FocusEngine>()
-                                .set_input_mode(dolphin_components::focus::FocusInputMode::Gamepad);
-                            self.detail_focus = DetailFocusZone::EmbeddedTabContent;
-                            self.play_sfx(Some(UiSfxKind::Move));
-                        }
-                    }
-                }
-                GamepadCommand::Confirm if active_tab != GamepadDetailTab::Overview => {
-                    let scope = dolphin_components::focus::FocusScopeId::from(
-                        "game_settings_embedded_bridge",
-                    );
-                    let group = dolphin_components::focus::FocusGroupId::from(
-                        crate::popups::game_settings::GAME_SETTINGS_DETAIL_BODY_GROUP,
-                    );
-                    if cx
-                        .global_mut::<dolphin_components::focus::FocusEngine>()
-                        .focus_group(&scope, &group)
-                    {
-                        let _ = cx
-                            .global_mut::<dolphin_components::focus::FocusEngine>()
-                            .set_input_mode(dolphin_components::focus::FocusInputMode::Gamepad);
-                        self.detail_focus = DetailFocusZone::EmbeddedTabContent;
-                        self.play_sfx(Some(UiSfxKind::Confirm));
-                    }
-                }
-                _ => {}
-            },
-            DetailFocusZone::OverviewLink(idx) => {
-                let links = self.current_overview_links(cx);
-                match cmd {
-                    GamepadCommand::Navigate(Direction::Left) if !links.is_empty() => {
-                        let next = idx.saturating_sub(1);
-                        if next != idx {
-                            self.detail_focus = DetailFocusZone::OverviewLink(next);
-                            self.play_sfx(Some(UiSfxKind::Move));
-                        }
-                    }
-                    GamepadCommand::Navigate(Direction::Right) if !links.is_empty() => {
-                        let next = (idx + 1).min(links.len() - 1);
-                        if next != idx {
-                            self.detail_focus = DetailFocusZone::OverviewLink(next);
-                            self.play_sfx(Some(UiSfxKind::Move));
-                        }
-                    }
-                    GamepadCommand::Navigate(Direction::Up) => {
-                        self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
-                        self.scroll_overview_to_top();
-                        self.play_sfx(Some(UiSfxKind::Move));
-                    }
-                    GamepadCommand::Confirm => {
-                        if let Some(raw_url) = links.get(idx)
-                            && let Some(safe_url) = validate_official_link_url(raw_url)
-                        {
-                            self.play_sfx(Some(UiSfxKind::Confirm));
-                            let backend = Arc::clone(&self.backend);
-                            let url = safe_url.to_string();
-                            cx.spawn(async move |_, _| {
-                                let _ = backend
-                                    .open_external(dolphin_domain::ExternalTarget::Url(url))
-                                    .await;
-                            })
-                            .detach();
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            DetailFocusZone::EmbeddedTabContent => match cmd {
-                GamepadCommand::Navigate(dir) => {
-                    if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
-                        let scope_id = dolphin_components::focus::FocusScopeId::from(
-                            "game_settings_embedded_bridge",
-                        );
-                        let before = cx
-                            .global::<dolphin_components::focus::FocusEngine>()
-                            .active_node(&scope_id)
-                            .cloned();
-                        let top_is_bridge = cx
-                            .global::<dolphin_components::focus::FocusEngine>()
-                            .top_scope_id()
-                            == Some(&scope_id);
-                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
-                            focus_cmd,
-                            dolphin_components::focus::FocusInputMode::Gamepad,
-                            window,
-                            cx,
-                        );
-                        let after = cx
-                            .global::<dolphin_components::focus::FocusEngine>()
-                            .active_node(&scope_id)
-                            .cloned();
-                        if dir == Direction::Up && top_is_bridge && before == after {
-                            self.detail_focus = DetailFocusZone::Tab(active_tab);
-                            self.scroll_overview_to_top();
-                            self.play_sfx(Some(UiSfxKind::Move));
-                        }
-                    }
-                }
-                GamepadCommand::Confirm => {
-                    if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
-                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
-                            focus_cmd,
-                            dolphin_components::focus::FocusInputMode::Gamepad,
-                            window,
-                            cx,
-                        );
-                    }
-                }
-                GamepadCommand::ScrollY(delta) => {
-                    let step = cx.tokens().scale.gamepad_scroll_step();
-                    crate::gamepad::scroll_handle_by_gamepad(
-                        &self.overview_scroll,
-                        delta,
-                        step,
-                    );
-                    cx.notify();
-                }
-                _ => {}
-            },
-        }
     }
 
     fn start_morph_timer(&mut self, clear_opened_on_finish: bool, cx: &mut Context<Self>) {
@@ -2081,7 +1741,7 @@ impl GamepadShell {
         });
     }
 
-    fn trigger_primary_cta(&mut self, cx: &mut Context<Self>) {
+    fn trigger_primary_cta(&mut self, emit_sfx: bool, cx: &mut Context<Self>) {
         if self.is_morphing() {
             return;
         }
@@ -2110,12 +1770,16 @@ impl GamepadShell {
                         );
                         match cta_presentation.action {
                             Some(GameAction::Resume) => {
-                                self.sfx.play(UiSfxKind::Confirm);
+                                if emit_sfx {
+                                    self.sfx.play(UiSfxKind::Confirm);
+                                }
                                 let fut = self.backend.queue_command(QueueCommand::Resume(job_id));
                                 self.dispatch_backend_error_toast(fut, cx);
                             }
                             Some(GameAction::Pause) => {
-                                self.sfx.play(UiSfxKind::Confirm);
+                                if emit_sfx {
+                                    self.sfx.play(UiSfxKind::Confirm);
+                                }
                                 let fut = self.backend.queue_command(QueueCommand::Pause(job_id));
                                 self.dispatch_backend_error_toast(fut, cx);
                             }
@@ -2124,7 +1788,9 @@ impl GamepadShell {
                         return;
                     }
                 }
-                self.sfx.play(UiSfxKind::Confirm);
+                if emit_sfx {
+                    self.sfx.play(UiSfxKind::Confirm);
+                }
                 self.open_download_modal(game_id, false, cx);
             }
             GamepadCardRef::Installed(install_id) => {
@@ -2163,7 +1829,9 @@ impl GamepadShell {
                         }
                         self.pending_launches.insert(install.id.clone());
                         self.check_update.clear_up_to_date();
-                        self.sfx.play(UiSfxKind::Play);
+                        if emit_sfx {
+                            self.sfx.play(UiSfxKind::Play);
+                        }
                         let launched_id = install.id.clone();
                         let fut = self
                             .backend
@@ -2187,33 +1855,43 @@ impl GamepadShell {
                         cx.notify();
                     }
                     Some(GameAction::Cancel) => {
-                        self.sfx.play(UiSfxKind::Back);
+                        if emit_sfx {
+                            self.sfx.play(UiSfxKind::Back);
+                        }
                         let fut = self
                             .backend
                             .trigger_game_action(&install.id, GameAction::Cancel);
                         self.dispatch_backend_error_toast(fut, cx);
                     }
                     Some(GameAction::Update) => {
-                        self.sfx.play(UiSfxKind::Confirm);
+                        if emit_sfx {
+                            self.sfx.play(UiSfxKind::Confirm);
+                        }
                         let fut = self
                             .backend
                             .trigger_game_action(&install.id, GameAction::Update);
                         self.dispatch_backend_error_toast(fut, cx);
                     }
                     Some(GameAction::Download) => {
-                        self.sfx.play(UiSfxKind::Confirm);
+                        if emit_sfx {
+                            self.sfx.play(UiSfxKind::Confirm);
+                        }
                         self.open_download_modal(install.game_id.clone(), false, cx);
                     }
                     Some(GameAction::Resume) => {
                         if let Some(job_id) = action_state.active_job_id {
-                            self.sfx.play(UiSfxKind::Confirm);
+                            if emit_sfx {
+                                self.sfx.play(UiSfxKind::Confirm);
+                            }
                             let fut = self.backend.queue_command(QueueCommand::Resume(job_id));
                             self.dispatch_backend_error_toast(fut, cx);
                         }
                     }
                     Some(GameAction::Pause) => {
                         if let Some(job_id) = action_state.active_job_id {
-                            self.sfx.play(UiSfxKind::Confirm);
+                            if emit_sfx {
+                                self.sfx.play(UiSfxKind::Confirm);
+                            }
                             let fut = self.backend.queue_command(QueueCommand::Pause(job_id));
                             self.dispatch_backend_error_toast(fut, cx);
                         }
@@ -2224,7 +1902,7 @@ impl GamepadShell {
         }
     }
 
-    fn start_check_update(&mut self, cx: &mut Context<Self>) {
+    fn start_check_update(&mut self, emit_sfx: bool, cx: &mut Context<Self>) {
         if self.is_morphing() {
             return;
         }
@@ -2253,7 +1931,9 @@ impl GamepadShell {
         }
 
         self.check_update.begin(install_id.clone());
-        self.play_sfx(Some(UiSfxKind::Confirm));
+        if emit_sfx {
+            self.play_sfx(Some(UiSfxKind::Confirm));
+        }
         cx.notify();
 
         let checked_id = install_id.clone();
@@ -2420,7 +2100,7 @@ impl GamepadShell {
                         cx.stop_propagation();
                         return;
                     }
-                    if self.handle_gamepad_command(GamepadCommand::OpenContextMenu, window, cx) {
+                    if self.toggle_library_overlay(window, cx) {
                         cx.stop_propagation();
                     }
                     return;
@@ -2428,19 +2108,33 @@ impl GamepadShell {
                 _ => {}
             }
         }
-        let cmd = match key {
-            "left" => Some(GamepadCommand::Navigate(Direction::Left)),
-            "right" => Some(GamepadCommand::Navigate(Direction::Right)),
-            "up" => Some(GamepadCommand::Navigate(Direction::Up)),
-            "down" => Some(GamepadCommand::Navigate(Direction::Down)),
-            "enter" | "space" => Some(GamepadCommand::Confirm),
-            "escape" | "backspace" => Some(GamepadCommand::Back),
+        if self.is_morphing() {
+            return;
+        }
+        let focus_cmd = match key {
+            "left" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                FocusDirection::Left,
+            )),
+            "right" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                FocusDirection::Right,
+            )),
+            "up" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                FocusDirection::Up,
+            )),
+            "down" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                FocusDirection::Down,
+            )),
+            "enter" | "space" => Some(dolphin_components::focus::FocusCommand::Activate),
+            "escape" | "backspace" => Some(dolphin_components::focus::FocusCommand::Back),
             _ => None,
         };
-        if let Some(cmd) = cmd
-            && self.handle_gamepad_command(cmd, window, cx)
-        {
-            cx.stop_propagation();
+        if let Some(cmd) = focus_cmd {
+            let res = FocusEngine::dispatch_command(cmd, FocusInputMode::Keyboard, window, cx);
+            self.sync_controller_from_global_hud(cx);
+            if res.handled {
+                cx.notify();
+                cx.stop_propagation();
+            }
         }
     }
 }
@@ -2549,7 +2243,6 @@ impl Render for GamepadShell {
         let active_detail_tab = self.controller.active_detail_tab();
         let detail_active =
             self.controller.is_detail_underlying() || morph_phase != CardMorphPhase::Closed;
-        let show_focus_ring = should_show_focus_ring(cx);
 
         let carousel_entity = cx.entity().clone();
         let carousel_drag_entity = cx.entity().clone();
@@ -2564,6 +2257,21 @@ impl Render for GamepadShell {
         } else {
             None
         };
+
+        let carousel_ring_focused =
+            is_node_visually_focused(cx, &FocusNodeId::from("gamepad.carousel.active"));
+        let virtual_entity = cx.entity().clone();
+        let virtual_handler: FocusGroupHandler =
+            Rc::new(move |cmd, _window, cx| {
+                virtual_entity.update(cx, |this, cx| this.handle_carousel_virtual_command(cmd, cx))
+            });
+        let activate_carousel_entity = cx.entity().clone();
+        let on_activate_focused: dolphin_components::focus::FocusCallback =
+            Rc::new(move |_window, cx| {
+                activate_carousel_entity.update(cx, |this, cx| {
+                    this.open_focused_card_detail_silent(cx);
+                });
+            });
 
         let mut root = div()
             .id("gamepad-shell-root")
@@ -2594,6 +2302,9 @@ impl Render for GamepadShell {
                 carousel_is_dragging,
                 carousel_snap_from_offset,
                 carousel_snap_from_virtual_idx,
+                carousel_ring_focused,
+                Some(virtual_handler),
+                Some(on_activate_focused),
                 move |idx, window, cx| {
                     carousel_entity.update(cx, |this, cx| {
                         if this.carousel_drag_moved {
@@ -2605,9 +2316,19 @@ impl Render for GamepadShell {
                         }
                         let prev = this.controller.focused_index();
                         if prev == idx {
-                            this.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
-                        } else if this.apply_carousel_focus_index(idx, cx) {
-                            cx.notify();
+                            let active_id = FocusNodeId::from("gamepad.carousel.active");
+                            if !FocusEngine::activate_from_pointer(active_id, window, cx) {
+                                this.play_sfx(Some(UiSfxKind::Confirm));
+                                this.open_focused_card_detail_silent(cx);
+                            }
+                        } else {
+                            let _ = sync_pointer_focus(
+                                cx,
+                                &FocusNodeId::from("gamepad.carousel.active"),
+                            );
+                            if this.apply_carousel_focus_index(idx, true, cx) {
+                                cx.notify();
+                            }
                         }
                     });
                 },
@@ -2730,6 +2451,7 @@ impl Render for GamepadShell {
 
                         let import_gid_installed = install.game_id.clone();
                         let back_entity = cx.entity();
+                        let cycle_entity = cx.entity();
 
                         root = root.child(render_detail_view(
                             DetailViewProps {
@@ -2755,30 +2477,29 @@ impl Render for GamepadShell {
                                 size_label: &resolved.size_label,
                                 status_label: status_str,
                                 active_tab: active_detail_tab,
-                                focused_zone: Some(self.detail_focus),
-                                show_focus_ring,
                                 overview_vm: &overview_vm,
                                 overview_scroll: &self.overview_scroll,
                                 game_settings_modal: &self.game_settings_modal,
                                 show_guide_bar: sess.global_settings.show_navigation_guide,
                             },
-                            move |window, cx| {
+                            move |_, cx| {
                                 back_entity.update(cx, |this, cx| {
-                                    this.handle_gamepad_command(
-                                        GamepadCommand::Back,
-                                        window,
-                                        cx,
-                                    );
+                                    this.collapse_detail_silent(cx);
+                                });
+                            },
+                            move |delta, _, cx| {
+                                cycle_entity.update(cx, |this, cx| {
+                                    this.cycle_detail_tab(delta, cx);
                                 });
                             },
                             move |_, cx| {
                                 cta_entity.update(cx, |this, cx| {
-                                    this.trigger_primary_cta(cx);
+                                    this.trigger_primary_cta(false, cx);
                                 });
                             },
                             move |_, cx| {
                                 check_update_entity.update(cx, |this, cx| {
-                                    this.start_check_update(cx);
+                                    this.start_check_update(false, cx);
                                 });
                             },
                             move |_, cx| {
@@ -2786,7 +2507,6 @@ impl Render for GamepadShell {
                                     if this.is_morphing() {
                                         return;
                                     }
-                                    this.play_sfx(Some(UiSfxKind::Confirm));
                                     this.open_download_modal(
                                         import_gid_installed.clone(),
                                         true,
@@ -2804,19 +2524,7 @@ impl Render for GamepadShell {
                             },
                             move |tab, _, cx| {
                                 tab_entity.update(cx, |this, cx| {
-                                    if this.is_morphing() {
-                                        return;
-                                    }
-                                    if let Some(sfx) = this.controller.set_detail_tab(tab) {
-                                        this.play_sfx(Some(sfx));
-                                    }
-                                    this.detail_focus = DetailFocusZone::Tab(tab);
-                                    if let Some(mapped) = map_detail_tab_to_game_setting_tab(tab) {
-                                        this.game_settings_modal.update(cx, |modal, cx| {
-                                            modal.set_active_tab(mapped, cx);
-                                        });
-                                    }
-                                    cx.notify();
+                                    this.select_detail_tab_silent(tab, cx);
                                 });
                             },
                             &t,
@@ -2887,25 +2595,20 @@ impl Render for GamepadShell {
                                 size_label: &resolved.size_label,
                                 status_label: status_str,
                                 active_tab: active_detail_tab,
-                                focused_zone: Some(self.detail_focus),
-                                show_focus_ring,
                                 overview_vm: &overview_vm,
                                 overview_scroll: &self.overview_scroll,
                                 game_settings_modal: &self.game_settings_modal,
                                 show_guide_bar: sess.global_settings.show_navigation_guide,
                             },
-                            move |window, cx| {
+                            move |_, cx| {
                                 back_entity.update(cx, |this, cx| {
-                                    this.handle_gamepad_command(
-                                        GamepadCommand::Back,
-                                        window,
-                                        cx,
-                                    );
+                                    this.collapse_detail_silent(cx);
                                 });
                             },
+                            move |_, _, _| {},
                             move |_, cx| {
                                 cta_entity.update(cx, |this, cx| {
-                                    this.trigger_primary_cta(cx);
+                                    this.trigger_primary_cta(false, cx);
                                 });
                             },
                             move |_, _| {},
@@ -2914,7 +2617,6 @@ impl Render for GamepadShell {
                                     if this.is_morphing() {
                                         return;
                                     }
-                                    this.play_sfx(Some(UiSfxKind::Confirm));
                                     this.open_download_modal(import_gid.clone(), true, cx);
                                 });
                             },
@@ -3024,7 +2726,13 @@ impl Render for GamepadShell {
             );
         }
 
-        root
+        if self.owns_local_hud {
+            FocusScope::new("gamepad_home", ScopeLayer::Base, root)
+                .default_node("gamepad.carousel.active")
+                .into_any_element()
+        } else {
+            root.into_any_element()
+        }
     }
 }
 
@@ -3372,5 +3080,283 @@ mod tests {
         assert_eq!(resolve_carousel_drop_index(-620.0, 1, 5, step), 3);
         // Dragging right moves back cleanly
         assert_eq!(resolve_carousel_drop_index(310.0, 3, 5, step), 2);
+    }
+
+    #[test]
+    fn gamepad_carousel_preserves_topological_navigation_and_detail_traps_focus() {
+        use std::sync::Mutex;
+
+        use dolphin_components::focus::{
+            FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+            ScopeLayer,
+        };
+        use dolphin_components::{ComponentSfxEvent, ComponentSfxSink};
+        use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+        let sfx_events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+        let sfx_log = Arc::clone(&sfx_events);
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(move |cx| {
+                let sfx_events = Arc::clone(&sfx_events);
+                cx.spawn(async move |cx| {
+                    let (win, shell) = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        dolphin_components::focus::init_focus_engine(cx);
+                        let sink_log = Arc::clone(&sfx_log);
+                        cx.set_global(ComponentSfxSink(Arc::new(move |ev| {
+                            sink_log.lock().unwrap().push(ev);
+                        })));
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| {
+                            let mut lib = LibraryEntity::new();
+                            lib.0.installs = vec![
+                                make_install("A", "Alpha", 0, Some(3000)),
+                                make_install("B", "Beta", 1, Some(2000)),
+                                make_install("C", "Gamma", 2, Some(1000)),
+                            ];
+                            lib.0.active_install_id = Some("A".to_string());
+                            lib
+                        });
+                        let navigation = cx.new(|_| NavigationEntity::new());
+                        let queue = cx.new(|_| QueueUiEntity::new());
+                        let session = cx.new(|_| {
+                            let mut sess = SessionEntity::new();
+                            sess.0.global_settings.setup_completed = true;
+                            sess.0.global_settings.gamepad_mode_ui = true;
+                            sess
+                        });
+                        let sfx = Arc::new(UiSfxEngine::noop());
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(t.scale.pixels(1280.0), t.scale.pixels(720.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|cx| {
+                                        GamepadShell::new(
+                                            backend, navigation, library, queue, session, sfx, cx,
+                                        )
+                                    })
+                                },
+                            )
+                            .expect("open window");
+                        let shell_ent = win.entity(cx).expect("gamepad shell");
+                        (win, shell_ent)
+                    });
+
+                    let any_win: gpui::AnyWindowHandle = win.into();
+                    let redraw = |cx: &mut gpui::AsyncApp| {
+                        let _ = cx.update_window(any_win, |_, win, app| {
+                            let _ = win.draw(app);
+                        });
+                    };
+
+                    redraw(cx);
+
+                    let home_scope = FocusScopeId::from("gamepad_home");
+                    let detail_scope = FocusScopeId::from("gamepad_detail");
+                    let carousel_id = FocusNodeId::from("gamepad.carousel.active");
+
+                    cx.update(|cx| {
+                        let engine = cx.global::<FocusEngine>();
+                        assert_eq!(engine.top_scope_id(), Some(&home_scope));
+                        assert_eq!(engine.active_node(&home_scope), Some(&carousel_id));
+                        assert_eq!(shell.read(cx).focused_index(), 0);
+                    });
+
+                    // 1. Right/Left steps carousel index via virtual_handler with Move SFX.
+                    sfx_events.lock().unwrap().clear();
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Right),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, Some(ComponentSfxEvent::Move));
+                    });
+                    redraw(cx);
+                    cx.update(|cx| assert_eq!(shell.read(cx).focused_index(), 1));
+
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Left),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, Some(ComponentSfxEvent::Move));
+                    });
+                    redraw(cx);
+                    cx.update(|cx| assert_eq!(shell.read(cx).focused_index(), 0));
+
+                    // 2. Up reaches gamepad.topbar, Down returns to active carousel card.
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Up),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        let active = cx
+                            .global::<FocusEngine>()
+                            .active_node(&home_scope)
+                            .map(|n| n.as_str().to_string());
+                        assert!(
+                            active
+                                .as_deref()
+                                .is_some_and(|id| id.starts_with("global-hud-") && id.ends_with("-chip")),
+                            "expected Up to spill to gamepad.topbar, got {active:?}"
+                        );
+                    });
+
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Down),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&home_scope),
+                            Some(&carousel_id)
+                        );
+                    });
+
+                    // 3. Activate opens DetailView with Confirm SFX and traps focus on Overlay layer.
+                    sfx_events.lock().unwrap().clear();
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, Some(ComponentSfxEvent::Confirm));
+                    });
+                    redraw(cx);
+                    // Wait out morph completion so actions & tabs are fully interactive.
+                    cx.update(|cx| {
+                        shell.update(cx, |s, cx| {
+                            s.controller.finish_morph_animation();
+                            s.morph_timer_task = None;
+                            s.global_hud
+                                .update(cx, |hud, cx| hud.set_interactions_blocked(false, cx));
+                            cx.notify();
+                        });
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        let engine = cx.global::<FocusEngine>();
+                        assert_eq!(shell.read(cx).active_surface(), GamepadSurface::Detail);
+                        assert_eq!(engine.top_scope_id(), Some(&detail_scope));
+                        assert_eq!(engine.top_scope_layer(), Some(ScopeLayer::Overlay));
+                    });
+
+                    // 4. Inside DetailView, Up to detail.actions and Up again hits boundary silently (never escapes to TopBar).
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Up),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                    });
+                    redraw(cx);
+                    let action_node = cx.update(|cx| {
+                        cx.global::<FocusEngine>()
+                            .active_node(&detail_scope)
+                            .cloned()
+                    });
+                    assert!(
+                        action_node
+                            .as_ref()
+                            .is_some_and(|n| n.as_str().starts_with("detail.action.")),
+                        "expected Up from detail.tabs to land in detail.actions, got {action_node:?}"
+                    );
+                    sfx_events.lock().unwrap().clear();
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Up),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, None);
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        assert_eq!(cx.global::<FocusEngine>().top_scope_id(), Some(&detail_scope));
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&detail_scope),
+                            action_node.as_ref()
+                        );
+                    });
+
+                    // 5. CycleTab(1) cycles detail tabs with Move SFX.
+                    let initial_tab = cx.update(|cx| shell.read(cx).active_detail_tab());
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::CycleTab(1),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, Some(ComponentSfxEvent::Move));
+                    });
+                    redraw(cx);
+                    cx.update(|cx| assert_ne!(shell.read(cx).active_detail_tab(), initial_tab));
+
+                    // 6. Back collapses DetailView with Back SFX.
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let res = FocusEngine::dispatch_command(
+                            FocusCommand::Back,
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                        assert!(res.handled);
+                        assert_eq!(res.sfx, Some(ComponentSfxEvent::Back));
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        assert_eq!(shell.read(cx).morph_phase(), CardMorphPhase::Collapsing);
+                        shell.update(cx, |s, cx| {
+                            s.controller.finish_morph_animation();
+                            s.morph_timer_task = None;
+                            s.global_hud
+                                .update(cx, |hud, cx| hud.set_interactions_blocked(false, cx));
+                            cx.notify();
+                        });
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        assert_eq!(shell.read(cx).active_surface(), GamepadSurface::Home);
+                        assert_eq!(shell.read(cx).morph_phase(), CardMorphPhase::Closed);
+                    });
+
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
     }
 }

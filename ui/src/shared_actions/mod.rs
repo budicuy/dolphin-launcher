@@ -289,6 +289,7 @@ pub fn render_primary_action_button(
                 .full_width(full_width)
                 .disabled(disabled)
                 .silent()
+                .navigable(false)
                 .on_click(move |_, window, cx| on_click(window, cx));
             if let Some(id) = id {
                 btn = btn.id(id);
@@ -563,6 +564,8 @@ pub fn render_hide_to_tray_button_with_locale(
         HideToTrayButtonVariant::Classic => Button::secondary(label)
             .id(id)
             .size(ButtonSize::Lg)
+            .silent()
+            .navigable(false)
             .icon(
                 svg()
                     .path("icons/tray.svg")

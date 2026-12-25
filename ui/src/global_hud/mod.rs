@@ -225,11 +225,17 @@ impl GlobalHud {
             self.reset_panel_on_close(prev, cx);
         }
         match drawer {
-            GlobalDrawer::Downloads => {}
+            GlobalDrawer::Downloads => {
+                self.downloads_panel.update(cx, |p, _| p.set_scope_active(true));
+            }
             GlobalDrawer::Settings => {
-                self.settings_panel.update(cx, |p, cx| p.on_drawer_opened(cx));
+                self.settings_panel.update(cx, |p, cx| {
+                    p.set_scope_active(true);
+                    p.on_drawer_opened(cx);
+                });
             }
             GlobalDrawer::Notifications => {
+                self.notifications_panel.update(cx, |p, _| p.set_scope_active(true));
                 self.session.update(cx, |s, cx| {
                     s.mark_all_read();
                     cx.notify();
@@ -353,6 +359,24 @@ impl GlobalHud {
         let Some(prev) = self.active_drawer.take() else {
             return;
         };
+        let closing_scope = match prev {
+            GlobalDrawer::Downloads => {
+                self.downloads_panel.update(cx, |p, _| p.set_scope_active(false));
+                "downloads_panel"
+            }
+            GlobalDrawer::Settings => {
+                self.settings_panel.update(cx, |p, _| p.set_scope_active(false));
+                "settings_panel"
+            }
+            GlobalDrawer::Notifications => {
+                self.notifications_panel.update(cx, |p, _| p.set_scope_active(false));
+                "notifications_panel"
+            }
+        };
+        if cx.try_global::<dolphin_components::focus::FocusEngine>().is_some() {
+            cx.global_mut::<dolphin_components::focus::FocusEngine>()
+                .unmount_scope(&dolphin_components::focus::FocusScopeId::from(closing_scope));
+        }
         self.reset_panel_on_close(prev, cx);
         self.closing_drawer = Some(prev);
         self.drawer_anim_gen = self.drawer_anim_gen.wrapping_add(1);
@@ -377,7 +401,18 @@ impl GlobalHud {
         self.active_drawer = None;
         self.closing_drawer = None;
         self.drawer_timer_task = None;
-        self.settings_panel.update(cx, |p, cx| p.reset_state(cx));
+        self.downloads_panel.update(cx, |p, _| p.set_scope_active(false));
+        self.settings_panel.update(cx, |p, cx| {
+            p.set_scope_active(false);
+            p.reset_state(cx);
+        });
+        self.notifications_panel.update(cx, |p, _| p.set_scope_active(false));
+        if cx.try_global::<dolphin_components::focus::FocusEngine>().is_some() {
+            let engine = cx.global_mut::<dolphin_components::focus::FocusEngine>();
+            for scope in ["downloads_panel", "settings_panel", "notifications_panel"] {
+                engine.unmount_scope(&dolphin_components::focus::FocusScopeId::from(scope));
+            }
+        }
         cx.notify();
     }
 
@@ -479,6 +514,13 @@ impl Render for GlobalHud {
 
         let has_drawer = self.active_drawer.is_some() || self.closing_drawer.is_some();
 
+        let (topbar_group_id, down_target_group) = if self.is_gamepad_mode {
+            ("gamepad.topbar", "gamepad.carousel")
+        } else {
+            ("classic.topbar", "classic.actions")
+        };
+        let chips_disabled = self.interactions_blocked || has_drawer;
+
         // When no drawer is open or closing, avoid `.inset_0()` so pointer events pass through
         // cleanly to Classic Mode (`Sidebar`, `HomeOverlaysView`, `LibraryView`) and `GamepadShell`.
         let mut root = div()
@@ -488,6 +530,9 @@ impl Render for GlobalHud {
             .right_0()
             .when(has_drawer, |d| d.bottom_0())
             .child(render_top_right_badges(
+                topbar_group_id,
+                down_target_group,
+                chips_disabled,
                 active_download_count,
                 download_progress,
                 settings_update_count,
@@ -533,7 +578,6 @@ impl Render for GlobalHud {
                     {
                         return;
                     }
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     let backend = Arc::clone(&blocked.backend);
                     cx.spawn(async move |_| {
                         let _ = backend
@@ -552,7 +596,6 @@ impl Render for GlobalHud {
                     {
                         return;
                     }
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     let backend = Arc::clone(&blocked.backend);
                     cx.spawn(async move |_| {
                         let _ = backend
@@ -565,6 +608,7 @@ impl Render for GlobalHud {
                 },
                 window_controls_el,
                 &t,
+                cx,
             ));
 
         let show_downloads = self.active_drawer == Some(GlobalDrawer::Downloads)

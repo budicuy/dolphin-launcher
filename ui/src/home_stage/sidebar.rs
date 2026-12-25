@@ -7,21 +7,24 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, svg,
+    MouseDownEvent, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, svg,
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_domain::{InstallId, MainView};
-use dolphin_components::tokens::{DesignTokens, csd};
+use dolphin_components::focus::{
+    FocusDirection, FocusEngine, FocusGroup, FocusNode, FocusNodeId, FocusRole, SpilloverPolicy,
+    is_node_visually_focused,
+};
+use dolphin_components::tokens::{DesignTokens, csd, focus_glow_shadow};
 use dolphin_components::tooltip::{TooltipPlacement, TooltipWrapper};
-use dolphin_components::{ActiveLocale, LocaleExt, ThemeExt};
+use dolphin_components::{ActiveLocale, ComponentSfxEvent, LocaleExt, ThemeExt};
 
 use dolphin_app_state::pick_game_icon_path;
 use dolphin_home_stage::compute_reordered_ids;
 use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{LibraryEntity, NavigationEntity};
-use crate::gamepad::cycle_index;
 use crate::home_stage::install_context_menu::InstallContextMenu;
 use crate::{inner_corner_radius, render_game_icon_with_grayscale};
 
@@ -53,12 +56,12 @@ impl Render for DragPreviewView {
     }
 }
 
-/// Returns the SFX cue for clicking the sidebar Library toggle button.
-fn library_toggle_click_sfx(is_library_open: bool, can_show_stage: bool) -> UiSfxKind {
+/// Returns the component SFX event for activating the sidebar Library toggle button.
+fn library_toggle_component_sfx(is_library_open: bool, can_show_stage: bool) -> ComponentSfxEvent {
     if is_library_open && can_show_stage {
-        UiSfxKind::Back
+        ComponentSfxEvent::Back
     } else {
-        UiSfxKind::Confirm
+        ComponentSfxEvent::Confirm
     }
 }
 
@@ -70,6 +73,7 @@ pub struct Sidebar {
     install_context_menu: Entity<InstallContextMenu>,
     library_btn_tooltip: Entity<TooltipWrapper>,
     card_tooltips: HashMap<String, Entity<TooltipWrapper>>,
+    scroll_handle: ScrollHandle,
 }
 
 impl Sidebar {
@@ -89,7 +93,15 @@ impl Sidebar {
                 move |_, cx| {
                     let t = *cx.tokens();
                     let is_active = nav_for_lib_btn.read(cx).main_view == MainView::Library;
-                    let cell_color = if is_active {
+                    let can_show_stage = {
+                        let lib = lib_for_lib_btn.read(cx);
+                        !lib.installs.is_empty()
+                            || lib.active_install_id.is_some()
+                            || lib.selected_catalog_game_id.is_some()
+                    };
+                    let node_id = FocusNodeId::from("sidebar_library_btn");
+                    let is_focused = is_node_visually_focused(cx, &node_id);
+                    let cell_color = if is_active || is_focused {
                         t.colors.accent_primary
                     } else {
                         t.colors.text_primary
@@ -104,7 +116,13 @@ impl Sidebar {
                         .rounded(t.radius.md)
                         .cursor_pointer();
 
-                    if is_active {
+                    if is_focused {
+                        btn = btn
+                            .bg(t.colors.bg_surface_elevated)
+                            .border_2()
+                            .border_color(t.colors.border_focus)
+                            .shadow(focus_glow_shadow(&t));
+                    } else if is_active {
                         btn = btn
                             .bg(t.colors.bg_surface_elevated)
                             .border_2()
@@ -125,28 +143,36 @@ impl Sidebar {
                         .size(t.scale.icon_md())
                         .text_color(cell_color);
 
-                    let nav_click = nav_for_lib_btn.clone();
-                    let lib_click = lib_for_lib_btn.clone();
-                    btn.child(grid_icon).on_click(move |_, _, cx| {
-                        let can_show_stage = {
-                            let lib = lib_click.read(cx);
-                            !lib.installs.is_empty()
-                                || lib.active_install_id.is_some()
-                                || lib.selected_catalog_game_id.is_some()
-                        };
-                        let is_library_open = nav_click.read(cx).main_view == MainView::Library;
-                        crate::play_ui_sfx(
-                            cx,
-                            library_toggle_click_sfx(is_library_open, can_show_stage),
-                        );
-                        NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
-                            if is_library_open && can_show_stage {
-                                nav.show_game_stage();
-                            } else {
-                                nav.open_library();
-                            }
-                        });
-                    })
+                    let nav_activate = nav_for_lib_btn.clone();
+                    let lib_activate = lib_for_lib_btn.clone();
+                    let click_id = node_id.clone();
+                    let btn = btn.child(grid_icon).on_click(move |_, window, cx| {
+                        let _ = FocusEngine::activate_from_pointer(click_id.clone(), window, cx);
+                    });
+
+                    // Arriving on Library via directional navigation only emits Focus and does not open it.
+                    FocusNode::new(node_id, FocusRole::Action, btn)
+                        .focus_enter_sfx(Some(ComponentSfxEvent::Focus))
+                        .activate_sfx(Some(library_toggle_component_sfx(
+                            is_active,
+                            can_show_stage,
+                        )))
+                        .on_activate(move |_, cx| {
+                            let can_show = {
+                                let lib = lib_activate.read(cx);
+                                !lib.installs.is_empty()
+                                    || lib.active_install_id.is_some()
+                                    || lib.selected_catalog_game_id.is_some()
+                            };
+                            let is_open = nav_activate.read(cx).main_view == MainView::Library;
+                            NavigationEntity::update_and_notify(&nav_activate, cx, |nav| {
+                                if is_open && can_show {
+                                    nav.show_game_stage();
+                                } else {
+                                    nav.open_library();
+                                }
+                            });
+                        })
                 },
                 library_label,
             )
@@ -160,6 +186,7 @@ impl Sidebar {
             install_context_menu,
             library_btn_tooltip,
             card_tooltips: HashMap::new(),
+            scroll_handle: ScrollHandle::new(),
         };
 
         sidebar.sync_card_tooltips(false, cx);
@@ -256,6 +283,9 @@ impl Sidebar {
                             (false, active, name, 0, icon, None)
                         };
 
+                    let node_id = FocusNodeId::new(format!("sidebar_game_{dock_key}"));
+                    let is_focused = is_node_visually_focused(cx, &node_id);
+
                     let mut card_item = div()
                         .id(ElementId::Name(format!("sidebar_game_{dock_key}").into()))
                         .relative()
@@ -267,7 +297,14 @@ impl Sidebar {
                         .overflow_hidden()
                         .cursor_pointer();
 
-                    if is_active {
+                    if is_focused {
+                        // Keep focused surface fully opaque (even for uninstalled icons) to avoid glow bleed.
+                        card_item = card_item
+                            .bg(t.colors.bg_surface_elevated)
+                            .border_2()
+                            .border_color(t.colors.border_focus)
+                            .shadow(focus_glow_shadow(&t));
+                    } else if is_active {
                         card_item = card_item
                             .bg(t.colors.bg_surface_elevated)
                             .border_2()
@@ -293,7 +330,7 @@ impl Sidebar {
 
                     let icon_radius = inner_corner_radius(
                         t.radius.md,
-                        if is_active {
+                        if is_active || is_focused {
                             t.scale.border_focus()
                         } else {
                             t.scale.border_thin()
@@ -307,38 +344,46 @@ impl Sidebar {
                         &t,
                     ));
 
-                    // Left Click -> Switch directly to game page (installed or uninstalled)
-                    let backend_click = Arc::clone(&backend);
-                    let lib_click = library.clone();
-                    let nav_click = navigation.clone();
-                    let gid_click = game_id.clone();
-                    let iid_click = active_iid.clone();
-                    card_item = card_item.on_click(move |_, _, cx| {
-                        crate::play_ui_sfx(cx, UiSfxKind::Move);
-                        NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
-                            nav.show_game_stage();
-                        });
-                        if let Some(id) = iid_click.clone() {
-                            lib_click.update(cx, |lib, cx| {
-                                if lib.select_install_optimistic(&id) {
-                                    cx.notify();
-                                }
-                            });
-                            let b = Arc::clone(&backend_click);
-                            cx.spawn(async move |_cx| {
-                                let _ = b.select_install(&id).await;
-                            })
-                            .detach();
-                        } else {
-                            let gid = gid_click.clone();
-                            lib_click.update(cx, |lib, cx| {
-                                lib.select_catalog_game(gid);
-                                cx.notify();
-                            });
-                        }
+                    // Left Click -> Switch directly to game page via unified FocusEngine pointer sync.
+                    let click_node_id = node_id.clone();
+                    card_item = card_item.on_click(move |_, window, cx| {
+                        let _ = FocusEngine::activate_from_pointer(click_node_id.clone(), window, cx);
                     });
 
-                    if let Some(iid) = active_iid {
+                    let select_game = {
+                        let backend_sel = Arc::clone(&backend);
+                        let lib_sel = library.clone();
+                        let nav_sel = navigation.clone();
+                        let gid_sel = game_id.clone();
+                        let iid_sel = active_iid.clone();
+                        std::rc::Rc::new(move |_win: &mut Window, cx: &mut gpui::App| {
+                            NavigationEntity::update_and_notify(&nav_sel, cx, |nav| {
+                                nav.show_game_stage();
+                            });
+                            if let Some(id) = iid_sel.clone() {
+                                lib_sel.update(cx, |lib, cx| {
+                                    if lib.select_install_optimistic(&id) {
+                                        cx.notify();
+                                    }
+                                });
+                                let b = Arc::clone(&backend_sel);
+                                cx.spawn(async move |_cx| {
+                                    let _ = b.select_install(&id).await;
+                                })
+                                .detach();
+                            } else {
+                                let gid = gid_sel.clone();
+                                lib_sel.update(cx, |lib, cx| {
+                                    lib.select_catalog_game(gid);
+                                    cx.notify();
+                                });
+                            }
+                        })
+                    };
+                    let on_focus_sel = std::rc::Rc::clone(&select_game);
+                    let on_activate_sel = select_game;
+
+                    let card_with_dnd = if let Some(iid) = active_iid {
                         // Right Click -> Open InstallContextMenu
                         let menu_rmb = menu.clone();
                         let nav_rmb = navigation.clone();
@@ -406,9 +451,18 @@ impl Sidebar {
                                 })
                                 .detach();
                             })
+                            .into_any_element()
                     } else {
-                        card_item
-                    }
+                        card_item.into_any_element()
+                    };
+
+                    FocusNode::new(node_id, FocusRole::Tab, card_with_dnd)
+                        .active_item(is_active)
+                        .enter_content_group("classic.actions")
+                        .focus_enter_sfx(Some(ComponentSfxEvent::Move))
+                        .activate_sfx(Some(ComponentSfxEvent::Move))
+                        .on_focus_change(move |w, cx| on_focus_sel(w, cx))
+                        .on_activate(move |w, cx| on_activate_sel(w, cx))
                 },
                 initial_label,
             )
@@ -419,54 +473,6 @@ impl Sidebar {
     fn dock_entries(&self, cx: &Context<Self>) -> Vec<(String, String, Option<InstallId>, String)> {
         let lib_read = self.library.read(cx);
         build_sidebar_dock_entries(&lib_read.installs, &lib_read.catalog)
-    }
-
-    /// Selects the adjacent game in the sidebar dock (installed games followed by uninstalled catalog games).
-    pub fn select_adjacent_game(&self, delta: isize, cx: &mut Context<Self>) -> bool {
-        let entries = self.dock_entries(cx);
-        if entries.is_empty() {
-            return false;
-        }
-
-        let current_idx = {
-            let lib_read = self.library.read(cx);
-            if let Some(active_id) = lib_read.active_install_id.as_ref() {
-                entries
-                    .iter()
-                    .position(|(_, _, iid, _)| iid.as_ref() == Some(active_id))
-            } else if let Some(active_gid) = lib_read.selected_catalog_game_id.as_ref() {
-                entries
-                    .iter()
-                    .position(|(_, gid, iid, _)| iid.is_none() && gid == active_gid)
-            } else {
-                None
-            }
-        };
-
-        let Some(next_idx) = cycle_index(current_idx, entries.len(), delta) else {
-            return false;
-        };
-
-        crate::play_ui_sfx(cx, UiSfxKind::Move);
-        let (_, gid, iid, _) = entries[next_idx].clone();
-        if let Some(id) = iid {
-            self.library.update(cx, |lib, cx| {
-                if lib.select_install_optimistic(&id) {
-                    cx.notify();
-                }
-            });
-            let backend = Arc::clone(&self.backend);
-            cx.spawn(async move |_entity, _cx| {
-                let _ = backend.select_install(&id).await;
-            })
-            .detach();
-        } else {
-            self.library.update(cx, |lib, cx| {
-                lib.select_catalog_game(gid);
-                cx.notify();
-            });
-        }
-        true
     }
 
     fn sync_card_tooltips(&mut self, notify_existing: bool, cx: &mut Context<Self>) {
@@ -527,6 +533,7 @@ impl Render for Sidebar {
             .flex_1()
             .w_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
             .flex()
             .flex_col()
             .items_center()
@@ -542,9 +549,27 @@ impl Render for Sidebar {
             }
         }
 
-        rail.child(self.library_btn_tooltip.clone())
+        let rail_content = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .items_center()
+            .gap(t.scale.space_xs())
+            .child(self.library_btn_tooltip.clone())
             .child(top_divider)
-            .child(cards_container)
+            .child(cards_container);
+
+        rail.child(
+            FocusGroup::new("classic.sidebar", rail_content)
+                .scroll_handle(self.scroll_handle.clone())
+                .spillover(
+                    FocusDirection::Right,
+                    "classic.actions",
+                    SpilloverPolicy::LastFocusedOrNearest,
+                ),
+        )
     }
 }
 
@@ -585,6 +610,7 @@ mod tests {
 
     #[test]
     fn sidebar_adjacent_index_wraps_around_and_handles_empty_or_single() {
+        use crate::gamepad::cycle_index;
         assert_eq!(cycle_index(None, 0, 1), None);
         assert_eq!(cycle_index(Some(0), 1, 1), Some(0));
         assert_eq!(cycle_index(Some(0), 1, -1), Some(0));
@@ -644,15 +670,18 @@ mod tests {
     }
 
     #[test]
-    fn library_toggle_click_sfx_plays_back_when_closing_and_confirm_when_opening() {
+    fn library_toggle_component_sfx_plays_back_when_closing_and_confirm_when_opening() {
         assert_eq!(
-            library_toggle_click_sfx(false, true),
-            UiSfxKind::Confirm
+            library_toggle_component_sfx(false, true),
+            ComponentSfxEvent::Confirm
         );
         assert_eq!(
-            library_toggle_click_sfx(true, false),
-            UiSfxKind::Confirm
+            library_toggle_component_sfx(true, false),
+            ComponentSfxEvent::Confirm
         );
-        assert_eq!(library_toggle_click_sfx(true, true), UiSfxKind::Back);
+        assert_eq!(
+            library_toggle_component_sfx(true, true),
+            ComponentSfxEvent::Back
+        );
     }
 }
