@@ -1045,18 +1045,34 @@ impl LinuxBackend {
 
             // Snapshot running state before locking `schema` to keep lock ordering consistent.
             let is_target_running = {
-                let running = inner
-                    .running_installs
-                    .lock_unpoisoned();
+                let running = inner.running_installs.lock_unpoisoned();
                 running
                     .get(&id)
                     .is_some_and(|st| *st != dolphin_domain::RunningState::Idle)
             };
+            // Reject all uninstalls (including local games and metadata-only removals) while
+            // the target game is active so live game files, overlays, and prefixes cannot be
+            // torn down underneath a running process.
+            if is_target_running {
+                return Err(BackendError::Validation(
+                    "Cannot uninstall while the game is running. Close the game first."
+                        .to_string(),
+                ));
+            }
 
-            let (removed_display_name, cards, next_details) = {
-                let mut guard = inner
-                    .schema
-                    .lock_unpoisoned();
+            /// Safe filesystem targets collected under the `schema` mutex and deleted later
+            /// inside `spawn_blocking` so large `remove_dir_all` calls never stall other callers.
+            struct RemovalPlan {
+                downloads_state_dir: PathBuf,
+                install_id: String,
+                legacy_overlay_prefix_base: Option<PathBuf>,
+                prefix_dir_to_delete: Option<PathBuf>,
+                game_dir_to_delete: Option<PathBuf>,
+                local_artwork_id: Option<String>,
+            }
+
+            let (removed_display_name, cards, next_details, removal_plan) = {
+                let mut guard = inner.schema.lock_unpoisoned();
 
                 let pos = guard
                     .installs
@@ -1074,10 +1090,6 @@ impl LinuxBackend {
                     dolphin_domain::QueueCommand::Cancel(format!("game:{id}")),
                     &|ev| inner.emit(ev),
                 );
-                game_downloader::remove_download_state(
-                    &inner.config.dirs.downloads_state_dir(),
-                    &id,
-                );
 
                 let default_prefix_dir = if guard.global.default_prefix_dir.trim().is_empty() {
                     inner.config.dirs.prefixes_dir()
@@ -1086,16 +1098,12 @@ impl LinuxBackend {
                 };
                 let shared_prefix = dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
 
+                let mut legacy_overlay_prefix_base = None;
+                let mut prefix_dir_to_delete = None;
                 if !target.is_local_game {
-                    // Always clean up any legacy per-install symlink overlay directory safely (never follows symlinks).
-                    let _ = dolphin_wine_prefix::remove_game_overlay_prefix(
-                        &default_prefix_dir,
-                        &target.id,
-                    );
+                    legacy_overlay_prefix_base = Some(default_prefix_dir.clone());
 
-                    // Handle isolated per-game prefix removal (removes `pfx/` + `shadercache/`).
                     if effective_opts.delete_prefix_data
-                        && !is_target_running
                         && let Ok(game_prefix) =
                             dolphin_wine_prefix::resolve_effective_game_prefix_dir(
                                 &default_prefix_dir,
@@ -1128,10 +1136,9 @@ impl LinuxBackend {
                                 Path::new(&target.executable_path),
                             ))
                     {
-                        let _ = std::fs::remove_dir_all(&game_prefix);
+                        prefix_dir_to_delete = Some(game_prefix);
                     }
                 } else if effective_opts.delete_prefix_data
-                    && !is_target_running
                     && let Ok(local_prefix) =
                         dolphin_local_runtime::LocalRuntimePaths::resolve_local_game_prefix(
                             &default_prefix_dir,
@@ -1155,23 +1162,19 @@ impl LinuxBackend {
                         Path::new(&target.executable_path),
                     )
                 {
-                    let _ = std::fs::remove_dir_all(&local_prefix);
+                    prefix_dir_to_delete = Some(local_prefix);
                 }
 
-                // Handle game files removal (never delete shared local game parent folders)
-                if effective_opts.delete_game_files && !target.is_local_game {
-                    let game_dir = Path::new(&target.install_path);
-                    if is_safe_user_subdir_for_removal(game_dir) {
-                        let _ = std::fs::remove_dir_all(game_dir);
-                    }
-                }
+                // Never delete shared local game parent folders.
+                let game_dir_to_delete = if effective_opts.delete_game_files && !target.is_local_game
+                {
+                    let game_dir = PathBuf::from(&target.install_path);
+                    is_safe_user_subdir_for_removal(&game_dir).then_some(game_dir)
+                } else {
+                    None
+                };
 
-                if target.is_local_game {
-                    let artwork_store = dolphin_local_game::LocalArtworkStore::new(
-                        inner.config.dirs.media_cache_dir(),
-                    );
-                    let _ = artwork_store.remove_install_media_dir(&target.id);
-                }
+                let local_artwork_id = target.is_local_game.then(|| target.id.clone());
 
                 // Maintain sort_order and selected_install_id consistency
                 for (idx, inst) in guard.installs.iter_mut().enumerate() {
@@ -1185,9 +1188,66 @@ impl LinuxBackend {
                 inner.store.save_atomic(&guard)?;
 
                 let (cards, next_details) = inner.sync_cards_and_selected_details(&guard);
+                let plan = RemovalPlan {
+                    downloads_state_dir: inner.config.dirs.downloads_state_dir(),
+                    install_id: target.id,
+                    legacy_overlay_prefix_base,
+                    prefix_dir_to_delete,
+                    game_dir_to_delete,
+                    local_artwork_id,
+                };
 
-                (target.display_name, cards, next_details)
+                (target.display_name, cards, next_details, plan)
             };
+
+            // Release the `schema` mutex before blocking filesystem deletions so large
+            // game directories cannot stall unrelated backend operations or Tokio workers.
+            let media_cache_dir = inner.config.dirs.media_cache_dir();
+            let cleanup_failures = tokio::task::spawn_blocking(move || {
+                let mut failures: Vec<String> = Vec::new();
+                game_downloader::remove_download_state(
+                    &removal_plan.downloads_state_dir,
+                    &removal_plan.install_id,
+                );
+                if let Some(default_prefix_dir) = removal_plan.legacy_overlay_prefix_base
+                    && let Err(err) = dolphin_wine_prefix::remove_game_overlay_prefix(
+                        &default_prefix_dir,
+                        &removal_plan.install_id,
+                    )
+                {
+                    tracing::warn!(
+                        "Failed removing legacy overlay prefix for {}: {err}",
+                        removal_plan.install_id
+                    );
+                }
+                if let Some(prefix_dir) = removal_plan.prefix_dir_to_delete
+                    && let Err(err) = std::fs::remove_dir_all(&prefix_dir)
+                {
+                    tracing::warn!(
+                        "Failed removing prefix directory {}: {err}",
+                        prefix_dir.display()
+                    );
+                    failures.push(prefix_dir.display().to_string());
+                }
+                if let Some(game_dir) = removal_plan.game_dir_to_delete
+                    && let Err(err) = std::fs::remove_dir_all(&game_dir)
+                {
+                    tracing::warn!(
+                        "Failed removing game directory {}: {err}",
+                        game_dir.display()
+                    );
+                    failures.push(game_dir.display().to_string());
+                }
+                if let Some(local_id) = removal_plan.local_artwork_id {
+                    let artwork_store = dolphin_local_game::LocalArtworkStore::new(media_cache_dir);
+                    if let Err(err) = artwork_store.remove_install_media_dir(&local_id) {
+                        tracing::warn!("Failed removing artwork dir for {local_id}: {err}");
+                    }
+                }
+                failures
+            })
+            .await
+            .map_err(|err| BackendError::Runtime(format!("Uninstall cleanup task failed: {err}")))?;
 
             let catalog = inner.build_catalog(&cards);
             inner.emit(BackendEvent::LibrarySynced(cards));
@@ -1195,9 +1255,16 @@ impl LinuxBackend {
             if let Some(details) = next_details {
                 inner.emit(BackendEvent::InstallSelected(details));
             }
-            inner.emit(BackendEvent::info_toast(format!(
-                "Uninstalled {removed_display_name}"
-            )));
+            if cleanup_failures.is_empty() {
+                inner.emit(BackendEvent::info_toast(format!(
+                    "Uninstalled {removed_display_name}"
+                )));
+            } else {
+                inner.emit(BackendEvent::error_toast(
+                    format!("Uninstalled {removed_display_name}, but some folders could not be deleted"),
+                    cleanup_failures.join("\n"),
+                ));
+            }
 
             Ok(())
         })
@@ -2347,11 +2414,11 @@ mod tests {
             .unwrap();
         assert!(shared_custom.join("drive_c/save.dat").is_file());
 
-        // Mark Game B running: removing it must also preserve the prefix while running.
+        // Mark Game B running: ALL uninstalls (even local games) must now be rejected.
         backend
             .inner
             .set_install_running_state(&id_b, dolphin_domain::RunningState::Running);
-        backend
+        let err = backend
             .remove_install(
                 &id_b,
                 UninstallOptions {
@@ -2361,8 +2428,117 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .expect_err("running install uninstall must be rejected");
+        assert!(matches!(err, dolphin_domain::BackendError::Validation(_)));
+        assert!(
+            dolphin_domain::MutexExt::lock_unpoisoned(&backend.inner.schema)
+                .installs
+                .iter()
+                .any(|i| i.id == id_b),
+            "running install must remain in schema"
+        );
         assert!(shared_custom.join("drive_c/save.dat").is_file());
+    }
+
+    #[tokio::test]
+    async fn remove_install_rejects_metadata_only_when_running() {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+        let game_dir = tmp.path().join("GameMeta");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let exe_path = game_dir.join("Game.exe");
+        std::fs::write(&exe_path, b"MZ").unwrap();
+
+        let id = backend
+            .add_install(CreateInstallRequest {
+                game_id: "meta".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                is_local_game: true,
+                display_name: Some("Meta".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        backend
+            .inner
+            .set_install_running_state(&id, dolphin_domain::RunningState::Running);
+
+        let err = backend
+            .remove_install(
+                &id,
+                UninstallOptions {
+                    delete_game_files: false,
+                    delete_prefix_data: false,
+                    acknowledged: true,
+                },
+            )
+            .await
+            .expect_err("metadata-only uninstall must also be rejected while running");
+        assert!(matches!(err, dolphin_domain::BackendError::Validation(_)));
+        assert!(exe_path.is_file());
+    }
+
+    #[tokio::test]
+    async fn remove_install_does_not_hold_schema_lock_during_disk_removal() {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+        let game_dir = tmp.path().join("Games/CatalogIdle");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let exe_path = game_dir.join("Game.exe");
+        std::fs::write(&exe_path, b"MZ").unwrap();
+
+        // Seed directly into schema to avoid host `/tmp` free-space checks for catalog downloads.
+        let id = "wuwa-idle".to_string();
+        {
+            let mut guard = dolphin_domain::MutexExt::lock_unpoisoned(&backend.inner.schema);
+            guard.installs.push(dolphin_storage::store::PersistedInstall {
+                id: id.clone(),
+                game_id: "wuwa".into(),
+                display_name: "WuWa".into(),
+                icon_path: None,
+                installed_version: "1.0.0".into(),
+                sort_order: 0,
+                install_path: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                installed_size_bytes: 2,
+                selected_optional_packages: Vec::new(),
+                is_local_game: false,
+                background_image_path: None,
+                last_played_at: None,
+                settings: Default::default(),
+            });
+            backend.inner.store.save_atomic(&guard).unwrap();
+        }
+
+        backend
+            .remove_install(
+                &id,
+                UninstallOptions {
+                    delete_game_files: true,
+                    delete_prefix_data: false,
+                    acknowledged: true,
+                },
+            )
+            .await
+            .expect("idle uninstall succeeds");
+
+        assert!(!game_dir.exists());
+        assert!(
+            dolphin_domain::MutexExt::lock_unpoisoned(&backend.inner.schema)
+                .installs
+                .is_empty()
+        );
     }
 
     #[tokio::test]

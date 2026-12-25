@@ -81,6 +81,7 @@
         repair_app_update_calls: Mutex<usize>,
         repair_app_update_result: Mutex<Result<AppUpdateStatus, BackendError>>,
         open_external_calls: Mutex<Vec<ExternalTarget>>,
+        remove_install_result: Mutex<Result<(), BackendError>>,
     }
 
     impl MockSettingsBackend {
@@ -100,6 +101,7 @@
                 repair_app_update_calls: Mutex::new(0),
                 repair_app_update_result: Mutex::new(Ok(AppUpdateStatus::default())),
                 open_external_calls: Mutex::new(Vec::new()),
+                remove_install_result: Mutex::new(Ok(())),
             }
         }
 
@@ -211,7 +213,12 @@
             _id: &str,
             _opts: UninstallOptions,
         ) -> BackendFuture<Result<(), BackendError>> {
-            ready(Ok(()))
+            ready(
+                self.remove_install_result
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
+            )
         }
         fn resolve_game_preflight(
             &self,
@@ -2997,6 +3004,54 @@ fn storage_game_settings_menu_item_defers_callback_without_reentrant_panic() {
             });
             cx.update(|cx| {
                 assert_eq!(opened.borrow().as_deref(), Some("genshin"));
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn storage_uninstall_error_keeps_row_and_emits_toast() {
+    let backend = Arc::new(MockSettingsBackend::new());
+    *backend
+        .remove_install_result
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Err(BackendError::Validation(
+        "Close game first".to_string(),
+    ));
+    let summary = dolphin_domain::InstallStorageSummary {
+        install_id: "genshin".into(),
+        display_name: "Genshin Impact".into(),
+        install_path: "/games/genshin".into(),
+        size_bytes: 1024,
+        is_local_game: false,
+    };
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let (win, session) = cx.update(|cx| open_test_panel(cx, backend, Vec::new(), Vec::new()));
+            cx.update(|cx| {
+                win.update(cx, |panel, _window, cx| {
+                    panel.storage_summaries = vec![summary];
+                    panel.execute_storage_uninstall("genshin".to_string(), false, cx);
+                })
+                .unwrap();
+            });
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(20))
+                .await;
+            cx.update(|cx| {
+                win.update(cx, |panel, _window, _cx| {
+                    assert_eq!(panel.storage_summaries.len(), 1);
+                    assert_eq!(panel.storage_summaries[0].install_id, "genshin");
+                })
+                .unwrap();
+                let toasts = session.read(cx).notification_history().to_vec();
+                assert!(
+                    toasts.iter().any(|t| t.is_error && t.message.contains("Close game first")),
+                    "expected error toast, got {toasts:?}"
+                );
                 cx.quit();
             });
         })

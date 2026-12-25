@@ -433,10 +433,22 @@ impl SettingsPanel {
             acknowledged: true,
         };
         cx.spawn(async move |weak_self, cx| {
-            let _ = backend.remove_install(&install_id, opts).await;
+            let result = backend.remove_install(&install_id, opts).await;
             let _ = weak_self.update(cx, |this, cx| {
-                this.storage_summaries.retain(|s| s.install_id != install_id);
-                this.refresh_storage_summary_async(cx);
+                // Only drop the row after the backend confirms uninstall; otherwise keep the
+                // row visible and surface the backend error so running-game rejections are clear.
+                match result {
+                    Ok(()) => {
+                        this.storage_summaries.retain(|s| s.install_id != install_id);
+                        this.refresh_storage_summary_async(cx);
+                    }
+                    Err(err) => {
+                        this.session.update(cx, |sess, cx| {
+                            sess.push_toast(err.to_string(), true);
+                            cx.notify();
+                        });
+                    }
+                }
                 cx.notify();
             });
         })
