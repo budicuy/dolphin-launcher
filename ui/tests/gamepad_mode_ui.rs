@@ -2688,6 +2688,13 @@ fn root_shell_gamepad_mode_add_local_game_popup_consumes_commands_and_back_close
                     .expect("non-Back commands consumed while popup active");
                 assert_eq!(navigation.read(cx).popup, ActivePopup::AddLocalGame);
 
+                // Draw so AddLocalGameModal mounts its FocusScope(Modal) before Back.
+                let any_win: AnyWindowHandle = root_window.into();
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("draw AddLocalGame popup succeeds");
+                arena.clear(cx);
+
                 // GamepadCommand::Back closes AddLocalGame popup without leaking to close LibraryOverlay
                 root_window
                     .update(cx, |shell, win, app| {
@@ -2698,8 +2705,9 @@ fn root_shell_gamepad_mode_add_local_game_popup_consumes_commands_and_back_close
                         );
                     })
                     .expect("Back closes AddLocalGame popup");
+            });
+            cx.update(|cx| {
                 assert_eq!(navigation.read(cx).popup, ActivePopup::None);
-
                 cx.quit();
             });
         })

@@ -1,27 +1,24 @@
 use gpui::{
-    Context, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative,
+    Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder, relative,
 };
+use dolphin_components::action_card::ActionCard;
 use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::card::SurfaceRadius;
+use dolphin_components::focus::{
+    FocusDirection, FocusGroup, FocusScope, ScopeLayer, SpilloverPolicy,
+};
 use dolphin_components::modal::{ModalBackdrop, PopupFrame};
 use dolphin_components::tokens::ThemeExt;
-use dolphin_components::LocaleExt;
+use dolphin_components::{ComponentSfxEvent, LocaleExt};
 
 use dolphin_app_state::format_bytes;
-use dolphin_gamepad::InputMode;
 
-use crate::gamepad::current_input_mode;
-use crate::popups::{focusable_button, focusable_toggle};
-
-use super::{DownloadFocusTarget, DownloadGameModal};
+use super::{DOWNLOAD_WIZARD_SCOPE_ID, DownloadGameModal};
 
 impl Render for DownloadGameModal {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
-        let gamepad_active = current_input_mode(cx) == InputMode::Gamepad;
-        let gp_focus = self.gamepad_focus;
-        let is_gp_focused = |target: DownloadFocusTarget| gamepad_active && gp_focus == Some(target);
-
         let existing_install = self.existing_install_toggle.read(cx).checked;
         let is_submitting = self.is_submitting;
 
@@ -31,16 +28,12 @@ impl Render for DownloadGameModal {
             .gap(t.scale.space_md())
             .w_full();
 
-        // 1. Import Existing toggle card
+        // 1. Import Existing toggle card (passive container; focus lands directly on toggle)
         let existing_card = div()
             .p(t.scale.space_md())
             .bg(t.colors.bg_surface)
             .border_1()
-            .border_color(if is_gp_focused(DownloadFocusTarget::ExistingInstallToggle) {
-                t.colors.border_focus
-            } else {
-                t.colors.border_subtle
-            })
+            .border_color(t.colors.border_subtle)
             .rounded(t.radius.md)
             .flex()
             .items_center()
@@ -67,15 +60,7 @@ impl Render for DownloadGameModal {
                             .child(cx.tr("download_wizard.import_existing_desc")),
                     ),
             )
-            .child(
-                div().flex_shrink_0().child(focusable_toggle(
-                    "download_existing_install_toggle",
-                    &self.existing_install_toggle_focus,
-                    self.existing_install_toggle.clone(),
-                    window,
-                    cx,
-                )),
-            );
+            .child(div().flex_shrink_0().child(self.existing_install_toggle.clone()));
 
         body = body.child(existing_card);
 
@@ -95,13 +80,7 @@ impl Render for DownloadGameModal {
                         cx.tr("download_wizard.target_dir_label")
                     }),
             )
-            .child({
-                self.install_dir_input.read(cx).set_focus_rings(
-                    is_gp_focused(DownloadFocusTarget::InstallDirText),
-                    is_gp_focused(DownloadFocusTarget::InstallDirBrowse),
-                );
-                self.install_dir_input.clone()
-            });
+            .child(self.install_dir_input.clone());
 
         body = body.child(install_path_row);
 
@@ -112,11 +91,7 @@ impl Render for DownloadGameModal {
                     .p(t.scale.space_sm())
                     .bg(t.colors.bg_surface)
                     .border_1()
-                    .border_color(if is_gp_focused(DownloadFocusTarget::VerifyOnImportToggle) {
-                        t.colors.border_focus
-                    } else {
-                        t.colors.border_subtle
-                    })
+                    .border_color(t.colors.border_subtle)
                     .rounded(t.radius.md)
                     .flex()
                     .items_center()
@@ -143,15 +118,7 @@ impl Render for DownloadGameModal {
                                     .child(cx.tr("download_wizard.verify_on_import_desc")),
                             ),
                     )
-                    .child(
-                        div().flex_shrink_0().child(focusable_toggle(
-                            "download_verify_on_import_toggle",
-                            &self.verify_on_import_toggle_focus,
-                            self.verify_on_import_toggle.clone(),
-                            window,
-                            cx,
-                        )),
-                    ),
+                    .child(div().flex_shrink_0().child(self.verify_on_import_toggle.clone())),
             );
 
             let show_override = self.import_state.show_executable_override();
@@ -173,25 +140,16 @@ impl Render for DownloadGameModal {
                             .child(cx.tr("download_wizard.exe_override_auto_hint")),
                     )
                     .child(
-                        div()
-                            .rounded(t.radius.md)
-                            .border_1()
-                            .border_color(if is_gp_focused(DownloadFocusTarget::ExeOverrideToggle) {
-                                t.colors.border_focus
-                            } else {
-                                t.colors.transparent
-                            })
-                            .child(
-                                Button::secondary(override_label)
-                                    .id("download_toggle_exe_override_btn")
-                                    .size(ButtonSize::Sm)
-                                    .tone(ButtonTone::Ghost)
-                                    .on_click(move |_ev, _window, cx| {
-                                        toggle_override_entity.update(cx, |this, cx| {
-                                            this.toggle_executable_override(cx);
-                                        });
-                                    }),
-                            ),
+                        Button::secondary(override_label)
+                            .id("download_toggle_exe_override_btn")
+                            .focus_id("dl_exe_override_btn")
+                            .size(ButtonSize::Sm)
+                            .tone(ButtonTone::Ghost)
+                            .on_activate(move |_window, cx| {
+                                toggle_override_entity.update(cx, |this, cx| {
+                                    this.toggle_executable_override_silent(cx);
+                                });
+                            }),
                     ),
             );
 
@@ -208,13 +166,7 @@ impl Render for DownloadGameModal {
                                 .text_color(t.colors.text_secondary)
                                 .child(cx.tr("download_wizard.exe_override_label")),
                         )
-                        .child({
-                            self.executable_path_input.read(cx).set_focus_rings(
-                                is_gp_focused(DownloadFocusTarget::ExePathText),
-                                is_gp_focused(DownloadFocusTarget::ExePathBrowse),
-                            );
-                            self.executable_path_input.clone()
-                        }),
+                        .child(self.executable_path_input.clone()),
                 );
             }
 
@@ -296,24 +248,15 @@ impl Render for DownloadGameModal {
                             .child(cx.tf("download_wizard.preflight_unavailable", &[("err", err)])),
                     )
                     .child(
-                        div()
-                            .rounded(t.radius.md)
-                            .border_1()
-                            .border_color(if is_gp_focused(DownloadFocusTarget::PreflightRetry) {
-                                t.colors.border_focus
-                            } else {
-                                t.colors.transparent
-                            })
-                            .child(
-                                Button::secondary(cx.tr("common.retry"))
-                                    .id("dl_preflight_retry")
-                                    .size(ButtonSize::Sm)
-                                    .on_click(move |_, _, cx| {
-                                        entity_retry.update(cx, |this, cx| {
-                                            this.fetch_preflight(cx);
-                                        });
-                                    }),
-                            ),
+                        Button::secondary(cx.tr("common.retry"))
+                            .id("dl_preflight_retry")
+                            .focus_id("dl_preflight_retry_btn")
+                            .size(ButtonSize::Sm)
+                            .on_activate(move |_, cx| {
+                                entity_retry.update(cx, |this, cx| {
+                                    this.fetch_preflight(cx);
+                                });
+                            }),
                     ),
             );
         } else if let Some(pf) = &self.preflight {
@@ -361,50 +304,43 @@ impl Render for DownloadGameModal {
                 for (idx, pkg) in pf.optional_packages.iter().enumerate() {
                     let pkg_id = pkg.id.clone();
                     let is_selected = self.selected_optional_packages.contains(&pkg_id);
+                    let weak_self = cx.entity().downgrade();
                     packs_box = packs_box.child(
-                        div()
-                            .id(("optional_audio_pack", idx))
-                            .px(t.scale.space_sm())
-                            .py(t.scale.space_xs())
-                            .rounded(t.radius.sm)
-                            .bg(if is_selected {
-                                t.colors.bg_surface_elevated
-                            } else {
-                                t.colors.transparent
+                        ActionCard::new(format!("dl_pack_{idx}"))
+                            .selected(is_selected)
+                            .radius(SurfaceRadius::Sm)
+                            .full_width(true)
+                            .sfx(Some(ComponentSfxEvent::Confirm))
+                            .on_activate(move |_, cx| {
+                                let _ = weak_self.update(cx, |this, cx| {
+                                    this.toggle_optional_package_silent(&pkg_id, cx);
+                                });
                             })
-                            .border_1()
-                            .border_color(if is_gp_focused(DownloadFocusTarget::OptionalPack(idx)) {
-                                t.colors.border_focus
-                            } else if is_selected {
-                                t.colors.accent_primary
-                            } else {
-                                t.colors.border_subtle
-                            })
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.toggle_optional_package(&pkg_id, cx);
-                                }),
-                            )
                             .child(
                                 div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_primary)
-                                    .child(format!(
-                                        "{} {}",
-                                        if is_selected { "[x]" } else { "[ ]" },
-                                        pkg.label
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_muted)
-                                    .child(format_bytes(pkg.download_size_bytes)),
+                                    .id(("optional_audio_pack", idx))
+                                    .w_full()
+                                    .px(t.scale.space_sm())
+                                    .py(t.scale.space_xs())
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.xs())
+                                            .text_color(t.colors.text_primary)
+                                            .child(format!(
+                                                "{} {}",
+                                                if is_selected { "[x]" } else { "[ ]" },
+                                                pkg.label
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.xs())
+                                            .text_color(t.colors.text_muted)
+                                            .child(format_bytes(pkg.download_size_bytes)),
+                                    ),
                             ),
                     );
                 }
@@ -426,13 +362,7 @@ impl Render for DownloadGameModal {
                         .flex()
                         .items_center()
                         .gap(t.scale.space_sm())
-                        .child(focusable_toggle(
-                            "download_skip_hash_toggle",
-                            &self.skip_hash_toggle_focus,
-                            self.skip_hash_toggle.clone(),
-                            window,
-                            cx,
-                        ))
+                        .child(self.skip_hash_toggle.clone())
                         .child(
                             div()
                                 .text_size(t.typography.xs())
@@ -658,21 +588,17 @@ impl Render for DownloadGameModal {
         };
 
         let entity_cancel = cx.entity().clone();
-        let cancel_btn = focusable_button(
-            "download_game_cancel_btn",
-            &self.cancel_button_focus,
-            Button::secondary(cx.tr("common.cancel"))
-                .size(ButtonSize::Sm)
-                .tone(ButtonTone::Ghost)
-                .silent(),
-            window,
-            cx,
-            move |_window, cx| {
+        let cancel_btn = Button::secondary(cx.tr("common.cancel"))
+            .id("download_game_cancel_btn")
+            .focus_id("dl_cancel_btn")
+            .size(ButtonSize::Sm)
+            .tone(ButtonTone::Ghost)
+            .sfx(Some(ComponentSfxEvent::Back))
+            .on_activate(move |_window, cx| {
                 entity_cancel.update(cx, |this, cx| {
-                    this.close(cx);
+                    this.close_silent(cx);
                 });
-            },
-        );
+            });
 
         let direct_unsupported = !existing_install
             && self
@@ -683,58 +609,39 @@ impl Render for DownloadGameModal {
             !existing_install && self.effective_required_bytes() > self.disk_estimate.free_bytes;
 
         let entity = cx.entity().clone();
-        let submit_btn = focusable_button(
-            "download_game_submit_btn",
-            &self.submit_button_focus,
-            Button::primary(submit_label)
-                .size(ButtonSize::Sm)
-                .disabled(is_submitting || direct_unsupported || insufficient_space)
-                .tone(if existing_install {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Blue
-                })
-                .silent(),
-            window,
-            cx,
-            move |_window, cx| {
+        let submit_btn = Button::primary(submit_label)
+            .id("download_game_submit_btn")
+            .focus_id("dl_submit_btn")
+            .size(ButtonSize::Sm)
+            .disabled(is_submitting || direct_unsupported || insufficient_space)
+            .tone(if existing_install {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Blue
+            })
+            .sfx(Some(ComponentSfxEvent::Confirm))
+            .on_activate(move |_window, cx| {
                 if direct_unsupported || insufficient_space {
                     return;
                 }
                 entity.update(cx, |this, cx| {
-                    this.submit(cx);
+                    this.submit_silent(cx);
                 });
-            },
-        );
+            });
 
-        let footer = div()
+        let footer_row = div()
             .flex()
             .items_center()
             .justify_end()
             .gap(t.scale.space_sm())
             .w_full()
-            .child(
-                div()
-                    .rounded(t.radius.md)
-                    .border_1()
-                    .border_color(if is_gp_focused(DownloadFocusTarget::Cancel) {
-                        t.colors.border_focus
-                    } else {
-                        t.colors.transparent
-                    })
-                    .child(cancel_btn),
-            )
-            .child(
-                div()
-                    .rounded(t.radius.md)
-                    .border_1()
-                    .border_color(if is_gp_focused(DownloadFocusTarget::Submit) {
-                        t.colors.border_focus
-                    } else {
-                        t.colors.transparent
-                    })
-                    .child(submit_btn),
-            );
+            .child(cancel_btn)
+            .child(submit_btn);
+        let footer = FocusGroup::new("download_wizard.footer", footer_row).spillover(
+            FocusDirection::Up,
+            "download_wizard.body",
+            SpilloverPolicy::LastFocusedOrNearest,
+        );
 
         let (game_title, bg_path, icon_path, version_opt, dl_size_bytes) = if self.game_id.is_empty()
         {
@@ -806,6 +713,15 @@ impl Render for DownloadGameModal {
 
         let entity_for_close = cx.entity().clone();
         let entity_for_backdrop = cx.entity().clone();
+        let entity_for_dismiss = cx.entity().clone();
+
+        let body_group = FocusGroup::new("download_wizard.body", body)
+            .scroll_handle(self.body_scroll.clone())
+            .spillover(
+                FocusDirection::Down,
+                "download_wizard.footer",
+                SpilloverPolicy::LastFocusedOrNearest,
+            );
 
         let scrollable_body = div()
             .id("download_modal_body_scroll")
@@ -813,7 +729,7 @@ impl Render for DownloadGameModal {
             .track_scroll(&self.body_scroll)
             .max_h(t.scale.modal_scroll_max_height())
             .w_full()
-            .child(body);
+            .child(body_group);
 
         let frame = PopupFrame::new(game_title, scrollable_body)
             .custom_header(hero_header)
@@ -825,57 +741,27 @@ impl Render for DownloadGameModal {
                 });
             });
 
-        div()
+        let root = div()
             .id("download_game_modal_root")
             .absolute()
             .inset_0()
             .size_full()
             .track_focus(&self.focus_handle)
             .key_context("download_game_modal")
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close(cx);
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "tab" {
-                    this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "enter" {
-                    let cancel_focused = this.cancel_button_focus.is_focused(window);
-                    let input_focused = this
-                        .install_dir_input
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window)
-                        || this
-                            .prefix_dir_input
-                            .read(cx)
-                            .focus_handle(cx)
-                            .is_focused(window);
-                    let existing = this.existing_install_toggle.read(cx).checked;
-                    let direct_unsupported = !existing
-                        && this
-                            .preflight
-                            .as_ref()
-                            .is_some_and(|p| !p.supports_direct_download);
-                    let insufficient_space =
-                        !existing && this.effective_required_bytes() > this.disk_estimate.free_bytes;
-                    if input_focused
-                        && !cancel_focused
-                        && !this.is_submitting
-                        && !direct_unsupported
-                        && !insufficient_space
-                    {
-                        this.submit(cx);
-                    }
-                    cx.stop_propagation();
-                }
-            }))
             .child(
                 ModalBackdrop::new(frame).on_close(move |_window, cx| {
                     entity_for_backdrop.update(cx, |this, cx| {
                         this.close(cx);
                     });
                 }),
-            )
+            );
+
+        FocusScope::new(DOWNLOAD_WIZARD_SCOPE_ID, ScopeLayer::Modal, root)
+            .default_node("dl_existing_toggle")
+            .on_dismiss(move |_window, cx| {
+                entity_for_dismiss.update(cx, |this, cx| {
+                    this.close_silent(cx);
+                });
+            })
     }
 }

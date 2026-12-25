@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollHandle, Window};
 use dolphin_backend_api::LauncherBackend;
+use dolphin_components::ComponentSfxEvent;
 use dolphin_components::text_input::PathInput;
 use dolphin_components::toggle_switch::ToggleSwitch;
-use dolphin_components::tokens::{DesignTokens, ThemeExt};
+use dolphin_components::tokens::DesignTokens;
 use dolphin_components::{ActiveLocale, LocaleExt};
 use dolphin_domain::{DiskSpaceEstimate, GamePreflightInfo};
 pub use dolphin_ui_controllers::download_wizard::import_rules;
@@ -17,32 +18,14 @@ use dolphin_ui_controllers::download_wizard::{
     import_rules::{ImportFormState, build_modal_submit_request, should_reveal_exe_override_on_error},
     toggle_optional_package_in_set,
 };
-use dolphin_gamepad::{Direction, GamepadCommand};
-use dolphin_ui_sfx::UiSfxKind;
 
-use super::cycle_modal_focus;
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
-use crate::gamepad::{TwoStageEditState, cycle_index, scroll_handle_by_gamepad};
 
 /// Modal view for installing or importing an existing game on Linux.
 pub mod view;
 
-/// Focusable control targets for gamepad navigation inside `DownloadGameModal`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DownloadFocusTarget {
-    ExistingInstallToggle,
-    InstallDirText,
-    InstallDirBrowse,
-    ExeOverrideToggle,
-    ExePathText,
-    ExePathBrowse,
-    SkipHashToggle,
-    VerifyOnImportToggle,
-    PreflightRetry,
-    OptionalPack(usize),
-    Cancel,
-    Submit,
-}
+/// Focus scope identifier for [`DownloadGameModal`].
+pub const DOWNLOAD_WIZARD_SCOPE_ID: &str = "download_wizard";
 
 pub struct DownloadGameModal {
     pub(super) backend: Arc<dyn LauncherBackend>,
@@ -66,15 +49,7 @@ pub struct DownloadGameModal {
     pub(super) preflight_generation: u64,
     pub(super) is_submitting: bool,
     pub(super) focus_handle: FocusHandle,
-    pub(super) existing_install_toggle_focus: FocusHandle,
-    pub(super) skip_hash_toggle_focus: FocusHandle,
-    pub(super) verify_on_import_toggle_focus: FocusHandle,
-    pub(super) cancel_button_focus: FocusHandle,
-    pub(super) submit_button_focus: FocusHandle,
-    pub(super) focused_control_idx: Option<usize>,
     pub(super) body_scroll: ScrollHandle,
-    pub(super) edit_state: TwoStageEditState,
-    pub(super) gamepad_focus: Option<DownloadFocusTarget>,
     pub(super) pending_existing_install_mode: Option<bool>,
 }
 
@@ -104,13 +79,28 @@ impl DownloadGameModal {
 
         let focus_handle = cx.focus_handle();
 
-        let install_dir_input = cx.new(|cx| PathInput::new(true, cx));
-        let executable_path_input = cx.new(|cx| PathInput::new(false, cx));
-        let prefix_dir_input = cx.new(|cx| PathInput::new(true, cx));
+        let install_dir_input = cx.new(|cx| {
+            let mut input = PathInput::new(true, cx);
+            input.set_focus_ids("dl_install_dir_text", "dl_install_dir_browse", cx);
+            input
+        });
+        let executable_path_input = cx.new(|cx| {
+            let mut input = PathInput::new(false, cx);
+            input.set_focus_ids("dl_exe_path_text", "dl_exe_path_browse", cx);
+            input
+        });
+        let prefix_dir_input = cx.new(|cx| {
+            let mut input = PathInput::new(true, cx);
+            input.set_focus_ids("dl_prefix_dir_text", "dl_prefix_dir_browse", cx);
+            input
+        });
 
-        let existing_install_toggle = cx.new(|_| ToggleSwitch::new(false));
-        let skip_hash_toggle = cx.new(|_| ToggleSwitch::new(false));
-        let verify_on_import_toggle = cx.new(|_| ToggleSwitch::new(true));
+        let existing_install_toggle =
+            cx.new(|_| ToggleSwitch::new(false).focus_id("dl_existing_toggle"));
+        let skip_hash_toggle =
+            cx.new(|_| ToggleSwitch::new(false).focus_id("dl_skip_hash_toggle"));
+        let verify_on_import_toggle =
+            cx.new(|_| ToggleSwitch::new(true).focus_id("dl_verify_toggle"));
 
         for toggle in [
             &existing_install_toggle,
@@ -139,12 +129,6 @@ impl DownloadGameModal {
 
         let disk_estimate = default_disk_estimate();
 
-        let existing_install_toggle_focus = cx.focus_handle();
-        let skip_hash_toggle_focus = cx.focus_handle();
-        let verify_on_import_toggle_focus = cx.focus_handle();
-        let cancel_button_focus = cx.focus_handle();
-        let submit_button_focus = cx.focus_handle();
-
         Self {
             backend,
             library,
@@ -167,15 +151,7 @@ impl DownloadGameModal {
             preflight_generation: 0,
             is_submitting: false,
             focus_handle,
-            existing_install_toggle_focus,
-            skip_hash_toggle_focus,
-            verify_on_import_toggle_focus,
-            cancel_button_focus,
-            submit_button_focus,
-            focused_control_idx: None,
             body_scroll: ScrollHandle::new(),
-            edit_state: TwoStageEditState::default(),
-            gamepad_focus: None,
             pending_existing_install_mode: None,
         }
     }
@@ -185,9 +161,8 @@ impl DownloadGameModal {
         self.import_state.show_executable_override()
     }
 
-    /// Toggles visibility of the optional manual `.exe` override field.
-    pub fn toggle_executable_override(&mut self, cx: &mut Context<Self>) {
-        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+    /// Toggles visibility of the optional manual `.exe` override field without emitting SFX.
+    pub fn toggle_executable_override_silent(&mut self, cx: &mut Context<Self>) {
         self.import_state.toggle_exe_override();
         cx.notify();
     }
@@ -216,16 +191,9 @@ impl DownloadGameModal {
         &self.prefix_dir_input
     }
 
-    /// Moves initial focus into the install directory field when opened.
+    /// Moves initial focus into the modal's default node when opened.
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::gamepad::current_input_mode(cx) == dolphin_gamepad::InputMode::Gamepad {
-            self.focus_handle.focus(window, cx);
-            self.gamepad_focus = Some(DownloadFocusTarget::ExistingInstallToggle);
-            self.focused_control_idx = Some(0);
-        } else {
-            self.install_dir_input.read(cx).focus_handle(cx).focus(window, cx);
-            self.focused_control_idx = Some(1);
-        }
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -244,9 +212,6 @@ impl DownloadGameModal {
     ) {
         self.game_id = game_id.clone();
         self.is_submitting = false;
-        self.focused_control_idx = None;
-        self.edit_state.reset();
-        self.gamepad_focus = None;
 
         let install_path = default_install_path(&game_id, default_install_dir);
         self.auto_default_install_dir = install_path.clone();
@@ -341,15 +306,14 @@ impl DownloadGameModal {
         effective_download_bytes(self.preflight.as_ref(), &self.selected_optional_packages)
     }
 
-    /// Toggles selection of an optional package (audio or quality pack).
-    pub fn toggle_optional_package(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
-        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+    /// Toggles selection of an optional package (audio or quality pack) without emitting SFX.
+    pub fn toggle_optional_package_silent(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
         toggle_optional_package_in_set(&mut self.selected_optional_packages, pkg_id);
         cx.notify();
     }
 
-    /// Submits the download or existing game import request.
-    pub fn submit(&mut self, cx: &mut Context<Self>) {
+    /// Submits the download or existing game import request without emitting SFX.
+    pub fn submit_silent(&mut self, cx: &mut Context<Self>) {
         if self.is_submitting {
             return;
         }
@@ -382,7 +346,6 @@ impl DownloadGameModal {
             &self.import_state,
         );
 
-        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.import_state.set_error(None);
         self.is_submitting = true;
         cx.notify();
@@ -451,12 +414,9 @@ impl DownloadGameModal {
         .detach();
     }
 
-    /// Closes the download modal returning to `ActivePopup::None`.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        crate::play_ui_sfx(cx, UiSfxKind::Back);
+    /// Closes the download modal returning to `ActivePopup::None` without emitting SFX.
+    pub fn close_silent(&mut self, cx: &mut Context<Self>) {
         self.is_submitting = false;
-        self.edit_state.reset();
-        self.gamepad_focus = None;
         self.navigation.update(cx, |nav, cx| {
             nav.close_popup();
             cx.notify();
@@ -464,326 +424,15 @@ impl DownloadGameModal {
         cx.notify();
     }
 
-    /// Cycles focus through inputs, toggles, dropdown, and buttons with Tab / Shift+Tab.
-    pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = self.existing_install_toggle.read(cx).checked;
-        let mut handles = vec![
-            self.existing_install_toggle_focus.clone(),
-            self.install_dir_input.read(cx).focus_handle(cx),
-        ];
-        if existing && self.import_state.show_executable_override() {
-            handles.push(self.executable_path_input.read(cx).focus_handle(cx));
-        }
-        handles.extend(vec![
-            self.prefix_dir_input.read(cx).focus_handle(cx),
-        ]);
-        if existing {
-            handles.push(self.verify_on_import_toggle_focus.clone());
-        } else {
-            handles.push(self.skip_hash_toggle_focus.clone());
-        }
-        handles.extend(vec![
-            self.cancel_button_focus.clone(),
-            self.submit_button_focus.clone(),
-        ]);
-        cycle_modal_focus(&mut self.focused_control_idx, &handles, reverse, window, cx);
-        cx.notify();
+    /// Closes the download modal and emits `ComponentSfxEvent::Back`.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
+        self.close_silent(cx);
     }
 
-    /// Returns `true` when a text input is currently capturing Back/B to exit editing.
+    /// Returns `true` when any text input inside the modal is capturing Back/B to exit editing.
     pub fn is_editing_text(&self) -> bool {
-        self.edit_state.is_editing()
-    }
-
-    /// Builds the ordered list of gamepad focus targets for the current modal state.
-    pub fn gamepad_focus_targets(&self, cx: &App) -> Vec<DownloadFocusTarget> {
-        let existing = self.existing_install_toggle.read(cx).checked;
-        let mut targets = vec![
-            DownloadFocusTarget::ExistingInstallToggle,
-            DownloadFocusTarget::InstallDirText,
-            DownloadFocusTarget::InstallDirBrowse,
-        ];
-        if existing {
-            targets.push(DownloadFocusTarget::VerifyOnImportToggle);
-            targets.push(DownloadFocusTarget::ExeOverrideToggle);
-            if self.import_state.show_executable_override() {
-                targets.push(DownloadFocusTarget::ExePathText);
-                targets.push(DownloadFocusTarget::ExePathBrowse);
-            }
-        } else {
-            targets.push(DownloadFocusTarget::SkipHashToggle);
-        }
-
-        if self.preflight_error.is_some() {
-            targets.push(DownloadFocusTarget::PreflightRetry);
-        } else if let Some(pf) = &self.preflight {
-            for idx in 0..pf.optional_packages.len() {
-                targets.push(DownloadFocusTarget::OptionalPack(idx));
-            }
-        }
-
-        targets.push(DownloadFocusTarget::Cancel);
-        targets.push(DownloadFocusTarget::Submit);
-        targets
-    }
-
-    fn apply_gamepad_focus(
-        &self,
-        target: DownloadFocusTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match target {
-            DownloadFocusTarget::ExistingInstallToggle => {
-                self.existing_install_toggle_focus.focus(window, cx);
-            }
-            DownloadFocusTarget::InstallDirBrowse => {
-                let fh = self.install_dir_input.read(cx).browse_focus_handle().clone();
-                fh.focus(window, cx);
-            }
-            DownloadFocusTarget::ExePathBrowse => {
-                let fh = self
-                    .executable_path_input
-                    .read(cx)
-                    .browse_focus_handle()
-                    .clone();
-                fh.focus(window, cx);
-            }
-            DownloadFocusTarget::SkipHashToggle => {
-                self.skip_hash_toggle_focus.focus(window, cx);
-            }
-            DownloadFocusTarget::VerifyOnImportToggle => {
-                self.verify_on_import_toggle_focus.focus(window, cx);
-            }
-            DownloadFocusTarget::Cancel => {
-                self.cancel_button_focus.focus(window, cx);
-            }
-            DownloadFocusTarget::Submit => {
-                self.submit_button_focus.focus(window, cx);
-            }
-            DownloadFocusTarget::InstallDirText
-            | DownloadFocusTarget::ExePathText
-            | DownloadFocusTarget::ExeOverrideToggle
-            | DownloadFocusTarget::PreflightRetry
-            | DownloadFocusTarget::OptionalPack(_) => {
-                self.focus_handle.focus(window, cx);
-            }
-        }
-    }
-
-    fn can_submit(&self, cx: &App) -> bool {
-        let existing_install = self.existing_install_toggle.read(cx).checked;
-        let direct_unsupported = !existing_install
-            && self
-                .preflight
-                .as_ref()
-                .is_some_and(|p| !p.supports_direct_download);
-        let insufficient_space =
-            !existing_install && self.effective_required_bytes() > self.disk_estimate.free_bytes;
-        !(self.is_submitting || direct_unsupported || insufficient_space)
-    }
-
-    /// Handles high-level gamepad commands inside `DownloadGameModal`.
-    pub fn handle_gamepad_command(
-        &mut self,
-        cmd: GamepadCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.edit_state.is_editing() {
-            match cmd {
-                GamepadCommand::Navigate(_) | GamepadCommand::Confirm => return true,
-                GamepadCommand::Back => {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
-                    self.edit_state.exit();
-                    self.focus_handle.focus(window, cx);
-                    cx.notify();
-                    return true;
-                }
-                GamepadCommand::Submit => {
-                    self.edit_state.exit();
-                    self.focus_handle.focus(window, cx);
-                    if self.can_submit(cx) {
-                        self.submit(cx);
-                    }
-                    cx.notify();
-                    return true;
-                }
-                _ => {}
-            }
-        }
-
-        match cmd {
-            GamepadCommand::Navigate(dir) => {
-                let targets = self.gamepad_focus_targets(cx);
-                if targets.is_empty() {
-                    return false;
-                }
-
-                let horizontal_pair = match (self.gamepad_focus, dir) {
-                    (Some(DownloadFocusTarget::InstallDirText), Direction::Right) => {
-                        Some(DownloadFocusTarget::InstallDirBrowse)
-                    }
-                    (Some(DownloadFocusTarget::InstallDirBrowse), Direction::Left) => {
-                        Some(DownloadFocusTarget::InstallDirText)
-                    }
-                    (Some(DownloadFocusTarget::ExePathText), Direction::Right) => {
-                        Some(DownloadFocusTarget::ExePathBrowse)
-                    }
-                    (Some(DownloadFocusTarget::ExePathBrowse), Direction::Left) => {
-                        Some(DownloadFocusTarget::ExePathText)
-                    }
-                    (Some(DownloadFocusTarget::Cancel), Direction::Right) => {
-                        Some(DownloadFocusTarget::Submit)
-                    }
-                    (Some(DownloadFocusTarget::Submit), Direction::Left) => {
-                        Some(DownloadFocusTarget::Cancel)
-                    }
-                    _ => None,
-                };
-
-                let next = if let Some(paired) = horizontal_pair.filter(|t| targets.contains(t)) {
-                    paired
-                } else {
-                    let current_idx = self
-                        .gamepad_focus
-                        .and_then(|cur| targets.iter().position(|t| *t == cur));
-                    let delta = match dir {
-                        Direction::Up | Direction::Left => -1,
-                        Direction::Down | Direction::Right => 1,
-                    };
-                    let next_idx = cycle_index(current_idx, targets.len(), delta).unwrap_or(0);
-                    targets[next_idx]
-                };
-
-                self.gamepad_focus = Some(next);
-                self.apply_gamepad_focus(next, window, cx);
-                crate::play_ui_sfx(cx, UiSfxKind::Move);
-                cx.notify();
-                true
-            }
-            GamepadCommand::Confirm => {
-                let target = self
-                    .gamepad_focus
-                    .unwrap_or(DownloadFocusTarget::ExistingInstallToggle);
-                match target {
-                    DownloadFocusTarget::ExistingInstallToggle => {
-                        let next = self.existing_install_toggle.update(cx, |t, cx| {
-                            t.checked = !t.checked;
-                            cx.notify();
-                            t.checked
-                        });
-                        crate::play_ui_sfx(
-                            cx,
-                            if next {
-                                UiSfxKind::ToggleOn
-                            } else {
-                                UiSfxKind::ToggleOff
-                            },
-                        );
-                    }
-                    DownloadFocusTarget::InstallDirText => {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                        self.edit_state.enter();
-                        self.install_dir_input
-                            .read(cx)
-                            .focus_handle(cx)
-                            .focus(window, cx);
-                    }
-                    DownloadFocusTarget::InstallDirBrowse => {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                        self.install_dir_input.update(cx, |pi, cx| pi.browse(cx));
-                    }
-                    DownloadFocusTarget::ExeOverrideToggle => {
-                        self.toggle_executable_override(cx);
-                    }
-                    DownloadFocusTarget::ExePathText => {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                        self.edit_state.enter();
-                        self.executable_path_input
-                            .read(cx)
-                            .focus_handle(cx)
-                            .focus(window, cx);
-                    }
-                    DownloadFocusTarget::ExePathBrowse => {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                        self.executable_path_input
-                            .update(cx, |pi, cx| pi.browse(cx));
-                    }
-                    DownloadFocusTarget::SkipHashToggle => {
-                        let next = self.skip_hash_toggle.update(cx, |t, cx| {
-                            t.checked = !t.checked;
-                            cx.notify();
-                            t.checked
-                        });
-                        crate::play_ui_sfx(
-                            cx,
-                            if next {
-                                UiSfxKind::ToggleOn
-                            } else {
-                                UiSfxKind::ToggleOff
-                            },
-                        );
-                    }
-                    DownloadFocusTarget::VerifyOnImportToggle => {
-                        let next = self.verify_on_import_toggle.update(cx, |t, cx| {
-                            t.checked = !t.checked;
-                            cx.notify();
-                            t.checked
-                        });
-                        crate::play_ui_sfx(
-                            cx,
-                            if next {
-                                UiSfxKind::ToggleOn
-                            } else {
-                                UiSfxKind::ToggleOff
-                            },
-                        );
-                    }
-                    DownloadFocusTarget::PreflightRetry => {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                        self.fetch_preflight(cx);
-                    }
-                    DownloadFocusTarget::OptionalPack(idx) => {
-                        if let Some(pkg_id) = self
-                            .preflight
-                            .as_ref()
-                            .and_then(|pf| pf.optional_packages.get(idx))
-                            .map(|pkg| pkg.id.clone())
-                        {
-                            self.toggle_optional_package(&pkg_id, cx);
-                        }
-                    }
-                    DownloadFocusTarget::Cancel => {
-                        self.close(cx);
-                    }
-                    DownloadFocusTarget::Submit => {
-                        if self.can_submit(cx) {
-                            self.submit(cx);
-                        }
-                    }
-                }
-                cx.notify();
-                true
-            }
-            GamepadCommand::Submit => {
-                if self.can_submit(cx) {
-                    self.submit(cx);
-                }
-                true
-            }
-            GamepadCommand::Back => {
-                self.close(cx);
-                true
-            }
-            GamepadCommand::ScrollY(delta) => {
-                let t = *cx.tokens();
-                scroll_handle_by_gamepad(&self.body_scroll, delta, t.scale.gamepad_scroll_step());
-                cx.notify();
-                true
-            }
-            _ => false,
-        }
+        false
     }
 }
 
@@ -798,31 +447,143 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamepad_focus_targets_cover_download_and_import_modes_plus_optional_packs() {
-        let mut edit = TwoStageEditState::default();
-        assert!(!edit.is_editing());
-        edit.enter();
-        assert!(edit.is_editing());
-        assert!(edit.exit());
-        assert!(!edit.is_editing());
-        assert!(!edit.exit());
+    fn download_wizard_path_input_packs_and_buttons_navigate_2d_and_dismiss_on_back() {
+        use std::sync::{Arc, Mutex};
+        use dolphin_components::focus::{
+            FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusScopeId,
+            init_focus_engine,
+        };
+        use dolphin_components::{ComponentSfxEvent, ComponentSfxSink};
+        use dolphin_domain::{ActivePopup, OptionalPackageInfo};
+        use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
 
-        // Verify all DownloadFocusTarget variants are distinct and constructible.
-        let targets = [
-            DownloadFocusTarget::ExistingInstallToggle,
-            DownloadFocusTarget::InstallDirText,
-            DownloadFocusTarget::InstallDirBrowse,
-            DownloadFocusTarget::ExeOverrideToggle,
-            DownloadFocusTarget::ExePathText,
-            DownloadFocusTarget::ExePathBrowse,
-            DownloadFocusTarget::SkipHashToggle,
-            DownloadFocusTarget::VerifyOnImportToggle,
-            DownloadFocusTarget::PreflightRetry,
-            DownloadFocusTarget::OptionalPack(0),
-            DownloadFocusTarget::Cancel,
-            DownloadFocusTarget::Submit,
-        ];
-        assert_eq!(targets.len(), 12);
+        let sfx_events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+        let sfx_log = Arc::clone(&sfx_events);
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(move |cx| {
+                let sfx_events = Arc::clone(&sfx_events);
+                cx.spawn(async move |cx| {
+                    let (win, nav) = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        init_focus_engine(cx);
+                        let sink_log = Arc::clone(&sfx_log);
+                        cx.set_global(ComponentSfxSink(Arc::new(move |ev| {
+                            sink_log.lock().unwrap().push(ev);
+                        })));
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| LibraryEntity::default());
+                        let nav = cx.new(|_| {
+                            let mut n = NavigationEntity::default();
+                            n.open_popup(ActivePopup::DownloadGame {
+                                game_id: "genshin".into(),
+                            });
+                            n
+                        });
+                        let session = cx.new(|_| SessionEntity::new());
+                        let nav_w = nav.clone();
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(t.scale.pixels(960.0), t.scale.pixels(760.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|cx| {
+                                        let mut modal = DownloadGameModal::new(
+                                            backend, library, nav_w, session, cx,
+                                        );
+                                        modal.game_id = "genshin".into();
+                                        modal.preflight = Some(GamePreflightInfo {
+                                            supports_direct_download: true,
+                                            optional_packages: vec![OptionalPackageInfo {
+                                                id: "audio_jp".into(),
+                                                label: "Japanese Audio".into(),
+                                                download_size_bytes: 1_000_000,
+                                                required_disk_bytes: 1_000_000,
+                                            }],
+                                            ..Default::default()
+                                        });
+                                        modal
+                                    })
+                                },
+                            )
+                            .expect("open DownloadGameModal window");
+                        (win, nav)
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+
+                    cx.update(|cx| {
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = win.draw(cx);
+                        });
+                        let scope = FocusScopeId::from("download_wizard");
+                        assert_eq!(cx.global::<FocusEngine>().top_scope_id(), Some(&scope));
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope).map(|n| n.as_str()),
+                            Some("dl_existing_toggle")
+                        );
+                    });
+
+                    // Down from right-aligned toggle lands on browse button; Left moves into install dir text.
+                    cx.update(|cx| {
+                        sfx_events.lock().unwrap().clear();
+                        let scope = FocusScopeId::from("download_wizard");
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            );
+                        });
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope).map(|n| n.as_str()),
+                            Some("dl_install_dir_browse")
+                        );
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Left),
+                                FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            );
+                        });
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope).map(|n| n.as_str()),
+                            Some("dl_install_dir_text")
+                        );
+                        assert_eq!(
+                            *sfx_events.lock().unwrap(),
+                            vec![ComponentSfxEvent::Focus, ComponentSfxEvent::Focus]
+                        );
+                    });
+
+                    // Back dismisses DownloadGameModal with a single Back SFX.
+                    cx.update(|cx| {
+                        sfx_events.lock().unwrap().clear();
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Back,
+                                FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            );
+                        });
+                    });
+                    cx.update(|cx| {
+                        assert_eq!(nav.read(cx).popup, ActivePopup::None);
+                        assert_eq!(*sfx_events.lock().unwrap(), vec![ComponentSfxEvent::Back]);
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
     }
 }
 

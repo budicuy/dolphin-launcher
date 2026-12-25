@@ -13,22 +13,27 @@ use gpui::{
     Styled, StyledImage, Window, div, img,
 };
 use dolphin_backend_api::LauncherBackend;
-use dolphin_components::ThemeExt;
-use dolphin_components::{ActiveLocale, LocaleExt};
+use dolphin_components::action_card::ActionCard;
 use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::card::SurfaceRadius;
+use dolphin_components::focus::{
+    FocusScope, ScopeLayer, is_node_editing,
+};
 use dolphin_components::modal::{ModalBackdrop, PopupFrame};
 use dolphin_components::text_input::{PathInput, TextInput};
 use dolphin_components::tokens::DesignTokens;
+use dolphin_components::{ActiveLocale, ComponentSfxEvent, LocaleExt, ThemeExt};
 use dolphin_domain::{
     ArtworkCandidate, ArtworkImageOption, ArtworkProviderKind, ArtworkSearchKind, ArtworkSource,
 };
-use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{NavigationEntity, SessionEntity};
 use state::AddLocalGameFormState;
 
 const AUTOCOMPLETE_DEBOUNCE: Duration = Duration::from_millis(400);
 const ALLOWED_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "ico"];
+/// Focus scope identifier for [`AddLocalGameModal`].
+pub const ADD_LOCAL_GAME_SCOPE_ID: &str = "add_local_game";
 
 /// Modal popup for importing an external `.exe` game as a Local Game.
 pub struct AddLocalGameModal {
@@ -67,13 +72,25 @@ impl AddLocalGameModal {
         session: Entity<SessionEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let exe_path_input = cx.new(|cx| PathInput::new(false, cx));
-        let prefix_dir_input = cx.new(|cx| PathInput::new(true, cx));
+        let exe_path_input = cx.new(|cx| {
+            let mut input = PathInput::new(false, cx);
+            input.set_focus_ids("add_local_exe_text", "add_local_exe_browse", cx);
+            input
+        });
+        let prefix_dir_input = cx.new(|cx| {
+            let mut input = PathInput::new(true, cx);
+            input.set_focus_ids("add_local_prefix_text", "add_local_prefix_browse", cx);
+            input
+        });
         let title_input = cx.new(|cx| {
-            TextInput::new(cx).placeholder(cx.tr("add_local.game_title_placeholder"))
+            TextInput::new(cx)
+                .focus_id("add_local_title_input")
+                .placeholder(cx.tr("add_local.game_title_placeholder"))
         });
         let image_search_input = cx.new(|cx| {
-            TextInput::new(cx).placeholder(cx.tr("add_local.search_artwork_placeholder"))
+            TextInput::new(cx)
+                .focus_id("add_local_img_search_input")
+                .placeholder(cx.tr("add_local.search_artwork_placeholder"))
         });
         let focus_handle = cx.focus_handle();
 
@@ -205,9 +222,13 @@ impl AddLocalGameModal {
         self.title_input.read(cx).focus_handle(cx).focus(window, cx);
     }
 
-    /// Returns `true` when any text field inside the modal is focused.
+    /// Returns `true` when any text field inside the modal is capturing text input.
     pub fn is_editing_text(&self, window: &Window, cx: &App) -> bool {
-        self.title_input.read(cx).focus_handle(cx).is_focused(window)
+        is_node_editing(cx, &"add_local_title_input".into())
+            || is_node_editing(cx, &"add_local_img_search_input".into())
+            || is_node_editing(cx, &"add_local_exe_text".into())
+            || is_node_editing(cx, &"add_local_prefix_text".into())
+            || self.title_input.read(cx).focus_handle(cx).is_focused(window)
             || self
                 .image_search_input
                 .read(cx)
@@ -215,8 +236,7 @@ impl AddLocalGameModal {
                 .is_focused(window)
     }
 
-    fn close_modal(&self, cx: &mut Context<Self>) {
-        crate::play_ui_sfx(cx, UiSfxKind::Back);
+    fn close_modal_silent(&self, cx: &mut Context<Self>) {
         NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
             nav.close_popup();
         });
@@ -293,7 +313,6 @@ impl AddLocalGameModal {
     }
 
     fn apply_candidate(&mut self, candidate: ArtworkCandidate, cx: &mut Context<Self>) {
-        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.form_state.apply_candidate(&candidate);
         self.suppress_title_observer = true;
         self.title_input.update(cx, |ti, cx| {
@@ -355,7 +374,6 @@ impl AddLocalGameModal {
     }
 
     fn open_steamgriddb_settings(&self, cx: &mut Context<Self>) {
-        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
             nav.close_popup();
             nav.request_open_steamgriddb_settings();
@@ -568,7 +586,6 @@ impl AddLocalGameModal {
             }
         };
 
-        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.is_submitting = true;
         self.submit_error = None;
         cx.notify();
@@ -700,38 +717,50 @@ impl AddLocalGameModal {
                     .flex_wrap()
                     .items_center()
                     .gap(t.scale.space_xs())
-                    .child(
+                    .child({
+                        let weak = cx.entity().downgrade();
                         Button::secondary(cx.tr("common.search"))
                             .id(ElementId::Name(format!("add_local_{id_prefix}_search").into()))
+                            .focus_id(format!("add_local_{id_prefix}_search"))
                             .size(ButtonSize::Sm)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_image_search(kind, cx);
-                            })),
-                    )
-                    .child(
+                            .on_activate(move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.open_image_search(kind, cx);
+                                });
+                            })
+                    })
+                    .child({
+                        let weak = cx.entity().downgrade();
                         Button::secondary(cx.tr("common.import_file"))
                             .id(ElementId::Name(format!("add_local_{id_prefix}_import").into()))
+                            .focus_id(format!("add_local_{id_prefix}_import"))
                             .size(ButtonSize::Sm)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.import_local_image(kind, cx);
-                            })),
-                    )
-                    .child(
+                            .on_activate(move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.import_local_image(kind, cx);
+                                });
+                            })
+                    })
+                    .child({
+                        let weak = cx.entity().downgrade();
                         Button::secondary(cx.tr("common.clear"))
                             .id(ElementId::Name(format!("add_local_{id_prefix}_clear").into()))
+                            .focus_id(format!("add_local_{id_prefix}_clear"))
                             .size(ButtonSize::Sm)
                             .disabled(!has_selection)
-                            .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                match kind {
-                                    ArtworkSearchKind::Icon => this.form_state.clear_icon(),
-                                    ArtworkSearchKind::Background => {
-                                        this.form_state.clear_background()
+                            .sfx(Some(ComponentSfxEvent::Back))
+                            .on_activate(move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    match kind {
+                                        ArtworkSearchKind::Icon => this.form_state.clear_icon(),
+                                        ArtworkSearchKind::Background => {
+                                            this.form_state.clear_background()
+                                        }
                                     }
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                                    cx.notify();
+                                });
+                            })
+                    }),
             )
     }
 }
@@ -874,45 +903,53 @@ impl Render for AddLocalGameModal {
                     };
 
                     let cand_for_click = candidate.clone();
+                    let weak = cx.entity().downgrade();
                     dropdown = dropdown.child(
-                        div()
-                            .id(ElementId::Name(format!("add_local_cand_{idx}").into()))
-                            .px(t.scale.space_sm())
-                            .py(t.scale.space_xs())
-                            .rounded(t.radius.sm)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(t.scale.space_sm())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.colors.bg_surface_hover))
+                        ActionCard::new(format!("add_local_cand_{idx}"))
+                            .radius(SurfaceRadius::Sm)
+                            .full_width(true)
+                            .sfx(Some(ComponentSfxEvent::Confirm))
+                            .on_activate(move |_, cx| {
+                                let cand = cand_for_click.clone();
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.apply_candidate(cand, cx);
+                                });
+                            })
                             .child(
                                 div()
+                                    .id(ElementId::Name(format!("add_local_cand_{idx}").into()))
+                                    .w_full()
+                                    .px(t.scale.space_sm())
+                                    .py(t.scale.space_xs())
                                     .flex()
                                     .items_center()
+                                    .justify_between()
                                     .gap(t.scale.space_sm())
-                                    .min_w_0()
-                                    .child(thumb_el)
                                     .child(
                                         div()
-                                            .text_size(t.typography.sm())
-                                            .text_color(t.colors.text_primary)
-                                            .child(candidate.title),
+                                            .flex()
+                                            .items_center()
+                                            .gap(t.scale.space_sm())
+                                            .min_w_0()
+                                            .child(thumb_el)
+                                            .child(
+                                                div()
+                                                    .text_size(t.typography.sm())
+                                                    .text_color(t.colors.text_primary)
+                                                    .child(candidate.title),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(t.scale.space_xs())
+                                            .py(t.scale.pixels(2.0))
+                                            .rounded(t.radius.xs)
+                                            .bg(t.colors.accent_soft)
+                                            .text_size(t.typography.xs())
+                                            .text_color(t.colors.accent_primary)
+                                            .child(source_badge),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .px(t.scale.space_xs())
-                                    .py(t.scale.pixels(2.0))
-                                    .rounded(t.radius.xs)
-                                    .bg(t.colors.accent_soft)
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.accent_primary)
-                                    .child(source_badge),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.apply_candidate(cand_for_click.clone(), cx);
-                            })),
+                            ),
                     );
                 }
             }
@@ -975,72 +1012,89 @@ impl Render for AddLocalGameModal {
                                 .text_color(t.colors.text_primary)
                                 .child(kind_label),
                         )
-                        .child(
+                        .child({
+                            let weak = cx.entity().downgrade();
                             Button::secondary(cx.tr("common.close"))
                                 .id("add_local_img_search_close")
+                                .focus_id("add_local_img_search_close")
                                 .size(ButtonSize::Sm)
-                                .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_image_search = None;
-                                    this.is_searching_images = false;
-                                    this.image_search_error = None;
-                                    this.image_search_generation =
-                                        this.image_search_generation.wrapping_add(1);
-                                    cx.notify();
-                                })),
-                        ),
+                                .sfx(Some(ComponentSfxEvent::Back))
+                                .on_activate(move |_, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.active_image_search = None;
+                                        this.is_searching_images = false;
+                                        this.image_search_error = None;
+                                        this.image_search_generation =
+                                            this.image_search_generation.wrapping_add(1);
+                                        cx.notify();
+                                    });
+                                })
+                        }),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(t.scale.space_xs())
-                        .child(
+                        .child({
+                            let weak = cx.entity().downgrade();
                             Button::new(cx.tr("add_local.provider_steam"))
                                 .id("add_local_img_provider_steam")
+                                .focus_id("add_local_img_provider_steam")
                                 .tone(if is_steam_store {
                                     ButtonTone::Primary
                                 } else {
                                     ButtonTone::Secondary
                                 })
                                 .size(ButtonSize::Sm)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_image_search_provider(
-                                        ArtworkProviderKind::SteamStore,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .child(
+                                .on_activate(move |_, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.select_image_search_provider(
+                                            ArtworkProviderKind::SteamStore,
+                                            cx,
+                                        );
+                                    });
+                                })
+                        })
+                        .child({
+                            let weak = cx.entity().downgrade();
                             Button::new(cx.tr("add_local.provider_sgdb"))
                                 .id("add_local_img_provider_sgdb")
+                                .focus_id("add_local_img_provider_sgdb")
                                 .tone(if is_sgdb {
                                     ButtonTone::Primary
                                 } else {
                                     ButtonTone::Secondary
                                 })
                                 .size(ButtonSize::Sm)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_image_search_provider(
-                                        ArtworkProviderKind::SteamGridDb,
-                                        cx,
-                                    );
-                                })),
-                        ),
+                                .on_activate(move |_, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.select_image_search_provider(
+                                            ArtworkProviderKind::SteamGridDb,
+                                            cx,
+                                        );
+                                    });
+                                })
+                        }),
                 );
 
             if needs_sgdb_key {
+                let weak = cx.entity().downgrade();
                 panel = panel.child(
                     div().flex().items_center().child(
                         Button::primary(cx.tr("add_local.add_sgdb_key"))
                             .id("add_local_img_add_sgdb_key")
+                            .focus_id("add_local_img_add_sgdb_key")
                             .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_steamgriddb_settings(cx);
-                            })),
+                            .on_activate(move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.open_steamgriddb_settings(cx);
+                                });
+                            }),
                     ),
                 );
             } else {
+                let weak = cx.entity().downgrade();
                 panel = panel.child(
                     div()
                         .flex()
@@ -1050,11 +1104,15 @@ impl Render for AddLocalGameModal {
                         .child(
                             Button::primary(cx.tr("common.search"))
                                 .id("add_local_img_search_go")
+                                .focus_id("add_local_img_search_go")
                                 .size(ButtonSize::Sm)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let q = this.image_search_input.read(cx).text().to_string();
-                                    this.run_image_search(q, kind, cx);
-                                })),
+                                .on_activate(move |_, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        let q =
+                                            this.image_search_input.read(cx).text().to_string();
+                                        this.run_image_search(q, kind, cx);
+                                    });
+                                }),
                         ),
                 );
 
@@ -1077,14 +1135,18 @@ impl Render for AddLocalGameModal {
                                 .child(err.clone()),
                         );
                     if is_sgdb {
+                        let weak = cx.entity().downgrade();
                         err_box = err_box.child(
                             div().flex().items_center().child(
                                 Button::secondary(cx.tr("add_local.open_settings"))
                                     .id("add_local_img_open_settings")
+                                    .focus_id("add_local_img_open_settings")
                                     .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_steamgriddb_settings(cx);
-                                    })),
+                                    .on_activate(move |_, cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.open_steamgriddb_settings(cx);
+                                        });
+                                    }),
                             ),
                         );
                     }
@@ -1131,36 +1193,41 @@ impl Render for AddLocalGameModal {
                                 .into_any_element(),
                         };
                         let chosen_url = opt.image_url.clone();
+                        let weak = cx.entity().downgrade();
                         grid = grid.child(
-                            div()
-                                .id(ElementId::Name(format!("add_local_img_opt_{idx}").into()))
-                                .w(w)
-                                .h(h)
-                                .rounded(t.radius.sm)
-                                .overflow_hidden()
-                                .bg(t.colors.bg_surface)
-                                .border_1()
-                                .border_color(t.colors.border_subtle)
-                                .cursor_pointer()
-                                .hover(|s| s.border_color(t.colors.accent_primary))
-                                .child(thumb)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                                    let source = ArtworkSource::RemoteUrl(chosen_url.clone());
-                                    match kind {
-                                        ArtworkSearchKind::Icon => {
-                                            this.form_state.set_custom_icon(source, None);
+                            ActionCard::new(format!("add_local_img_opt_{idx}"))
+                                .radius(SurfaceRadius::Sm)
+                                .sfx(Some(ComponentSfxEvent::Confirm))
+                                .on_activate(move |_, cx| {
+                                    let url = chosen_url.clone();
+                                    let _ = weak.update(cx, |this, cx| {
+                                        let source = ArtworkSource::RemoteUrl(url.clone());
+                                        match kind {
+                                            ArtworkSearchKind::Icon => {
+                                                this.form_state.set_custom_icon(source, None);
+                                            }
+                                            ArtworkSearchKind::Background => {
+                                                this.form_state
+                                                    .set_custom_background(source, None);
+                                            }
                                         }
-                                        ArtworkSearchKind::Background => {
-                                            this.form_state.set_custom_background(source, None);
-                                        }
-                                    }
-                                    this.fetch_slot_preview(kind, chosen_url.clone(), cx);
-                                    this.active_image_search = None;
-                                    this.is_searching_images = false;
-                                    this.image_search_error = None;
-                                    cx.notify();
-                                })),
+                                        this.fetch_slot_preview(kind, url, cx);
+                                        this.active_image_search = None;
+                                        this.is_searching_images = false;
+                                        this.image_search_error = None;
+                                        cx.notify();
+                                    });
+                                })
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(
+                                            format!("add_local_img_opt_{idx}").into(),
+                                        ))
+                                        .w(w)
+                                        .h(h)
+                                        .overflow_hidden()
+                                        .child(thumb),
+                                ),
                         );
                     }
                     panel = panel.child(grid);
@@ -1179,6 +1246,8 @@ impl Render for AddLocalGameModal {
             );
         }
 
+        let weak_cancel = cx.entity().downgrade();
+        let weak_submit = cx.entity().downgrade();
         let footer = div()
             .flex()
             .items_center()
@@ -1186,12 +1255,15 @@ impl Render for AddLocalGameModal {
             .child(
                 Button::secondary(cx.tr("common.cancel"))
                     .id("add_local_cancel_btn")
+                    .focus_id("add_local_cancel_btn")
                     .size(ButtonSize::Md)
-                    .silent()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reset(cx);
-                        this.close_modal(cx);
-                    })),
+                    .sfx(Some(ComponentSfxEvent::Back))
+                    .on_activate(move |_, cx| {
+                        let _ = weak_cancel.update(cx, |this, cx| {
+                            this.reset(cx);
+                            this.close_modal_silent(cx);
+                        });
+                    }),
             )
             .child(
                 Button::primary(if self.is_submitting {
@@ -1200,11 +1272,15 @@ impl Render for AddLocalGameModal {
                     cx.tr("add_local.title")
                 })
                 .id("add_local_submit_btn")
+                .focus_id("add_local_submit_btn")
                 .size(ButtonSize::Md)
                 .disabled(!can_submit)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.submit(cx);
-                })),
+                .sfx(Some(ComponentSfxEvent::Confirm))
+                .on_activate(move |_, cx| {
+                    let _ = weak_submit.update(cx, |this, cx| {
+                        this.submit(cx);
+                    });
+                }),
             );
 
         let frame = PopupFrame::new(cx.tr("add_local.title"), body)
@@ -1213,23 +1289,32 @@ impl Render for AddLocalGameModal {
             .on_close({
                 let nav = self.navigation.clone();
                 move |_, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
                     NavigationEntity::update_and_notify(&nav, cx, |nav| {
                         nav.close_popup();
                     });
                 }
             });
 
-        ModalBackdrop::new(frame)
+        let nav_dismiss = self.navigation.clone();
+        let backdrop = ModalBackdrop::new(frame)
             .id("add_local_game_backdrop")
             .on_close({
                 let nav = self.navigation.clone();
                 move |_, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
                     NavigationEntity::update_and_notify(&nav, cx, |nav| {
                         nav.close_popup();
                     });
                 }
+            });
+
+        FocusScope::new(ADD_LOCAL_GAME_SCOPE_ID, ScopeLayer::Modal, backdrop)
+            .default_node("add_local_title_input")
+            .on_dismiss(move |_, cx| {
+                NavigationEntity::update_and_notify(&nav_dismiss, cx, |nav| {
+                    nav.close_popup();
+                });
             })
     }
 }

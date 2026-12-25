@@ -1144,9 +1144,21 @@ impl RootShell {
         }
 
         if !self._session.read(cx).global_settings.setup_completed {
-            return self
-                .setup_screen
-                .update(cx, |s, cx| s.handle_gamepad_command(cmd, window, cx));
+            if cmd == GamepadCommand::Submit {
+                self.setup_screen
+                    .update(cx, |s, cx| s.submit_from_shortcut(cx));
+                return true;
+            }
+            if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                    focus_cmd, input_mode, window, cx,
+                );
+                if res.handled {
+                    cx.notify();
+                }
+                return res.handled;
+            }
+            return false;
         }
 
         if self.is_gamepad_mode_ui(cx) {
@@ -1161,24 +1173,16 @@ impl RootShell {
             }
             let active_popup = self.navigation.read(cx).popup.clone();
             match active_popup {
-                ActivePopup::DownloadGame { .. } => {
-                    return self
-                        .download_game_modal
-                        .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
-                }
-                ActivePopup::AddLocalGame => {
-                    if cmd == GamepadCommand::Back {
-                        self.navigation.update(cx, |nav, cx| {
-                            nav.close_popup();
-                            cx.notify();
-                        });
+                ActivePopup::DownloadGame { .. }
+                | ActivePopup::AddLocalGame
+                | ActivePopup::LocalRuntimeRequired => {
+                    if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            focus_cmd, input_mode, window, cx,
+                        );
+                        cx.notify();
                     }
                     return true;
-                }
-                ActivePopup::LocalRuntimeRequired => {
-                    return self
-                        .local_runtime_required_modal
-                        .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
                 }
                 ActivePopup::GameSettings { .. } | ActivePopup::None => {}
             }
@@ -1199,7 +1203,10 @@ impl RootShell {
 
         let active_popup = self.navigation.read(cx).popup.clone();
         match active_popup {
-            ActivePopup::GameSettings { .. } => {
+            ActivePopup::GameSettings { .. }
+            | ActivePopup::DownloadGame { .. }
+            | ActivePopup::LocalRuntimeRequired
+            | ActivePopup::AddLocalGame => {
                 if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
                     return dolphin_components::focus::FocusEngine::dispatch_command(
                         focus_cmd, input_mode, window, cx,
@@ -1208,17 +1215,7 @@ impl RootShell {
                 }
                 return false;
             }
-            ActivePopup::DownloadGame { .. } => {
-                return self
-                    .download_game_modal
-                    .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
-            }
-            ActivePopup::LocalRuntimeRequired => {
-                return self
-                    .local_runtime_required_modal
-                    .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
-            }
-            ActivePopup::AddLocalGame | ActivePopup::None => {}
+            ActivePopup::None => {}
         }
 
         if self.global_hud.read(cx).is_drawer_open() {
@@ -1594,7 +1591,10 @@ impl Render for RootShell {
                 }))
                 .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     let key = event.keystroke.key.as_str();
-                    let editing = this.setup_screen.read(cx).is_editing_text(window, cx);
+                    let editing = this.setup_screen.read(cx).is_editing_text(window, cx)
+                        || cx
+                            .try_global::<dolphin_components::focus::FocusEngine>()
+                            .is_some_and(|e| e.is_capturing_text());
                     let is_nav_key = matches!(
                         key,
                         "up" | "down" | "left" | "right" | "tab" | "enter" | "space" | "escape"
@@ -1610,12 +1610,67 @@ impl Render for RootShell {
                     {
                         cx.notify();
                     }
-                    let handled = this
-                        .setup_screen
-                        .update(cx, |s, cx| s.handle_key_down(event, window, cx));
-                    if handled {
+                    if event.keystroke.modifiers.control && key == "enter" {
+                        this.setup_screen
+                            .update(cx, |s, cx| s.submit_from_shortcut(cx));
                         cx.notify();
                         cx.stop_propagation();
+                        return;
+                    }
+                    if key == "tab" {
+                        let delta = if event.keystroke.modifiers.shift { -1 } else { 1 };
+                        this.setup_screen
+                            .update(cx, |s, cx| s.focus_next_target(delta, window, cx));
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if editing {
+                        if matches!(key, "escape" | "enter") {
+                            let exited = this
+                                .setup_screen
+                                .update(cx, |s, cx| s.exit_text_edit(window, cx));
+                            if exited {
+                                if key == "escape" {
+                                    dolphin_components::emit_component_sfx(
+                                        cx,
+                                        dolphin_components::ComponentSfxEvent::Back,
+                                    );
+                                }
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                        }
+                        return;
+                    }
+                    let focus_cmd = match key {
+                        "up" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Up,
+                        )),
+                        "down" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Down,
+                        )),
+                        "left" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Left,
+                        )),
+                        "right" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Right,
+                        )),
+                        "enter" | "space" => Some(dolphin_components::focus::FocusCommand::Activate),
+                        "escape" => Some(dolphin_components::focus::FocusCommand::Back),
+                        _ => None,
+                    };
+                    if let Some(cmd) = focus_cmd {
+                        let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                            cmd,
+                            dolphin_components::focus::FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        if res.handled {
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
                     }
                 }))
                 .child(self.background_stage.clone())

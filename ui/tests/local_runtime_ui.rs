@@ -10,7 +10,6 @@ use dolphin_domain::{
     LocalRuntimeOpState, LocalRuntimeOverview, LocalRuntimeStatus, ProtonVariant,
     ReleaseCatalogState, RemoteReleaseInfo,
 };
-use dolphin_gamepad::{Direction, GamepadCommand};
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{
     DispatchTarget, LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity,
@@ -19,7 +18,7 @@ use dolphin_ui::entities::{
 use dolphin_ui::gamepad::GamepadInputMode;
 use dolphin_ui::global_hud::{GlobalDrawer, GlobalHud, SettingsCategory};
 use dolphin_ui::popups::local_runtime_required::{
-    WIZARD_MAX_PROTON_RELEASES, WizardFocusItem, WizardStep, can_advance_from,
+    LOCAL_RUNTIME_REQUIRED_SCOPE_ID, WIZARD_MAX_PROTON_RELEASES, WizardStep, can_advance_from,
     initial_step_for_status, is_step_complete, is_step_unlocked, visible_proton_releases,
 };
 use dolphin_ui::popups::{
@@ -295,8 +294,9 @@ fn gamepad_back_steps_back_then_closes_wizard_modal() {
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
             cx.spawn(async move |cx| {
-                cx.update(|cx| {
+                let (window, nav) = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
+                    dolphin_components::focus::init_focus_engine(cx);
                     let backend = Arc::new(common::StubBackend::new());
                     let nav = cx.new(|_| {
                         let mut n = NavigationEntity::new();
@@ -326,29 +326,97 @@ fn gamepad_back_steps_back_then_closes_wizard_modal() {
                             })
                         })
                         .expect("open LocalRuntimeRequiredModal window");
+                    (window, nav)
+                });
+                let any_win: gpui::AnyWindowHandle = window.into();
 
+                cx.update(|cx| {
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = win.draw(cx);
+                    });
                     window
-                        .update(cx, |modal, window, cx| {
+                        .update(cx, |modal, _, _| {
                             // Opens on Step 2 (SteamRT) because Bridge is complete.
                             assert_eq!(modal.active_step(), WizardStep::SteamRt);
-                            modal.focus_initial(window, cx);
+                        })
+                        .expect("verify initial step");
+                    // First Back goes from Step 2 -> Step 1 without closing modal.
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        assert!(
+                            dolphin_components::focus::FocusEngine::dispatch_command(
+                                dolphin_components::focus::FocusCommand::Back,
+                                dolphin_components::focus::FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            )
+                            .handled
+                        );
+                    });
+                });
 
-                            // First Back goes from Step 2 -> Step 1 without closing modal.
-                            assert!(modal.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                cx.update(|cx| {
+                    window
+                        .update(cx, |modal, _, cx| {
                             assert_eq!(modal.active_step(), WizardStep::Bridge);
                             assert_eq!(nav.read(cx).popup, ActivePopup::LocalRuntimeRequired);
-
-                            // Confirm on Step 1 advances back to Step 2.
-                            assert!(
-                                modal.handle_gamepad_command(GamepadCommand::Confirm, window, cx)
-                            );
-                            assert_eq!(modal.active_step(), WizardStep::SteamRt);
-
-                            // Back twice closes the modal cleanly.
-                            assert!(modal.handle_gamepad_command(GamepadCommand::Back, window, cx));
-                            assert!(modal.handle_gamepad_command(GamepadCommand::Back, window, cx));
                         })
-                        .expect("window update back");
+                        .expect("verify step back to Bridge");
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = win.draw(cx);
+                    });
+                    // Move focus to Next button and activate back to SteamRt.
+                    let scope = dolphin_components::focus::FocusScopeId::from(
+                        LOCAL_RUNTIME_REQUIRED_SCOPE_ID,
+                    );
+                    assert!(cx.global_mut::<dolphin_components::focus::FocusEngine>().set_active_node(
+                        &scope,
+                        &dolphin_components::focus::FocusNodeId::from("wizard_footer_next_btn"),
+                    ));
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        assert!(
+                            dolphin_components::focus::FocusEngine::dispatch_command(
+                                dolphin_components::focus::FocusCommand::Activate,
+                                dolphin_components::focus::FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            )
+                            .handled
+                        );
+                    });
+                });
+
+                cx.update(|cx| {
+                    window
+                        .update(cx, |modal, _, _| {
+                            assert_eq!(modal.active_step(), WizardStep::SteamRt);
+                        })
+                        .expect("verify advanced to SteamRt");
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = win.draw(cx);
+                    });
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Back,
+                            dolphin_components::focus::FocusInputMode::Gamepad,
+                            win,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = win.draw(cx);
+                    });
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Back,
+                            dolphin_components::focus::FocusInputMode::Gamepad,
+                            win,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
                     assert_eq!(nav.read(cx).popup, ActivePopup::None);
                     cx.quit();
                 });
@@ -593,9 +661,10 @@ fn wizard_step_proton_is_single_column_scrollable_with_keyboard_nav() {
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
             cx.spawn(async move |cx| {
-                cx.update(|cx| {
+                let window = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
                     cx.set_global(GamepadInputMode::default());
+                    dolphin_components::focus::init_focus_engine(cx);
                     let backend = Arc::new(common::StubBackend::new());
                     let nav = cx.new(|_| {
                         let mut n = NavigationEntity::new();
@@ -618,75 +687,109 @@ fn wizard_step_proton_is_single_column_scrollable_with_keyboard_nav() {
                     });
                     let nav_w = nav.clone();
                     let session_w = session.clone();
-                    let window = cx
-                        .open_window(test_window_options(), move |_, cx| {
-                            cx.new(|cx| {
-                                LocalRuntimeRequiredModal::new(backend, nav_w, session_w, cx)
-                            })
+                    cx.open_window(test_window_options(), move |_, cx| {
+                        cx.new(|cx| {
+                            LocalRuntimeRequiredModal::new(backend, nav_w, session_w, cx)
                         })
-                        .expect("open LocalRuntimeRequiredModal window");
+                    })
+                    .expect("open LocalRuntimeRequiredModal window")
+                });
 
+                let any_win: gpui::AnyWindowHandle = window.into();
+                cx.update(|cx| {
                     window
-                        .update(cx, |modal, window, cx| {
+                        .update(cx, |modal, _win, cx| {
                             assert!(modal.set_step(WizardStep::Proton, cx));
-                            let items = modal.focus_items(cx);
-                            assert!(items.contains(&WizardFocusItem::StepTab(WizardStep::Bridge)));
-                            assert!(items.contains(&WizardFocusItem::ProtonVariantTab(
-                                ProtonVariant::Ge
-                            )));
-                            assert!(items.contains(&WizardFocusItem::ProtonReleaseRow(0)));
-                            assert!(items.contains(&WizardFocusItem::ProtonReleaseRow(7)));
-                            assert!(!items.contains(&WizardFocusItem::ProtonReleaseRow(8)));
-                            assert!(items.contains(&WizardFocusItem::FooterBack));
-                            assert!(items.contains(&WizardFocusItem::FooterPrimary));
-
-                            // Cycle from FooterPrimary -> wraps to StepTab(Bridge) -> ... -> ProtonVariantTab(Ge).
-                            modal.focus_initial(window, cx);
-                            assert_eq!(
-                                modal.focused_item(),
-                                Some(&WizardFocusItem::FooterPrimary)
-                            );
-                            for _ in 0..5 {
-                                assert!(modal.handle_gamepad_command(
-                                    GamepadCommand::Navigate(Direction::Down),
-                                    window,
-                                    cx,
-                                ));
-                            }
-                            assert_eq!(
-                                modal.focused_item(),
-                                Some(&WizardFocusItem::ProtonVariantTab(ProtonVariant::Ge))
-                            );
-
-                            // Right/Left on ProtonVariantTab switches active variant tab directly.
-                            assert!(modal.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Right),
-                                window,
-                                cx,
-                            ));
-                            assert_eq!(modal.selected_proton_variant(), ProtonVariant::CachyOs);
-                            assert!(modal.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Left),
-                                window,
-                                cx,
-                            ));
-                            assert_eq!(modal.selected_proton_variant(), ProtonVariant::Ge);
-
-                            // Move down past the other 3 variant tabs into ProtonReleaseRow(0).
-                            for _ in 0..4 {
-                                assert!(modal.handle_gamepad_command(
-                                    GamepadCommand::Navigate(Direction::Down),
-                                    window,
-                                    cx,
-                                ));
-                            }
-                            assert_eq!(
-                                modal.focused_item(),
-                                Some(&WizardFocusItem::ProtonReleaseRow(0))
-                            );
-                            let _ = modal.render(window, cx);
                         })
-                        .expect("wizard proton keyboard nav");
+                        .expect("switch to Proton step");
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = win.draw(cx);
+                    });
+                    let engine = cx.global::<dolphin_components::focus::FocusEngine>();
+                    let scope = dolphin_components::focus::FocusScopeId::from(
+                        LOCAL_RUNTIME_REQUIRED_SCOPE_ID,
+                    );
+                    let node_ids: Vec<String> = engine
+                        .scope_nodes(&scope)
+                        .iter()
+                        .map(|n| n.id.as_str().to_string())
+                        .collect();
+                    assert!(node_ids.iter().any(|id| id == "wizard_step_0"));
+                    assert!(node_ids.iter().any(|id| id == "wizard_proton_tab_ge"));
+                    assert!(node_ids.iter().any(|id| id == "wizard_footer_back_btn"));
+                    assert!(node_ids.iter().any(|id| id == "wizard_footer_next_btn"));
+                    let install_btn_count = node_ids
+                        .iter()
+                        .filter(|id| id.starts_with("wizard_proton_install_ge_"))
+                        .count();
+                    assert_eq!(install_btn_count, WIZARD_MAX_PROTON_RELEASES);
+                    assert_eq!(
+                        engine.active_node(&scope).map(|n| n.as_str()),
+                        Some("wizard_proton_tab_ge")
+                    );
+                });
+
+                // Right/Left on ProtonVariantTab switches active variant tab directly via FocusEngine.
+                cx.update(|cx| {
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Navigate(
+                                dolphin_components::focus::FocusDirection::Right,
+                            ),
+                            dolphin_components::focus::FocusInputMode::Gamepad,
+                            win,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
+                    window
+                        .update(cx, |modal, _, _| {
+                            assert_eq!(modal.selected_proton_variant(), ProtonVariant::CachyOs);
+                        })
+                        .expect("verify cachyos");
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = win.draw(cx);
+                    });
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Navigate(
+                                dolphin_components::focus::FocusDirection::Left,
+                            ),
+                            dolphin_components::focus::FocusInputMode::Gamepad,
+                            win,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
+                    window
+                        .update(cx, |modal, _, _| {
+                            assert_eq!(modal.selected_proton_variant(), ProtonVariant::Ge);
+                        })
+                        .expect("verify ge");
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = win.draw(cx);
+                    });
+                    // Down moves directly into the first Proton release Install button.
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Navigate(
+                                dolphin_components::focus::FocusDirection::Down,
+                            ),
+                            dolphin_components::focus::FocusInputMode::Gamepad,
+                            win,
+                            cx,
+                        );
+                    });
+                    let scope = dolphin_components::focus::FocusScopeId::from(
+                        LOCAL_RUNTIME_REQUIRED_SCOPE_ID,
+                    );
+                    assert!(
+                        cx.global::<dolphin_components::focus::FocusEngine>()
+                            .active_node(&scope)
+                            .is_some_and(|n| n.as_str().starts_with("wizard_proton_install_ge_"))
+                    );
                     cx.quit();
                 });
             })

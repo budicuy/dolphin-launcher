@@ -18,7 +18,7 @@ use dolphin_domain::{
 use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
-use dolphin_ui::gamepad::{current_input_mode, set_input_mode, should_show_focus_ring};
+use dolphin_ui::gamepad::{current_input_mode, set_input_mode};
 use dolphin_ui::root_shell::RootShell;
 use gpui::{AnyWindowHandle, App, AppContext, Focusable, Keystroke, QuitMode, WindowOptions};
 
@@ -240,33 +240,44 @@ fn setup_screen_keyboard_navigation_and_text_edit_work_without_mouse() {
                 });
 
                 cx.update_window(any_root, |_, win, app| {
-                    assert_eq!(setup.read(app).focused_target_idx(), Some(4));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_continue_btn".to_string())
+                    );
                     assert!(setup.read(app).focus_handle(app).contains_focused(win, app));
                     assert!(!setup.read(app).is_editing_text(win, app));
                 })
                 .expect("verify initial setup focus");
 
-                // 2D keyboard navigation without any mouse input:
-                // Up -> PrefixDirText (2), Up -> InstallDirText (0), Right -> InstallDirBrowse (1), Left -> InstallDirText (0).
+                // 2D keyboard navigation along real spatial geometry without any mouse input:
+                // Up -> PrefixDirBrowse, Up -> InstallDirBrowse, Left -> InstallDirText.
                 cx.update_window(any_root, |_, win, app| {
                     win.dispatch_keystroke(Keystroke::parse("up").unwrap(), app);
                 })
                 .unwrap();
                 cx.update(|cx| draw_window(any_root, cx));
                 cx.update_window(any_root, |_, _win, app| {
-                    assert_eq!(setup.read(app).focused_target_idx(), Some(2));
-                    assert!(should_show_focus_ring(app));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_prefix_dir_browse".to_string())
+                    );
+                    assert!(
+                        app.try_global::<dolphin_components::focus::FocusEngine>()
+                            .is_some_and(|e| e.should_show_focus_ring())
+                    );
                 })
                 .unwrap();
 
                 cx.update_window(any_root, |_, win, app| {
                     win.dispatch_keystroke(Keystroke::parse("up").unwrap(), app);
-                    win.dispatch_keystroke(Keystroke::parse("right").unwrap(), app);
                 })
                 .unwrap();
                 cx.update(|cx| draw_window(any_root, cx));
                 cx.update_window(any_root, |_, _win, app| {
-                    assert_eq!(setup.read(app).focused_target_idx(), Some(1));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_install_dir_browse".to_string())
+                    );
                 })
                 .unwrap();
 
@@ -276,7 +287,10 @@ fn setup_screen_keyboard_navigation_and_text_edit_work_without_mouse() {
                 .unwrap();
                 cx.update(|cx| draw_window(any_root, cx));
                 cx.update_window(any_root, |_, _win, app| {
-                    assert_eq!(setup.read(app).focused_target_idx(), Some(0));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_install_dir_text".to_string())
+                    );
                 })
                 .unwrap();
 
@@ -309,7 +323,10 @@ fn setup_screen_keyboard_navigation_and_text_edit_work_without_mouse() {
                 cx.update(|cx| draw_window(any_root, cx));
                 cx.update_window(any_root, |_, win, app| {
                     assert!(setup.read(app).is_editing_text(win, app));
-                    assert_eq!(setup.read(app).focused_target_idx(), Some(0));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_install_dir_text".to_string())
+                    );
                 })
                 .unwrap();
 
@@ -342,7 +359,10 @@ fn setup_screen_keyboard_navigation_and_text_edit_work_without_mouse() {
                     win.dispatch_keystroke(Keystroke::parse("left").unwrap(), app);
                     win.dispatch_keystroke(Keystroke::parse("space").unwrap(), app);
                     assert!(setup.read(app).is_editing_text(win, app));
-                    assert_eq!(setup.read(app).focused_target_idx(), Some(0));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_install_dir_text".to_string())
+                    );
                 })
                 .unwrap();
 
@@ -357,7 +377,7 @@ fn setup_screen_keyboard_navigation_and_text_edit_work_without_mouse() {
                 })
                 .unwrap();
 
-                // Tab cycles linearly across all 5 targets back to CompleteSetup (4): 0 -> 1 -> 2 -> 3 -> 4.
+                // Tab cycles linearly across all 5 targets back to setup_continue_btn.
                 cx.update_window(any_root, |_, win, app| {
                     for _ in 0..4 {
                         win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
@@ -366,7 +386,10 @@ fn setup_screen_keyboard_navigation_and_text_edit_work_without_mouse() {
                 .unwrap();
                 cx.update(|cx| draw_window(any_root, cx));
                 cx.update_window(any_root, |_, _win, app| {
-                    assert_eq!(setup.read(app).focused_target_idx(), Some(4));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_continue_btn".to_string())
+                    );
                 })
                 .unwrap();
 
@@ -380,12 +403,26 @@ fn setup_screen_keyboard_navigation_and_text_edit_work_without_mouse() {
                         ));
                     });
                     assert_eq!(current_input_mode(app), InputMode::Gamepad);
-                    assert_eq!(setup.read(app).focused_target_idx(), Some(2));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_prefix_dir_browse".to_string())
+                    );
                     set_input_mode(InputMode::Pointer, None, app);
                     setup.update(app, |s, cx| s.focus_next_target(1, win, cx));
-                    assert_eq!(setup.read(app).focused_target_idx(), Some(3));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_continue_btn".to_string())
+                    );
+                    setup.update(app, |s, cx| s.focus_next_target(-1, win, cx));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_prefix_dir_browse".to_string())
+                    );
                     setup.update(app, |s, cx| s.focus_next_target(1, win, cx));
-                    assert_eq!(setup.read(app).focused_target_idx(), Some(4));
+                    assert_eq!(
+                        setup.read(app).active_focus_id(app).map(|n| n.as_str().to_string()),
+                        Some("setup_continue_btn".to_string())
+                    );
                 })
                 .unwrap();
 
