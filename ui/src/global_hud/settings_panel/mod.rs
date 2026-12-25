@@ -139,22 +139,10 @@ impl SettingsCategory {
         }
     }
 
-    /// Short subtitle shown under the category header.
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::General => "Interface, audio cues, and launch behavior.",
-            Self::Downloads => "Concurrent workers, bandwidth limit, and background downloads.",
-            Self::Storage => "Manage default directories, installed games, and Wine prefixes.",
-            Self::Proton => "Managed Wine/Proton runtime status and updates.",
-            Self::LocalGame => "Manage isolated umu-run, SteamRT, Proton builds, and optional add-ons for local games.",
-            Self::DolphinHud => "In-game FPS, hardware telemetry overlay, and updates.",
-            Self::Xxmi => "Official GitHub 3DMigoto mod loader packages and per-game toggles.",
-            Self::Updates => "Update channel, startup check, and in-place launcher updates.",
-            Self::About => "Project links, bug reports, game requests, and system info.",
-        }
-    }
-
     /// Localized short subtitle shown under the category header.
+    ///
+    /// Replaces the former hardcoded English `description()` helper so every
+    /// visible subtitle stays synchronized with the active locale.
     pub fn localized_description(self, cx: &App) -> &'static str {
         match self {
             Self::General => cx.tr("settings.cat_general_desc"),
@@ -1090,8 +1078,8 @@ impl SettingsPanel {
         }
     }
 
-    /// Handles gamepad navigation, value stepping, activation, and back capture.
-    /// Handles gamepad navigation, scroll, and confirmation inside the settings drawer.
+    /// Handles gamepad navigation, value stepping, scrolling, confirmation, and back capture
+    /// inside the settings drawer.
     pub fn handle_gamepad_command(
         &mut self,
         cmd: GamepadCommand,

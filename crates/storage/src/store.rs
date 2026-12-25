@@ -227,7 +227,6 @@ impl PersistedLocalGameRuntimeSettings {
     }
 }
 
-/// Global launcher settings as serialized in `config.json`.
 /// Persisted layout mode for the Library view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

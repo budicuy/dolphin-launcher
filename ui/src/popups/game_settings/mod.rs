@@ -160,12 +160,6 @@ pub struct GameSettingsModal {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) tab_focus_handles: [FocusHandle; 8],
     pub(crate) dolphin_hud_toggle_focus: FocusHandle,
-    #[allow(dead_code)]
-    pub(crate) mangohud_toggle_focus: FocusHandle,
-    #[allow(dead_code)]
-    pub(crate) gamemode_toggle_focus: FocusHandle,
-    #[allow(dead_code)]
-    pub(crate) gamescope_toggle_focus: FocusHandle,
     // Local Runtime tab focus handles
     pub(crate) local_prefix_browse_focus: FocusHandle,
     pub(crate) local_prefix_reset_focus: FocusHandle,
@@ -326,9 +320,6 @@ impl GameSettingsModal {
         let focus_handle = cx.focus_handle();
         let tab_focus_handles = std::array::from_fn(|_| cx.focus_handle());
         let dolphin_hud_toggle_focus = cx.focus_handle();
-        let mangohud_toggle_focus = cx.focus_handle();
-        let gamemode_toggle_focus = cx.focus_handle();
-        let gamescope_toggle_focus = cx.focus_handle();
         let local_prefix_browse_focus = cx.focus_handle();
         let local_prefix_reset_focus = cx.focus_handle();
         let local_prefix_open_focus = cx.focus_handle();
@@ -699,9 +690,6 @@ impl GameSettingsModal {
             focus_handle,
             tab_focus_handles,
             dolphin_hud_toggle_focus,
-            mangohud_toggle_focus,
-            gamemode_toggle_focus,
-            gamescope_toggle_focus,
             local_prefix_browse_focus,
             local_prefix_reset_focus,
             local_prefix_open_focus,

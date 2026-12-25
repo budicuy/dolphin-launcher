@@ -274,7 +274,7 @@ impl RootShell {
             hud.set_mode_layout(displayed_gamepad_mode, cx);
             hud
         });
-        cx.observe(&global_hud, |_, _, cx| cx.notify()).detach();
+        // `global_hud` is observed once below alongside focus restoration setup.
 
         // Layer 4: Floating Install Context Menu
         let initial_anchor = cx.tokens().scale.pixels(0.0);

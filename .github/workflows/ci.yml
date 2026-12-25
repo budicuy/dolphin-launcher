@@ -1,0 +1,62 @@
+name: Workspace CI
+
+# Enforces repository-wide i18n integrity, warning-free clippy, and full offline
+# workspace tests on pushes to `main` and all pull requests (matches `AGENTS.md`).
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-test:
+    name: Validate i18n, Clippy & Workspace Tests (Linux x86_64)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      # Keep system dev dependencies aligned with `.github/workflows/release.yml`.
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            lld \
+            llvm \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libasound2-dev \
+            libudev-dev \
+            libvulkan-dev \
+            pkg-config
+
+      # Verify every locale matches `en.json` keys and placeholders before compiling.
+      - name: Validate i18n locales
+        run: python3 scripts/validate_i18n.py
+
+      # Fail immediately on any compiler or clippy warning across all targets.
+      - name: Run workspace clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Run the complete offline test suite; fail fast without --keep-going/--no-fail-fast.
+      - name: Run workspace tests
+        run: cargo test --workspace
