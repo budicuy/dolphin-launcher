@@ -352,6 +352,7 @@ impl GameSettingsModal {
         let focus_bounds = new_focus_bounds_map();
         let executable_path_input = cx.new(|cx| {
             let mut input = PathInput::new(false, cx);
+            input.set_browse_button("settings.storage_change", ButtonTone::Primary);
             let text_map = std::rc::Rc::clone(&focus_bounds);
             let browse_map = std::rc::Rc::clone(&focus_bounds);
             input.set_bounds_callbacks(

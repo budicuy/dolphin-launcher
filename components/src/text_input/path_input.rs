@@ -34,6 +34,8 @@ impl PathFocusRings {
 pub struct PathInput {
     pub input: Entity<TextInput>,
     pub pick_directories: bool,
+    browse_label_key: &'static str,
+    browse_tone: ButtonTone,
     browse_focus_handle: FocusHandle,
     focus_rings: PathFocusRings,
     on_text_bounds: Option<BoundsCallback>,
@@ -48,11 +50,19 @@ impl PathInput {
         Self {
             input,
             pick_directories: directories_only,
+            browse_label_key: "common.browse",
+            browse_tone: ButtonTone::Secondary,
             browse_focus_handle,
             focus_rings: PathFocusRings::default(),
             on_text_bounds: None,
             on_browse_bounds: None,
         }
+    }
+
+    /// Overrides the i18n label key and tone of the action button (defaults to `"common.browse"` / `Secondary`).
+    pub fn set_browse_button(&mut self, label_key: &'static str, tone: ButtonTone) {
+        self.browse_label_key = label_key;
+        self.browse_tone = tone;
     }
 
     /// Updates independent focus ring flags for the text field and `Browse` button.
@@ -273,8 +283,8 @@ impl Render for PathInput {
                         }
                     }))
                     .child(
-                        Button::new(cx.tr("common.browse"))
-                            .tone(ButtonTone::Secondary)
+                        Button::new(cx.tr(self.browse_label_key))
+                            .tone(self.browse_tone)
                             .size(crate::button::ButtonSize::Md)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.browse(cx);

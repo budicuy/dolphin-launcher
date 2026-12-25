@@ -159,6 +159,8 @@ impl GameSettingsModal {
                                 .gap(t.scale.space_sm())
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .flex()
                                         .flex_row()
                                         .items_center()
@@ -168,11 +170,17 @@ impl GameSettingsModal {
                                                 .text_size(t.typography.sm())
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(t.colors.text_primary)
+                                                .truncate()
                                                 .child(cx.tr("game_settings.shader_cache_limit")),
                                         )
                                         .child(self.shader_size_tooltip.clone()),
                                 )
-                                .child(self.shader_cache_size_dropdown.clone()),
+                                .child(
+                                    div()
+                                        .w(t.scale.control_height_lg() * 4.5)
+                                        .flex_shrink_0()
+                                        .child(self.shader_cache_size_dropdown.clone()),
+                                ),
                         ),
                     )
                     // Current Cache Usage row (with 1-row inline Open Folder + Clear Cache actions)

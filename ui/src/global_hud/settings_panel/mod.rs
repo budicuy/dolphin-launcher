@@ -827,6 +827,12 @@ impl SettingsPanel {
             cx.notify();
             return true;
         }
+        if self.storage_open_row_menu.is_some() {
+            self.storage_open_row_menu = None;
+            self.storage_menu_index = 0;
+            cx.notify();
+            return true;
+        }
         if self.text_edit.exit() {
             cx.notify();
             return true;

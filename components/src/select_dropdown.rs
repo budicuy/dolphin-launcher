@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Bounds, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Render, ScrollStrategy,
@@ -379,6 +380,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
 
         let mut trigger = div()
             .id("select_dropdown_trigger")
+            .w_full()
             .flex()
             .items_center()
             .justify_between()
@@ -485,6 +487,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                 let entity = entity.clone();
                                 div()
                                     .id(ElementId::NamedInteger("item".into(), i as u64))
+                                    .w_full()
                                     .flex()
                                     .items_center()
                                     .h(t.scale.control_height_sm())
@@ -578,6 +581,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                 .get()
                 .map(|b| b.size.width)
                 .unwrap_or_else(|| t.scale.control_height_lg() * 4.0);
+            let has_trigger_bounds = self.trigger_bounds.get().is_some();
             let mut anchor = anchored().snap_to_window();
             if let Some(b) = self.trigger_bounds.get() {
                 anchor = anchor
@@ -603,7 +607,9 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                 cx.notify();
                             }))
                             .w(menu_w)
-                            .min_w(t.scale.control_height_lg() * 4.0)
+                            .when(!has_trigger_bounds, |d| {
+                                d.min_w(t.scale.control_height_lg() * 4.0)
+                            })
                             .mt(t.scale.space_xs())
                             .p(t.scale.space_xs())
                             .bg(t.colors.bg_surface_elevated)

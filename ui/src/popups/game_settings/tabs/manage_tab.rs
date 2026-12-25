@@ -493,22 +493,12 @@ impl GameSettingsModal {
                                     .gap(t.scale.space_xs())
                                     .flex_shrink_0()
                                     .child(
-                                        Button::secondary(cx.tr("prefix_location.browse"))
+                                        Button::secondary(cx.tr("settings.storage_change"))
                                             .id("gs_catalog_prefix_browse_btn")
                                             .size(ButtonSize::Sm)
                                             .tone(ButtonTone::Secondary)
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.browse_catalog_prefix_dir(cx);
-                                                this.restore_modal_focus(window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::secondary(cx.tr("prefix_location.reset"))
-                                            .id("gs_catalog_prefix_reset_btn")
-                                            .size(ButtonSize::Sm)
-                                            .tone(ButtonTone::Secondary)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.request_prefix_relocate(String::new(), cx);
                                                 this.restore_modal_focus(window, cx);
                                             })),
                                     )

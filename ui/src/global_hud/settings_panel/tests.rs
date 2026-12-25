@@ -2782,6 +2782,13 @@ fn storage_dropdown_captures_back_steps_items_and_executes_confirm() {
                     assert!(panel.storage_open_row_menu.is_none());
                     assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
 
+                    // Classic-mode ESC calls dismiss_back_capture -> must close dropdown without jumping to Rail
+                    assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                    assert!(panel.storage_open_row_menu.is_some());
+                    assert!(panel.dismiss_back_capture(cx));
+                    assert!(panel.storage_open_row_menu.is_none());
+                    assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+
                     // Reopen, move to Uninstall, confirm -> opens inline uninstall confirmation
                     assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
                     assert!(panel.handle_gamepad_command(

@@ -1394,7 +1394,7 @@ impl SettingsPanel {
                                                 .text_size(t.typography.xs())
                                                 .text_color(t.colors.text_muted)
                                                 .truncate()
-                                                .child(pfx.name.clone()),
+                                                .child(pfx.path.clone()),
                                         ),
                                 ),
                         )
