@@ -290,14 +290,25 @@ mod tests {
     }
 
     #[test]
-    fn new_opsi_a_clips_match_target_rms_levels() {
+    fn focus_variants_match_original_move_bit_for_bit() {
+        for variant in 0..3 {
+            assert_eq!(
+                synthesize_clip(UiSfxKind::Focus, variant),
+                synthesize_clip(UiSfxKind::Move, variant),
+                "Focus variant {variant} must stay bit-identical to original Move"
+            );
+        }
+    }
+
+    #[test]
+    fn opsi_d_clips_match_natural_master_rms_levels() {
         let targets = [
-            (UiSfxKind::Focus, 0, -26.2_f32),
-            (UiSfxKind::Focus, 1, -26.2_f32),
-            (UiSfxKind::Focus, 2, -26.2_f32),
-            (UiSfxKind::ToggleOn, 0, -20.5_f32),
-            (UiSfxKind::ToggleOff, 0, -22.5_f32),
-            (UiSfxKind::MenuOpen, 0, -23.5_f32),
+            (UiSfxKind::Focus, 0, -25.35_f32),
+            (UiSfxKind::Focus, 1, -25.19_f32),
+            (UiSfxKind::Focus, 2, -25.29_f32),
+            (UiSfxKind::ToggleOn, 0, -21.20_f32),
+            (UiSfxKind::ToggleOff, 0, -23.60_f32),
+            (UiSfxKind::MenuOpen, 0, -24.95_f32),
         ];
 
         for (kind, variant, target_db) in targets {
