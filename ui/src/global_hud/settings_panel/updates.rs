@@ -246,6 +246,10 @@ impl SettingsPanel {
                 Button::new(UpdateChannel::Beta.label())
                     .id("gp_set_update_channel_beta")
                     .focus_id("gp_set_update_channel_beta")
+                    .neighbors(dolphin_components::focus::FocusNeighbors {
+                        down: Some(FocusNodeId::from("gp_set_toggle_auto_check_updates")),
+                        ..Default::default()
+                    })
                     .tone(if beta_active {
                         ButtonTone::Primary
                     } else {

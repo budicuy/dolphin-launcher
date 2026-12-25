@@ -337,6 +337,10 @@ impl SettingsPanel {
         let auto_check_updates_toggle = cx.new(|_| {
             ToggleSwitch::new(initial_settings.auto_check_updates)
                 .focus_id("gp_set_toggle_auto_check_updates")
+                .neighbors(dolphin_components::focus::FocusNeighbors {
+                    up: Some(FocusNodeId::from("gp_set_update_channel_beta")),
+                    ..Default::default()
+                })
         });
 
         let initial_xxmi = session.read(cx).xxmi.clone();
@@ -773,10 +777,17 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// Switches directly to the `Dolphin HUD` settings category and focuses its first action row.
+    /// Switches directly to the `Dolphin HUD` settings category and focuses its first enabled
+    /// action button (`Check Update`), falling back to the preview thumbnail when busy.
     pub fn focus_dolphin_hud(&mut self, cx: &mut Context<Self>) {
+        let check_disabled = self.hud_check_state(&self.session.read(cx).dolphin_hud).1;
+        let target = if check_disabled {
+            "gp_set_hud_preview_thumb"
+        } else {
+            "gp_set_hud_check_btn"
+        };
         self.active_category = SettingsCategory::DolphinHud;
-        self.pending_focus_node = Some(FocusNodeId::from("gp_set_hud_check_btn"));
+        self.pending_focus_node = Some(FocusNodeId::from(target));
         self.inline_prompt_choice = 0;
         self.editing_text = false;
         self.state.clear_all_delete_prompts();

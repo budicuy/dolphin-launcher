@@ -739,6 +739,7 @@ pub(super) fn render_status_action_bar(
     t: &DesignTokens,
 ) -> AnyElement {
     let mut left = div()
+        .min_w_0()
         .flex()
         .flex_wrap()
         .items_center()
@@ -754,9 +755,10 @@ pub(super) fn render_status_action_bar(
         .flex()
         .flex_wrap()
         .items_center()
-        .justify_between()
         .gap(t.scale.space_xs())
         .child(left)
-        .when_some(trailing_action, |el, right| el.child(right))
+        .when_some(trailing_action, |el, right| {
+            el.child(div().ml_auto().flex_shrink_0().child(right))
+        })
         .into_any_element()
 }
