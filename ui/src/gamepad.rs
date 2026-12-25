@@ -2,8 +2,75 @@
 //! two-stage text edit state, scroll/index helpers, and contextual hint builder.
 
 use gpui::{App, Bounds, Global, Pixels, Point, ScrollHandle};
+use dolphin_components::focus::{
+    FocusCommand, FocusDirection, FocusEngine, ScopeLayer, init_focus_engine,
+};
 use dolphin_components::{GamepadGlyph, GamepadHint};
-use dolphin_gamepad::{Direction, InputMode};
+use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
+
+/// Converts a `dolphin-gamepad` cardinal direction into a `dolphin-components` [`FocusDirection`].
+pub const fn to_focus_direction(dir: Direction) -> FocusDirection {
+    match dir {
+        Direction::Up => FocusDirection::Up,
+        Direction::Down => FocusDirection::Down,
+        Direction::Left => FocusDirection::Left,
+        Direction::Right => FocusDirection::Right,
+    }
+}
+
+/// Converts a `dolphin-gamepad` command into a [`FocusCommand`] handled by [`FocusEngine`].
+/// Global shortcut commands (`Submit`, `CheckUpdate`, `OpenSettings`, `OpenContextMenu`) and
+/// raw stick scroll (`ScrollY`) return `None` because the shell handles them separately.
+pub const fn to_focus_command(cmd: GamepadCommand) -> Option<FocusCommand> {
+    match cmd {
+        GamepadCommand::Navigate(dir) => Some(FocusCommand::Navigate(to_focus_direction(dir))),
+        GamepadCommand::Confirm => Some(FocusCommand::Activate),
+        GamepadCommand::Back => Some(FocusCommand::Back),
+        GamepadCommand::PrevTab => Some(FocusCommand::CycleTab(-1)),
+        GamepadCommand::NextTab => Some(FocusCommand::CycleTab(1)),
+        GamepadCommand::OpenSettings
+        | GamepadCommand::CheckUpdate
+        | GamepadCommand::OpenContextMenu
+        | GamepadCommand::Submit
+        | GamepadCommand::ScrollY(_) => None,
+    }
+}
+
+/// Returns `true` when global single-key shortcuts (`Tab`, `D`, `N`, `L`) may fire.
+/// Blocked whenever [`FocusEngine`] is capturing text/slider-grab or a modal/dialog/popup scope is open.
+pub fn allow_global_shortcuts(cx: &App) -> bool {
+    let Some(engine) = cx.try_global::<FocusEngine>() else {
+        return true;
+    };
+    if engine.is_capturing_text_or_grab() {
+        return false;
+    }
+    engine
+        .top_scope_layer()
+        .is_none_or(|layer| layer < ScopeLayer::Modal)
+}
+
+/// Forwards pointer motion to both [`FocusEngine`] and legacy [`GamepadInputMode`] during the
+/// incremental migration phases so focus rings hide consistently after moving `>= threshold_px`.
+pub fn note_unified_pointer_move(pos: Point<Pixels>, threshold_px: f32, cx: &mut App) -> bool {
+    init_focus_engine(cx);
+    let engine_changed = cx
+        .global_mut::<FocusEngine>()
+        .note_pointer_move(pos, threshold_px);
+
+    let mut legacy_changed = false;
+    if current_input_mode(cx) == InputMode::Gamepad {
+        let last_pos = cx
+            .try_global::<GamepadInputMode>()
+            .and_then(|s| s.last_gamepad_pointer_pos);
+        if last_pos.is_none() {
+            set_input_mode(InputMode::Gamepad, Some(pos), cx);
+        } else if should_switch_to_pointer(last_pos, pos, threshold_px) {
+            legacy_changed = set_input_mode(InputMode::Pointer, None, cx);
+        }
+    }
+    engine_changed || legacy_changed
+}
 
 /// Global input mode state tracking whether the user is navigating via pointer or gamepad.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -997,5 +1064,174 @@ mod tests {
             ),
             Some(-100.0)
         );
+    }
+
+    #[test]
+    fn to_focus_command_maps_directions_confirm_back_and_bumpers() {
+        use dolphin_components::focus::{FocusCommand, FocusDirection};
+        use dolphin_gamepad::GamepadCommand;
+
+        assert_eq!(
+            to_focus_command(GamepadCommand::Navigate(Direction::Up)),
+            Some(FocusCommand::Navigate(FocusDirection::Up))
+        );
+        assert_eq!(
+            to_focus_command(GamepadCommand::Navigate(Direction::Down)),
+            Some(FocusCommand::Navigate(FocusDirection::Down))
+        );
+        assert_eq!(
+            to_focus_command(GamepadCommand::Navigate(Direction::Left)),
+            Some(FocusCommand::Navigate(FocusDirection::Left))
+        );
+        assert_eq!(
+            to_focus_command(GamepadCommand::Navigate(Direction::Right)),
+            Some(FocusCommand::Navigate(FocusDirection::Right))
+        );
+        assert_eq!(
+            to_focus_command(GamepadCommand::Confirm),
+            Some(FocusCommand::Activate)
+        );
+        assert_eq!(
+            to_focus_command(GamepadCommand::Back),
+            Some(FocusCommand::Back)
+        );
+        assert_eq!(
+            to_focus_command(GamepadCommand::PrevTab),
+            Some(FocusCommand::CycleTab(-1))
+        );
+        assert_eq!(
+            to_focus_command(GamepadCommand::NextTab),
+            Some(FocusCommand::CycleTab(1))
+        );
+        assert_eq!(to_focus_command(GamepadCommand::ScrollY(1)), None);
+        assert_eq!(to_focus_command(GamepadCommand::Submit), None);
+    }
+
+    #[test]
+    fn global_shortcut_gate_blocks_single_keys_when_focus_engine_captures_text_or_grab() {
+        use dolphin_components::focus::{
+            FocusCommand, FocusEngine, FocusInputMode, FocusNodeCallbacks, FocusNodeId,
+            FocusNodeSfx, FocusRect, FocusRole, FocusScopeId, ScopeLayer, engine::RegisteredNode,
+            engine::ScopeConfig, init_focus_engine,
+        };
+        use gpui::{AppContext, QuitMode};
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.spawn(async move |cx| {
+                    let window = cx.update(|cx| {
+                        init_focus_engine(cx);
+                        assert!(allow_global_shortcuts(cx));
+
+                        cx.open_window(gpui::WindowOptions::default(), |_, cx| {
+                            cx.new(|_| gpui::Empty)
+                        })
+                        .expect("open window")
+                    });
+                    cx.update(|cx| {
+                        let engine = cx.global_mut::<FocusEngine>();
+                        engine.begin_scope_prepaint(
+                            FocusScopeId::from("lib"),
+                            ScopeConfig {
+                                layer: ScopeLayer::Overlay,
+                                default_node: Some(FocusNodeId::from("search")),
+                                on_dismiss: None,
+                                on_cycle_tab: None,
+                                popup_handler: None,
+                            },
+                        );
+                        engine.register_node(RegisteredNode {
+                            id: FocusNodeId::from("search"),
+                            scope_id: FocusScopeId::from("lib"),
+                            group_id: None,
+                            rect: FocusRect::new(0.0, 0.0, 100.0, 32.0),
+                            role: FocusRole::TextInput,
+                            sfx: FocusNodeSfx::default(),
+                            neighbors: Default::default(),
+                            scroll_handle: None,
+                            is_active_item: false,
+                            enter_content_group: None,
+                            callbacks: FocusNodeCallbacks::default(),
+                        });
+                        engine.end_scope_prepaint(&FocusScopeId::from("lib"));
+                        assert!(allow_global_shortcuts(cx));
+
+                        let _ = window.update(cx, |_, window, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        });
+                        assert!(!allow_global_shortcuts(cx));
+                        cx.global_mut::<FocusEngine>().exit_text_edit(None);
+                        assert!(allow_global_shortcuts(cx));
+
+                        // Modal or Popup layer blocks global single-key shortcuts.
+                        let engine = cx.global_mut::<FocusEngine>();
+                        engine.begin_scope_prepaint(
+                            FocusScopeId::from("modal"),
+                            ScopeConfig {
+                                layer: ScopeLayer::Modal,
+                                default_node: None,
+                                on_dismiss: None,
+                                on_cycle_tab: None,
+                                popup_handler: None,
+                            },
+                        );
+                        engine.end_scope_prepaint(&FocusScopeId::from("modal"));
+                        assert!(!allow_global_shortcuts(cx));
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
+    }
+
+    #[test]
+    fn pointer_move_syncs_focus_engine_and_legacy_input_mode_together() {
+        use dolphin_components::focus::{FocusEngine, FocusInputMode, init_focus_engine};
+        use gpui::QuitMode;
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        init_gamepad_input_mode(cx);
+                        init_focus_engine(cx);
+                        set_input_mode(InputMode::Gamepad, None, cx);
+                        cx.global_mut::<FocusEngine>()
+                            .set_input_mode(FocusInputMode::Gamepad);
+
+                        // Anchor move + jitter under 8px keeps both modes visible.
+                        assert!(!note_unified_pointer_move(
+                            point(Pixels::from(100.0), Pixels::from(100.0)),
+                            8.0,
+                            cx
+                        ));
+                        assert!(!note_unified_pointer_move(
+                            point(Pixels::from(104.0), Pixels::from(104.0)),
+                            8.0,
+                            cx
+                        ));
+                        assert!(should_show_focus_ring(cx));
+                        assert!(cx.global::<FocusEngine>().should_show_focus_ring());
+
+                        // Move >= 8px hides focus rings in both systems.
+                        assert!(note_unified_pointer_move(
+                            point(Pixels::from(110.0), Pixels::from(100.0)),
+                            8.0,
+                            cx
+                        ));
+                        assert!(!should_show_focus_ring(cx));
+                        assert!(!cx.global::<FocusEngine>().should_show_focus_ring());
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
     }
 }

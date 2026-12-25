@@ -30,7 +30,6 @@ use crate::UiSfxGlobal;
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use crate::gamepad::{
     GamepadInputMode, current_input_mode, set_directional_focus_visible, set_input_mode,
-    should_switch_to_pointer,
 };
 use crate::gamepad_mode::GamepadShell;
 use crate::gamepad_mode::guide_bar::{
@@ -217,6 +216,7 @@ impl RootShell {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        dolphin_components::focus::init_focus_engine(cx);
 
         let initial_ui_sfx = session.read(cx).global_settings.ui_sound_effects;
         let sfx = Arc::new(if cfg!(test) {
@@ -1071,12 +1071,39 @@ impl RootShell {
             return false;
         }
 
+        let input_mode = if from_gamepad {
+            dolphin_components::focus::FocusInputMode::Gamepad
+        } else {
+            dolphin_components::focus::FocusInputMode::Keyboard
+        };
+        if let Some(_engine) = cx.try_global::<dolphin_components::focus::FocusEngine>() {
+            cx.global_mut::<dolphin_components::focus::FocusEngine>()
+                .set_input_mode(input_mode);
+        }
+
         if from_gamepad {
             if set_input_mode(InputMode::Gamepad, None, cx) {
                 cx.notify();
             }
         } else if crate::gamepad::set_directional_focus_visible(true, cx) {
             cx.notify();
+        }
+
+        // Floating `Popup` scopes (`SelectDropdown`, `ActionMenu`) always trap commands
+        // above both migrated and legacy screens.
+        if cx
+            .try_global::<dolphin_components::focus::FocusEngine>()
+            .and_then(|e| e.top_scope_layer())
+            == Some(dolphin_components::focus::ScopeLayer::Popup)
+            && let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd)
+        {
+            let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                focus_cmd, input_mode, window, cx,
+            );
+            if res.handled {
+                cx.notify();
+                return true;
+            }
         }
 
         if self.global_hud.read(cx).is_hud_preview_lightbox_open(cx) {
@@ -1512,23 +1539,18 @@ impl Render for RootShell {
                 .when(r_bl, |d| d.rounded_bl(radius))
                 .bg(t.colors.bg_canvas)
                 .capture_any_mouse_down(cx.listener(|_this, _ev: &MouseDownEvent, _w, cx| {
-                    if set_input_mode(InputMode::Pointer, None, cx) {
+                    dolphin_components::focus::init_focus_engine(cx);
+                    let fe_changed = cx
+                        .global_mut::<dolphin_components::focus::FocusEngine>()
+                        .set_input_mode(dolphin_components::focus::FocusInputMode::Pointer);
+                    if set_input_mode(InputMode::Pointer, None, cx) || fe_changed {
                         cx.notify();
                     }
                 }))
                 .on_mouse_move(cx.listener(|_this, ev: &MouseMoveEvent, _w, cx| {
-                    if current_input_mode(cx) == InputMode::Gamepad {
-                        let threshold = cx.tokens().scale.gamepad_pointer_move_threshold_px;
-                        let last_pos = cx
-                            .try_global::<GamepadInputMode>()
-                            .and_then(|s| s.last_gamepad_pointer_pos);
-                        if last_pos.is_none() {
-                            set_input_mode(InputMode::Gamepad, Some(ev.position), cx);
-                        } else if should_switch_to_pointer(last_pos, ev.position, threshold)
-                            && set_input_mode(InputMode::Pointer, None, cx)
-                        {
-                            cx.notify();
-                        }
+                    let threshold = cx.tokens().scale.gamepad_pointer_move_threshold_px;
+                    if crate::gamepad::note_unified_pointer_move(ev.position, threshold, cx) {
+                        cx.notify();
                     }
                 }))
                 .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -1700,23 +1722,18 @@ impl Render for RootShell {
                     cx.stop_propagation();
                     return;
                 }
-                if set_input_mode(InputMode::Pointer, None, cx) {
+                dolphin_components::focus::init_focus_engine(cx);
+                let fe_changed = cx
+                    .global_mut::<dolphin_components::focus::FocusEngine>()
+                    .set_input_mode(dolphin_components::focus::FocusInputMode::Pointer);
+                if set_input_mode(InputMode::Pointer, None, cx) || fe_changed {
                     cx.notify();
                 }
             }))
             .on_mouse_move(cx.listener(|_this, ev: &MouseMoveEvent, _w, cx| {
-                if current_input_mode(cx) == InputMode::Gamepad {
-                    let threshold = cx.tokens().scale.gamepad_pointer_move_threshold_px;
-                    let last_pos = cx
-                        .try_global::<GamepadInputMode>()
-                        .and_then(|s| s.last_gamepad_pointer_pos);
-                    if last_pos.is_none() {
-                        set_input_mode(InputMode::Gamepad, Some(ev.position), cx);
-                    } else if should_switch_to_pointer(last_pos, ev.position, threshold)
-                        && set_input_mode(InputMode::Pointer, None, cx)
-                    {
-                        cx.notify();
-                    }
+                let threshold = cx.tokens().scale.gamepad_pointer_move_threshold_px;
+                if crate::gamepad::note_unified_pointer_move(ev.position, threshold, cx) {
+                    cx.notify();
                 }
             }))
             // Global HUD Esc priority (only when no blocking dialog/modal is above it)
@@ -1735,6 +1752,61 @@ impl Render for RootShell {
                     cx.notify();
                 }
                 let key = event.keystroke.key.as_str();
+                // Intercept directional/confirm/back keys whenever a floating `Popup` scope is
+                // mounted above drawers or modals so Escape never dismisses the screen behind it.
+                if cx
+                    .try_global::<dolphin_components::focus::FocusEngine>()
+                    .and_then(|e| e.top_scope_layer())
+                    == Some(dolphin_components::focus::ScopeLayer::Popup)
+                {
+                    let popup_cmd = match key {
+                        "up" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Up,
+                        )),
+                        "down" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Down,
+                        )),
+                        "left" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Left,
+                        )),
+                        "right" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Right,
+                        )),
+                        "enter" | "space" => Some(dolphin_components::focus::FocusCommand::Activate),
+                        "escape" => Some(dolphin_components::focus::FocusCommand::Back),
+                        _ => None,
+                    };
+                    if let Some(cmd) = popup_cmd {
+                        let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                            cmd,
+                            dolphin_components::focus::FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        if res.handled {
+                            cx.notify();
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
+                }
+                if key == "escape"
+                    && cx
+                        .try_global::<dolphin_components::focus::FocusEngine>()
+                        .is_some_and(|e| e.is_capturing_text_or_grab())
+                {
+                    let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                        dolphin_components::focus::FocusCommand::Back,
+                        dolphin_components::focus::FocusInputMode::Keyboard,
+                        window,
+                        cx,
+                    );
+                    if res.handled {
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 let is_arrow = matches!(key, "left" | "right" | "up" | "down");
                 let keep_on_action = was_nav_visible
                     && matches!(key, "enter" | "space" | "escape" | "backspace" | "tab" | "d" | "n" | "l");
@@ -1882,6 +1954,7 @@ impl Render for RootShell {
                         && !context_menu_open
                         && !hud_editing
                         && !lib_editing
+                        && crate::gamepad::allow_global_shortcuts(cx)
                     {
                         let cmd = match event.keystroke.key.as_str() {
                             "tab" if !hud_confirming && !hud_capturing => {
