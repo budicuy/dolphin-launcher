@@ -82,9 +82,6 @@ impl InstallContextMenu {
         let Some(target_id) = self.target_install_id.clone() else {
             return;
         };
-        if idx < CONTEXT_MENU_ITEM_COUNT {
-            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-        }
         match idx {
             0 => {
                 let backend = Arc::clone(&self.backend);
@@ -165,7 +162,7 @@ impl InstallContextMenu {
             GamepadCommand::Navigate(Direction::Up) => {
                 if let Some(next) = cycle_index(Some(self.selected_idx), CONTEXT_MENU_ITEM_COUNT, -1) {
                     self.selected_idx = next;
-                    crate::play_ui_sfx(cx, UiSfxKind::Move);
+                    crate::play_ui_sfx(cx, UiSfxKind::Focus);
                     cx.notify();
                 }
                 true
@@ -173,12 +170,13 @@ impl InstallContextMenu {
             GamepadCommand::Navigate(Direction::Down) => {
                 if let Some(next) = cycle_index(Some(self.selected_idx), CONTEXT_MENU_ITEM_COUNT, 1) {
                     self.selected_idx = next;
-                    crate::play_ui_sfx(cx, UiSfxKind::Move);
+                    crate::play_ui_sfx(cx, UiSfxKind::Focus);
                     cx.notify();
                 }
                 true
             }
             GamepadCommand::Confirm => {
+                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 self.execute_action(self.selected_idx, cx);
                 true
             }
@@ -329,7 +327,6 @@ impl Render for InstallContextMenu {
             .track_focus(self.focus_handle.clone())
             .on_dismiss(move |_, cx| {
                 dismiss_entity.update(cx, |this, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     this.close_menu(cx);
                 });
             })
@@ -339,7 +336,6 @@ impl Render for InstallContextMenu {
                         cycle_index(Some(this.selected_idx), CONTEXT_MENU_ITEM_COUNT, delta)
                     {
                         this.selected_idx = next;
-                        crate::play_ui_sfx(cx, UiSfxKind::Move);
                         cx.notify();
                     }
                 });

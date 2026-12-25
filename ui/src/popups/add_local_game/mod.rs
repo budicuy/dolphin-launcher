@@ -705,7 +705,6 @@ impl AddLocalGameModal {
                             .id(ElementId::Name(format!("add_local_{id_prefix}_search").into()))
                             .size(ButtonSize::Sm)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                                 this.open_image_search(kind, cx);
                             })),
                     )
@@ -714,7 +713,6 @@ impl AddLocalGameModal {
                             .id(ElementId::Name(format!("add_local_{id_prefix}_import").into()))
                             .size(ButtonSize::Sm)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                                 this.import_local_image(kind, cx);
                             })),
                     )
@@ -723,8 +721,8 @@ impl AddLocalGameModal {
                             .id(ElementId::Name(format!("add_local_{id_prefix}_clear").into()))
                             .size(ButtonSize::Sm)
                             .disabled(!has_selection)
+                            .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                crate::play_ui_sfx(cx, UiSfxKind::Back);
                                 match kind {
                                     ArtworkSearchKind::Icon => this.form_state.clear_icon(),
                                     ArtworkSearchKind::Background => {
@@ -981,8 +979,8 @@ impl Render for AddLocalGameModal {
                             Button::secondary(cx.tr("common.close"))
                                 .id("add_local_img_search_close")
                                 .size(ButtonSize::Sm)
+                                .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                                     this.active_image_search = None;
                                     this.is_searching_images = false;
                                     this.image_search_error = None;
@@ -1007,7 +1005,6 @@ impl Render for AddLocalGameModal {
                                 })
                                 .size(ButtonSize::Sm)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                                     this.select_image_search_provider(
                                         ArtworkProviderKind::SteamStore,
                                         cx,
@@ -1024,7 +1021,6 @@ impl Render for AddLocalGameModal {
                                 })
                                 .size(ButtonSize::Sm)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                                     this.select_image_search_provider(
                                         ArtworkProviderKind::SteamGridDb,
                                         cx,
@@ -1056,7 +1052,6 @@ impl Render for AddLocalGameModal {
                                 .id("add_local_img_search_go")
                                 .size(ButtonSize::Sm)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                                     let q = this.image_search_input.read(cx).text().to_string();
                                     this.run_image_search(q, kind, cx);
                                 })),

@@ -1680,6 +1680,14 @@ impl SettingsPanel {
                     t.checked = next;
                     cx.notify();
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
                 self.set_gamepad_mode_ui(next, cx);
             }
             SettingsRow::Language => {
@@ -1700,6 +1708,9 @@ impl SettingsPanel {
             }
             SettingsRow::UiSoundEffects => {
                 let next = !self.ui_sound_effects_toggle.read(cx).checked;
+                if !next {
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::ToggleOff);
+                }
                 self.ui_sound_effects_toggle.update(cx, |t, cx| {
                     t.checked = next;
                     cx.notify();
@@ -1712,6 +1723,14 @@ impl SettingsPanel {
                     t.checked = next;
                     cx.notify();
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
                 self.set_startup_video_enabled(next, cx);
             }
             SettingsRow::NavigationGuide => {
@@ -1720,6 +1739,14 @@ impl SettingsPanel {
                     t.checked = next;
                     cx.notify();
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
                 self.set_show_navigation_guide(next, cx);
             }
             SettingsRow::BrandLogo => {
@@ -1728,6 +1755,14 @@ impl SettingsPanel {
                     t.checked = next;
                     cx.notify();
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
                 self.set_show_brand_logo(next, cx);
             }
             SettingsRow::AfterLaunch => {
@@ -1776,6 +1811,14 @@ impl SettingsPanel {
                     t.checked = next;
                     cx.notify();
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
                 self.set_allow_downloads_while_playing(next, cx);
             }
             SettingsRow::DefaultInstallDir => {
@@ -1822,6 +1865,14 @@ impl SettingsPanel {
                     t.checked = next;
                     cx.notify();
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
                 self.set_xxmi_enabled(next, cx);
             }
             SettingsRow::XxmiCheckUpdates => {
@@ -1853,6 +1904,14 @@ impl SettingsPanel {
                             cx.notify();
                         });
                     }
+                    crate::play_ui_sfx(
+                        cx,
+                        if next {
+                            dolphin_ui_sfx::UiSfxKind::ToggleOn
+                        } else {
+                            dolphin_ui_sfx::UiSfxKind::ToggleOff
+                        },
+                    );
                     self.set_xxmi_game_enabled(game_id.to_string(), next, cx);
                 }
             }
@@ -1900,6 +1959,14 @@ impl SettingsPanel {
                         t.checked = next;
                         cx.notify();
                     });
+                    crate::play_ui_sfx(
+                        cx,
+                        if next {
+                            dolphin_ui_sfx::UiSfxKind::ToggleOn
+                        } else {
+                            dolphin_ui_sfx::UiSfxKind::ToggleOff
+                        },
+                    );
                     self.set_nrmm_auto_launch(next, cx);
                 }
             }
@@ -1915,6 +1982,14 @@ impl SettingsPanel {
                     t.checked = next;
                     cx.notify();
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
                 self.set_auto_check_updates(next, cx);
             }
             SettingsRow::CheckForUpdates => {
@@ -2301,6 +2376,15 @@ impl SettingsPanel {
         let Some(patch) = self.state.set_ui_sound_effects(enabled) else {
             return;
         };
+        if enabled {
+            if let Some(sfx) = cx.try_global::<crate::UiSfxGlobal>() {
+                sfx.0.set_enabled(true);
+            }
+            crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::ToggleOn);
+        } else if let Some(sfx) = cx.try_global::<crate::UiSfxGlobal>() {
+            // ToggleOff was already emitted before disabling the engine.
+            sfx.0.set_enabled(false);
+        }
         self.session.update(cx, |sess, cx| {
             sess.global_settings.ui_sound_effects = enabled;
             cx.notify();

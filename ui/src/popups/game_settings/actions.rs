@@ -1967,31 +1967,67 @@ impl GameSettingsModal {
                 let is_healthy = self.session.read(cx).dolphin_hud.health
                     == dolphin_domain::DolphinHudHealth::Healthy;
                 if is_healthy {
-                    self.dolphin_hud_toggle.update(cx, |t, cx| {
+                    let next = self.dolphin_hud_toggle.update(cx, |t, cx| {
                         t.checked = !t.checked;
                         cx.notify();
+                        t.checked
                     });
+                    crate::play_ui_sfx(
+                        cx,
+                        if next {
+                            dolphin_ui_sfx::UiSfxKind::ToggleOn
+                        } else {
+                            dolphin_ui_sfx::UiSfxKind::ToggleOff
+                        },
+                    );
                 } else {
                     self.open_dolphin_hud_settings_from_compat(cx);
                 }
             }
             SettingsFocusTarget::Mangohud => {
-                self.mangohud_toggle.update(cx, |t, cx| {
+                let next = self.mangohud_toggle.update(cx, |t, cx| {
                     t.checked = !t.checked;
                     cx.notify();
+                    t.checked
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
             }
             SettingsFocusTarget::Gamemode => {
-                self.gamemode_toggle.update(cx, |t, cx| {
+                let next = self.gamemode_toggle.update(cx, |t, cx| {
                     t.checked = !t.checked;
                     cx.notify();
+                    t.checked
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
             }
             SettingsFocusTarget::Gamescope => {
-                self.gamescope_toggle.update(cx, |t, cx| {
+                let next = self.gamescope_toggle.update(cx, |t, cx| {
                     t.checked = !t.checked;
                     cx.notify();
+                    t.checked
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
             }
             SettingsFocusTarget::GamescopeArgs => {
                 self.edit_state.enter();
@@ -2055,22 +2091,49 @@ impl GameSettingsModal {
                 }
             }
             SettingsFocusTarget::DeleteGameFiles => {
-                self.delete_game_files_toggle.update(cx, |t, cx| {
+                let next = self.delete_game_files_toggle.update(cx, |t, cx| {
                     t.checked = !t.checked;
                     cx.notify();
+                    t.checked
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
             }
             SettingsFocusTarget::DeletePrefix => {
-                self.delete_prefix_toggle.update(cx, |t, cx| {
+                let next = self.delete_prefix_toggle.update(cx, |t, cx| {
                     t.checked = !t.checked;
                     cx.notify();
+                    t.checked
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
             }
             SettingsFocusTarget::AckToggle => {
-                self.ack_toggle.update(cx, |t, cx| {
+                let next = self.ack_toggle.update(cx, |t, cx| {
                     t.checked = !t.checked;
                     cx.notify();
+                    t.checked
                 });
+                crate::play_ui_sfx(
+                    cx,
+                    if next {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOn
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::ToggleOff
+                    },
+                );
             }
             SettingsFocusTarget::ConfirmUninstall => {
                 self.confirm_uninstall(cx);

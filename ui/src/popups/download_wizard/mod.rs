@@ -668,11 +668,19 @@ impl DownloadGameModal {
                     .unwrap_or(DownloadFocusTarget::ExistingInstallToggle);
                 match target {
                     DownloadFocusTarget::ExistingInstallToggle => {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                        self.existing_install_toggle.update(cx, |t, cx| {
+                        let next = self.existing_install_toggle.update(cx, |t, cx| {
                             t.checked = !t.checked;
                             cx.notify();
+                            t.checked
                         });
+                        crate::play_ui_sfx(
+                            cx,
+                            if next {
+                                UiSfxKind::ToggleOn
+                            } else {
+                                UiSfxKind::ToggleOff
+                            },
+                        );
                     }
                     DownloadFocusTarget::InstallDirText => {
                         crate::play_ui_sfx(cx, UiSfxKind::Confirm);
@@ -703,18 +711,34 @@ impl DownloadGameModal {
                             .update(cx, |pi, cx| pi.browse(cx));
                     }
                     DownloadFocusTarget::SkipHashToggle => {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                        self.skip_hash_toggle.update(cx, |t, cx| {
+                        let next = self.skip_hash_toggle.update(cx, |t, cx| {
                             t.checked = !t.checked;
                             cx.notify();
+                            t.checked
                         });
+                        crate::play_ui_sfx(
+                            cx,
+                            if next {
+                                UiSfxKind::ToggleOn
+                            } else {
+                                UiSfxKind::ToggleOff
+                            },
+                        );
                     }
                     DownloadFocusTarget::VerifyOnImportToggle => {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                        self.verify_on_import_toggle.update(cx, |t, cx| {
+                        let next = self.verify_on_import_toggle.update(cx, |t, cx| {
                             t.checked = !t.checked;
                             cx.notify();
+                            t.checked
                         });
+                        crate::play_ui_sfx(
+                            cx,
+                            if next {
+                                UiSfxKind::ToggleOn
+                            } else {
+                                UiSfxKind::ToggleOff
+                            },
+                        );
                     }
                     DownloadFocusTarget::PreflightRetry => {
                         crate::play_ui_sfx(cx, UiSfxKind::Confirm);

@@ -114,8 +114,8 @@ impl GameSettingsModal {
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
                 .disabled(is_moving)
+                .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     this.cancel_prefix_relocate(cx);
                 }));
 
@@ -125,7 +125,6 @@ impl GameSettingsModal {
                 .tone(ButtonTone::Secondary)
                 .disabled(is_moving)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     this.execute_prefix_relocate(
                         new_dir_create.clone(),
                         dolphin_domain::PrefixRelocateMode::CreateNew,
@@ -143,7 +142,6 @@ impl GameSettingsModal {
             .tone(ButtonTone::Primary)
             .disabled(is_moving)
             .on_click(cx.listener(move |this, _, _, cx| {
-                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 this.execute_prefix_relocate(
                     new_dir_move.clone(),
                     dolphin_domain::PrefixRelocateMode::MoveExisting,
@@ -184,8 +182,8 @@ impl GameSettingsModal {
             let cancel_btn = Button::secondary(cx.tr("common.cancel"))
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
+                .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     this.cancel_clear_shader_cache(cx);
                 }));
 
@@ -193,7 +191,6 @@ impl GameSettingsModal {
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Danger)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     this.confirm_clear_shader_cache(cx);
                 }));
 
@@ -245,8 +242,8 @@ impl GameSettingsModal {
             let cancel_btn = Button::secondary(cx.tr("common.cancel"))
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
+                .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     this.cancel_wuwa_quality_download(cx);
                 }));
 
@@ -254,7 +251,6 @@ impl GameSettingsModal {
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Primary)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     this.confirm_wuwa_quality_download(cx);
                 }));
 
@@ -295,8 +291,8 @@ impl GameSettingsModal {
             let cancel_btn = Button::secondary(cx.tr("common.cancel"))
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
+                .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     this.cancel_remove_optional_pack(cx);
                 }));
 
@@ -304,7 +300,6 @@ impl GameSettingsModal {
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Danger)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     this.confirm_remove_optional_pack(cx);
                 }));
 

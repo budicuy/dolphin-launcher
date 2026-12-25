@@ -1290,7 +1290,6 @@ impl Render for LibraryView {
             .id("library_add_local_game_btn")
             .size(ButtonSize::Md)
             .on_click(move |_, _, cx| {
-                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 crate::popups::open_add_local_game_or_gate(
                     &nav_for_add,
                     &session_for_add,
@@ -1491,8 +1490,8 @@ impl Render for LibraryView {
                         Button::secondary(cx.tr("library.clear_search"))
                             .id("library_clear_search_btn")
                             .size(ButtonSize::Md)
+                            .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
                             .on_click(move |_, _, cx| {
-                                crate::play_ui_sfx(cx, UiSfxKind::Back);
                                 search_input.update(cx, |input, cx| {
                                     input.set_text("", cx);
                                 });
