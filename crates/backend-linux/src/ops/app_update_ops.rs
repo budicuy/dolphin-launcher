@@ -354,6 +354,7 @@ impl LinuxBackend {
             if status.operation == AppUpdateOperationState::ReadyToRestart {
                 return Ok(status);
             }
+            let prev_channel = status.channel;
             status.channel = channel;
             status.operation = AppUpdateOperationState::Checking;
             emit_app_update_status(&inner, status.clone());
@@ -439,6 +440,15 @@ impl LinuxBackend {
                     let final_status = if let Some(entry) = cached_entry {
                         apply_cached_entry_to_status(status, channel, entry, changelog)
                     } else {
+                        if prev_channel != channel {
+                            status.latest_version = None;
+                            status.latest_commit = None;
+                            status.release_notes = None;
+                            status.published_at = None;
+                            status.latest_download_size_bytes = None;
+                            status.update_available = false;
+                            status.is_channel_switch = false;
+                        }
                         if !changelog.is_empty() {
                             status.changelog_history = changelog;
                         }
@@ -493,19 +503,37 @@ impl LinuxBackend {
                 .clone()
                 .filter(|m| UpdateChannel::from_str_lossy(&m.channel) == Some(channel));
 
+            let launcher_cache_path = crate::ops::changelog_cache::launcher_changelog_cache_path(
+                &inner.config.dirs.cache_dir,
+            );
             let manifest = match cached {
                 Some(m) => m,
                 None => {
                     status.operation = AppUpdateOperationState::Checking;
                     emit_app_update_status(&inner, status.clone());
-                    match fetch_manifest(&inner.http, channel).await {
-                        Ok(m) => {
-                            *inner
-                                .cached_app_manifest
-                                .lock_unpoisoned() = Some(m.clone());
+                    match fetch_launcher_manifest_and_changelog(
+                        &inner.http,
+                        &launcher_cache_path,
+                        channel,
+                        false,
+                    )
+                    .await
+                    {
+                        LauncherCheckOutcome::Fetched { manifest, .. } => {
+                            let m = *manifest;
+                            *inner.cached_app_manifest.lock_unpoisoned() = Some(m.clone());
                             m
                         }
-                        Err(err) => {
+                        LauncherCheckOutcome::RateLimited { .. } => {
+                            let err = BackendError::Network(
+                                "GitHub API rate limit is active; please try installing again later."
+                                    .to_string(),
+                            );
+                            status.operation = AppUpdateOperationState::Failed(err.to_string());
+                            emit_app_update_status(&inner, status);
+                            return Err(err);
+                        }
+                        LauncherCheckOutcome::Failed { err, .. } => {
                             status.operation = AppUpdateOperationState::Failed(err.to_string());
                             emit_app_update_status(&inner, status);
                             return Err(err);
@@ -579,14 +607,32 @@ impl LinuxBackend {
             status.operation = AppUpdateOperationState::Checking;
             emit_app_update_status(&inner, status.clone());
 
-            let manifest = match fetch_manifest(&inner.http, channel).await {
-                Ok(m) => {
-                    *inner
-                        .cached_app_manifest
-                        .lock_unpoisoned() = Some(m.clone());
+            let launcher_cache_path = crate::ops::changelog_cache::launcher_changelog_cache_path(
+                &inner.config.dirs.cache_dir,
+            );
+            let manifest = match fetch_launcher_manifest_and_changelog(
+                &inner.http,
+                &launcher_cache_path,
+                channel,
+                true,
+            )
+            .await
+            {
+                LauncherCheckOutcome::Fetched { manifest, .. } => {
+                    let m = *manifest;
+                    *inner.cached_app_manifest.lock_unpoisoned() = Some(m.clone());
                     m
                 }
-                Err(err) => {
+                LauncherCheckOutcome::RateLimited { .. } => {
+                    let err = BackendError::Network(
+                        "GitHub API rate limit is active; please try repairing again later."
+                            .to_string(),
+                    );
+                    status.operation = AppUpdateOperationState::Failed(err.to_string());
+                    emit_app_update_status(&inner, status);
+                    return Err(err);
+                }
+                LauncherCheckOutcome::Failed { err, .. } => {
                     status.operation = AppUpdateOperationState::Failed(err.to_string());
                     emit_app_update_status(&inner, status);
                     return Err(err);

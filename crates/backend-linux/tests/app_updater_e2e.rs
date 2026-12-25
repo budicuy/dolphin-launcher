@@ -1001,3 +1001,111 @@ async fn launcher_api_deduplicates_startup_channel_switch_and_respects_manual_ra
     assert_eq!(still_limited.operation, AppUpdateOperationState::Idle);
     assert_eq!(api_hits.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn manual_launcher_check_clears_old_channel_fields_on_rate_limit_without_new_channel_cache() {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let _lock = ENV_LOCK.lock().await;
+    let tmp = tempdir().unwrap();
+    let layout = setup_managed_install(&tmp);
+    let status_code = Arc::new(AtomicU16::new(200));
+    let status_c = Arc::clone(&status_code);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let base_c = base_url.clone();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let status_code = Arc::clone(&status_c);
+            let base = base_c.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                let (code, headers, body) = if path.starts_with("/releases") {
+                    if status_code.load(Ordering::SeqCst) == 403 {
+                        (403, "Retry-After: 3600\r\n", r#"{"message":"rate limited"}"#.to_string())
+                    } else {
+                        (
+                            200,
+                            "",
+                            serde_json::json!([{
+                                "tag_name": "v99.0.0-beta.1",
+                                "published_at": "2026-12-22T00:00:00Z",
+                                "draft": false,
+                                "prerelease": true,
+                                "assets": [{
+                                    "name": "beta.json",
+                                    "browser_download_url": format!("{base}/beta.json"),
+                                    "size": 100
+                                }]
+                            }])
+                            .to_string(),
+                        )
+                    }
+                } else {
+                    (
+                        200,
+                        "",
+                        serde_json::json!({
+                            "schema_version": 1,
+                            "channel": "beta",
+                            "version": "99.0.0-beta.1",
+                            "tag": "v99.0.0-beta.1",
+                            "commit_sha": "beta9999",
+                            "asset_name": "dolphin-launcher.tar.gz",
+                            "download_url": format!("{base}/app.tar.gz"),
+                            "sha256": "0".repeat(64),
+                            "size_bytes": 100,
+                            "published_at": "2026-12-22T00:00:00Z",
+                            "release_notes": "Beta notes"
+                        })
+                        .to_string(),
+                    )
+                };
+                let head = format!(
+                    "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+            });
+        }
+    });
+
+    let api_url = format!("{base_url}/releases?per_page=20");
+    let _env = EnvGuard::set(&[
+        ("XDG_DATA_HOME", Some(layout.data_home.to_str().unwrap())),
+        ("HOME", Some(tmp.path().to_str().unwrap())),
+        ("FLATPAK_ID", None),
+        ("DOLPHIN_SELF_UPDATE_ALLOW_CUSTOM_PATH", Some("1")),
+        ("DOLPHIN_UPDATE_MANIFEST_URL", None),
+        ("DOLPHIN_UPDATE_RELEASES_API_URL", Some(&api_url)),
+    ]);
+
+    let backend = LinuxBackend::with_config(create_test_config(&tmp)).unwrap();
+    let beta = backend.check_app_update().await.unwrap();
+    assert_eq!(beta.latest_version.as_deref(), Some("99.0.0-beta.1"));
+
+    // Switch to Stable (no stable cache exists) and hit 403 -> must NOT keep Beta version under Stable.
+    backend
+        .update_global_settings(GlobalSettingsPatch {
+            update_channel: Some(UpdateChannel::Stable),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    status_code.store(403, Ordering::SeqCst);
+    let stable = backend.check_app_update().await.unwrap();
+    assert_eq!(stable.channel, UpdateChannel::Stable);
+    assert_eq!(stable.latest_version, None, "old channel version must be cleared on rate limit");
+}

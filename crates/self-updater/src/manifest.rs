@@ -12,6 +12,9 @@ where
 }
 
 pub const DEFAULT_RELEASE_REPO: &str = "budicuy/dolphin-launcher";
+/// Upper bound on GitHub Releases API / manifest JSON responses (4 MiB).
+pub const MAX_RELEASE_JSON_BYTES: usize = 4 * 1024 * 1024;
+const REQUEST_TIMEOUT_SECS: u64 = 15;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseManifest {
@@ -211,7 +214,8 @@ async fn get_json<T: DeserializeOwned>(
     req: reqwest::RequestBuilder,
     context: &str,
 ) -> Result<T, BackendError> {
-    let resp = req
+    let mut resp = req
+        .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .send()
         .await
         .map_err(|e| BackendError::Network(format!("Failed to fetch {context}: {e}")))?;
@@ -223,8 +227,29 @@ async fn get_json<T: DeserializeOwned>(
         )));
     }
 
-    resp.json()
+    if let Some(len) = resp.content_length()
+        && len > MAX_RELEASE_JSON_BYTES as u64
+    {
+        return Err(BackendError::Network(format!(
+            "{context} exceeds max size ({len} > {MAX_RELEASE_JSON_BYTES} bytes)"
+        )));
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
+        .map_err(|e| BackendError::Network(format!("Failed reading {context}: {e}")))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_RELEASE_JSON_BYTES {
+            return Err(BackendError::Network(format!(
+                "{context} exceeds max size of {MAX_RELEASE_JSON_BYTES} bytes"
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+
+    serde_json::from_slice(&bytes)
         .map_err(|e| BackendError::Validation(format!("Invalid {context} JSON: {e}")))
 }
 
@@ -343,5 +368,35 @@ mod tests {
         assert!(is_loopback_http("http://127.0.0.1:8080/m.json"));
         assert!(is_loopback_http("http://localhost:3000/"));
         assert!(is_loopback_http("http://[::1]:8080/"));
+    }
+
+    #[tokio::test]
+    async fn get_json_rejects_oversized_response_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = "x".repeat(MAX_RELEASE_JSON_BYTES + 128);
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+            }
+        });
+        let client = reqwest::Client::new();
+        let err = get_json::<serde_json::Value>(
+            client.get(format!("http://{addr}/releases")),
+            "GitHub releases API",
+        )
+        .await
+        .expect_err("oversized JSON must fail");
+        assert!(err.to_string().contains("exceeds max size"));
     }
 }

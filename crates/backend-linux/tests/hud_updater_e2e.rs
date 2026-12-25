@@ -710,3 +710,111 @@ async fn periodic_hud_check_respects_30m_cache_and_manual_serves_cache_when_rate
     assert_eq!(still_limited.latest_version.as_deref(), Some("v0.3.0"));
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn hud_background_check_preserves_sync_cache_on_legacy_cache_and_skips_warm_head_probe() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let _lock = ENV_LOCK.lock().await;
+    let tmp = tempdir().unwrap();
+    let cfg = create_test_config(&tmp);
+    let head_hits = Arc::new(AtomicUsize::new(0));
+    let head_c = Arc::clone(&head_hits);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let api_url = format!("http://{addr}/releases");
+    let base = format!("http://{addr}");
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let head_hits = Arc::clone(&head_c);
+            let base = base.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("HEAD ") {
+                    head_hits.fetch_add(1, Ordering::SeqCst);
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 4242\r\nConnection: close\r\n\r\n";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                let body = serde_json::json!([
+                    {
+                        "tag_name": "v0.4.0",
+                        "body": "Notes",
+                        "published_at": "2026-12-20T00:00:00Z",
+                        "draft": false,
+                        "prerelease": false,
+                        "assets": [
+                            { "name": "dolphin-hud-linux-x86_64.tar.gz", "browser_download_url": format!("{base}/hud.tar.gz"), "size": 0 },
+                            { "name": "dolphin-hud-linux-x86_64.tar.gz.sha256", "browser_download_url": format!("{base}/hud.sha256"), "size": 64 }
+                        ]
+                    }
+                ])
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let _env = EnvGuard::set(&[
+        ("DOLPHIN_HUD_RELEASES_API_URL", Some(&api_url)),
+        ("DOLPHIN_PORTABLE", Some("0")),
+    ]);
+    let backend = LinuxBackend::with_config(cfg.clone()).unwrap();
+    backend
+        .update_global_settings(GlobalSettingsPatch {
+            setup_completed: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // First periodic check hits HEAD once (size == 0).
+    backend.test_run_periodic_hud_update_check().await;
+    assert_eq!(head_hits.load(Ordering::SeqCst), 1);
+
+    // Second periodic check hits warm cache -> must NOT issue another HEAD request.
+    backend.test_run_periodic_hud_update_check().await;
+    assert_eq!(head_hits.load(Ordering::SeqCst), 1);
+
+    // Legacy cache (empty releases) must fall back to StartupSyncCache rather than wiping latest_version.
+    let cache_path = cfg.dirs.cache_dir.join("release-changelog-dolphin-hud.json");
+    let now = dolphin_storage::StartupSyncCache::now_epoch_secs();
+    let legacy = serde_json::json!({
+        "fetched_at_unix": now,
+        "entries": [{
+            "version": "v0.4.0",
+            "title": "v0.4.0",
+            "body": "Legacy",
+            "published_at": "2026-12-20T00:00:00Z",
+            "html_url": "https://github.com/budicuy/dolphin-hud/releases/tag/v0.4.0",
+            "prerelease": false
+        }]
+    });
+    std::fs::write(&cache_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let rx = backend.subscribe_events();
+    backend.test_run_periodic_hud_update_check().await;
+    let mut last = None;
+    while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
+        if let BackendEvent::DolphinHudUpdated(st) = ev {
+            last = Some(st);
+        }
+    }
+    assert_eq!(
+        last.and_then(|s| s.latest_version).as_deref(),
+        Some("v0.4.0"),
+        "legacy cache must preserve StartupSyncCache latest_version"
+    );
+}

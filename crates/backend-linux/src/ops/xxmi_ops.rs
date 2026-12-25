@@ -94,6 +94,41 @@ fn save_xxmi_release_cache(path: &Path, cache: &XxmiReleaseCacheFile) {
     }
 }
 
+/// Merges per-repo cache updates into the latest on-disk `xxmi-latest-cache.json` under
+/// an in-process mutex so concurrent update checks and installs never clobber each other's
+/// fresher `assets` or active cooldown timestamps.
+fn merge_and_save_xxmi_cache(path: &Path, incoming: &XxmiReleaseCacheFile) {
+    static CACHE_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CACHE_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut disk = load_xxmi_release_cache(path);
+    for (repo, inc) in &incoming.entries {
+        let cur = disk.entries.entry(repo.clone()).or_default();
+        let inc_is_newer_release = !inc.tag.is_empty()
+            && (cur.tag.is_empty()
+                || inc.fetched_at_unix > cur.fetched_at_unix
+                || (inc.fetched_at_unix == cur.fetched_at_unix
+                    && !inc.assets.is_empty()
+                    && cur.assets.is_empty()));
+        if inc_is_newer_release {
+            cur.tag = inc.tag.clone();
+            cur.fetched_at_unix = inc.fetched_at_unix;
+            if !inc.assets.is_empty() {
+                cur.assets = inc.assets.clone();
+            }
+            cur.rate_limited_until_unix = inc.rate_limited_until_unix;
+            cur.failure_backoff_until_unix = inc.failure_backoff_until_unix;
+        } else {
+            cur.rate_limited_until_unix = cur
+                .rate_limited_until_unix
+                .max(inc.rate_limited_until_unix);
+            cur.failure_backoff_until_unix = cur
+                .failure_backoff_until_unix
+                .max(inc.failure_backoff_until_unix);
+        }
+    }
+    save_xxmi_release_cache(path, &disk);
+}
+
 fn latest_release_api_url(repo: &str) -> String {
     format!("https://api.github.com/repos/{repo}/releases/latest")
 }
@@ -1087,7 +1122,7 @@ async fn resolve_xxmi_release_for_install(
     api_url: &str,
 ) -> Result<CachedXxmiRelease, BackendError> {
     let cache_path = xxmi_release_cache_path(dirs);
-    let mut cache = load_xxmi_release_cache(&cache_path);
+    let cache = load_xxmi_release_cache(&cache_path);
     let now = unix_now_secs();
     if let Some(entry) = cache.entries.get(repo) {
         if !entry.tag.is_empty()
@@ -1107,20 +1142,33 @@ async fn resolve_xxmi_release_for_install(
 
     match fetch_latest_github_release(http, api_url, repo).await {
         XxmiFetchResult::Fetched(fresh) => {
-            cache.entries.insert(repo.to_string(), fresh.clone());
-            save_xxmi_release_cache(&cache_path, &cache);
+            let mut update = XxmiReleaseCacheFile::default();
+            update.entries.insert(repo.to_string(), fresh.clone());
+            merge_and_save_xxmi_cache(&cache_path, &update);
             Ok(fresh)
         }
         XxmiFetchResult::RateLimited { until, message } => {
-            let entry = cache.entries.entry(repo.to_string()).or_default();
-            entry.rate_limited_until_unix = until;
-            save_xxmi_release_cache(&cache_path, &cache);
+            let mut update = XxmiReleaseCacheFile::default();
+            update.entries.insert(
+                repo.to_string(),
+                CachedXxmiRelease {
+                    rate_limited_until_unix: until,
+                    ..Default::default()
+                },
+            );
+            merge_and_save_xxmi_cache(&cache_path, &update);
             Err(BackendError::Network(message))
         }
         XxmiFetchResult::Failed { until, message } => {
-            let entry = cache.entries.entry(repo.to_string()).or_default();
-            entry.failure_backoff_until_unix = until;
-            save_xxmi_release_cache(&cache_path, &cache);
+            let mut update = XxmiReleaseCacheFile::default();
+            update.entries.insert(
+                repo.to_string(),
+                CachedXxmiRelease {
+                    failure_backoff_until_unix: until,
+                    ..Default::default()
+                },
+            );
+            merge_and_save_xxmi_cache(&cache_path, &update);
             Err(BackendError::Network(message))
         }
     }
@@ -1585,15 +1633,16 @@ impl LinuxBackend {
             inner.emit(BackendEvent::XxmiUpdated(inner.snapshot_xxmi_overview()));
 
             let cache_path = xxmi_release_cache_path(&inner.config.dirs);
-            let mut disk_cache = load_xxmi_release_cache(&cache_path);
+            let disk_cache = load_xxmi_release_cache(&cache_path);
             let now = unix_now_secs();
 
-            // Hydrate in-memory versions from disk cache immediately before refreshing.
+            // Hydrate in-memory versions from non-empty disk cache entries before refreshing.
             {
                 let mut rt = inner.xxmi_runtime.lock_unpoisoned();
                 for pkg in XxmiPackageId::ALL {
                     if !rt.latest_versions.contains_key(&pkg)
                         && let Some(entry) = disk_cache.entries.get(pkg.repo())
+                        && !entry.tag.is_empty()
                     {
                         rt.latest_versions
                             .insert(pkg, normalize_version_tag(&entry.tag));
@@ -1601,6 +1650,7 @@ impl LinuxBackend {
                 }
                 if rt.nrmm_latest_version.is_none()
                     && let Some(entry) = disk_cache.entries.get(NRMM_GITHUB_REPO)
+                    && !entry.tag.is_empty()
                 {
                     rt.nrmm_latest_version = Some(normalize_version_tag(&entry.tag));
                 }
@@ -1676,7 +1726,7 @@ impl LinuxBackend {
                 });
             }
 
-            let mut cache_dirty = false;
+            let mut cache_updates = XxmiReleaseCacheFile::default();
             let mut any_error: Option<String> = None;
             while let Some(joined) = tasks.join_next().await {
                 if let Ok((pkg_opt, outcome)) = joined {
@@ -1708,13 +1758,11 @@ impl LinuxBackend {
                                     rt.nrmm_error = None;
                                 }
                             }
-                            disk_cache.entries.insert(repo.to_string(), fresh);
-                            cache_dirty = true;
+                            cache_updates.entries.insert(repo.to_string(), fresh);
                         }
                         XxmiTaskOutcome::Live(XxmiFetchResult::RateLimited { until, message }) => {
-                            let entry = disk_cache.entries.entry(repo.to_string()).or_default();
+                            let entry = cache_updates.entries.entry(repo.to_string()).or_default();
                             entry.rate_limited_until_unix = until;
-                            cache_dirty = true;
                             match pkg_opt {
                                 Some(pkg) => {
                                     if !rt.latest_versions.contains_key(&pkg) {
@@ -1735,9 +1783,8 @@ impl LinuxBackend {
                             }
                         }
                         XxmiTaskOutcome::Live(XxmiFetchResult::Failed { until, message }) => {
-                            let entry = disk_cache.entries.entry(repo.to_string()).or_default();
+                            let entry = cache_updates.entries.entry(repo.to_string()).or_default();
                             entry.failure_backoff_until_unix = until;
-                            cache_dirty = true;
                             match pkg_opt {
                                 Some(pkg) => {
                                     if !rt.latest_versions.contains_key(&pkg) {
@@ -1779,8 +1826,8 @@ impl LinuxBackend {
                 }
             }
 
-            if cache_dirty {
-                save_xxmi_release_cache(&cache_path, &disk_cache);
+            if !cache_updates.entries.is_empty() {
+                merge_and_save_xxmi_cache(&cache_path, &cache_updates);
             }
 
             {
@@ -2995,6 +3042,84 @@ mod tests {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn xxmi_empty_tag_cooldown_does_not_poison_runtime_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let cache_path = xxmi_release_cache_path(&dirs);
+        std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+        let now = unix_now_secs();
+        let poisoned = serde_json::json!({
+            "entries": {
+                "SpectrumQT/XXMI-Libs-Package": {
+                    "tag": "",
+                    "fetched_at_unix": 0,
+                    "rate_limited_until_unix": now + 600
+                },
+                "Aglglg/No-Reload-Mod-Manager": {
+                    "tag": "",
+                    "fetched_at_unix": 0,
+                    "rate_limited_until_unix": now + 600
+                }
+            }
+        });
+        std::fs::write(&cache_path, serde_json::to_vec(&poisoned).unwrap()).unwrap();
+
+        let backend = LinuxBackend::with_config(crate::LinuxBackendConfig { dirs }).unwrap();
+        let overview = backend.check_xxmi_updates_impl().await.unwrap();
+        let libs = overview.package(XxmiPackageId::Libs).unwrap();
+        assert_eq!(libs.latest_version, None, "empty cached tag must not hydrate");
+        assert!(libs.error.is_some(), "rate-limit error must still surface");
+        assert_eq!(overview.nrmm.latest_version, None, "empty NRMM tag must not hydrate");
+        assert!(overview.nrmm.error.is_some(), "NRMM rate-limit error must still surface");
+    }
+
+    #[test]
+    fn xxmi_merge_cache_preserves_newer_assets_and_cooldowns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_path = tmp.path().join(XXMI_RELEASE_CACHE_FILE);
+        let mut on_disk = XxmiReleaseCacheFile::default();
+        on_disk.entries.insert(
+            NRMM_GITHUB_REPO.to_string(),
+            CachedXxmiRelease {
+                tag: "v2.0.0".into(),
+                fetched_at_unix: 200,
+                rate_limited_until_unix: 900,
+                failure_backoff_until_unix: 0,
+                assets: vec![CachedXxmiAsset {
+                    name: "nrmm.AppImage".into(),
+                    browser_download_url: "https://example.com/nrmm.AppImage".into(),
+                    size: 123,
+                }],
+            },
+        );
+        save_xxmi_release_cache(&cache_path, &on_disk);
+
+        let mut stale_snapshot = XxmiReleaseCacheFile::default();
+        stale_snapshot.entries.insert(
+            NRMM_GITHUB_REPO.to_string(),
+            CachedXxmiRelease {
+                tag: "v1.0.0".into(),
+                fetched_at_unix: 100,
+                rate_limited_until_unix: 0,
+                failure_backoff_until_unix: 400,
+                assets: vec![],
+            },
+        );
+        merge_and_save_xxmi_cache(&cache_path, &stale_snapshot);
+
+        let merged = load_xxmi_release_cache(&cache_path);
+        let entry = merged.entries.get(NRMM_GITHUB_REPO).unwrap();
+        assert_eq!(entry.tag, "v2.0.0");
+        assert_eq!(entry.assets.len(), 1);
+        assert_eq!(entry.rate_limited_until_unix, 900);
+        assert_eq!(entry.failure_backoff_until_unix, 400);
     }
 
     #[test]

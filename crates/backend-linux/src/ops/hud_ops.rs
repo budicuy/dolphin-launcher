@@ -340,7 +340,8 @@ async fn fetch_hud_release_bundle(
     .await?;
 
     let mut latest = select_latest_hud_release(&cached.releases);
-    if cached.rate_limited_until_unix.is_none()
+    if !cached.from_cache
+        && cached.rate_limited_until_unix.is_none()
         && let Some(ref mut info) = latest
         && info.download_size_bytes.is_none()
     {
@@ -974,13 +975,30 @@ async fn run_hud_background_check_inner(
     let Ok(bundle) = fetch_hud_release_bundle(&inner.http, &cache_path, false).await else {
         return;
     };
-    let latest_ver = bundle.latest.as_ref().map(|r| r.version.clone());
-    let release_notes = bundle.latest.as_ref().map(|r| r.release_notes.clone());
+    let (cached_ver, cached_notes, cached_size) = inner.read_sync_cache(|sc| {
+        let (v, n) = sc.cached_hud_latest();
+        (
+            v.map(str::to_string),
+            n.map(str::to_string),
+            sc.cached_hud_download_size_bytes(),
+        )
+    });
+    let latest_ver = bundle
+        .latest
+        .as_ref()
+        .map(|r| r.version.clone())
+        .or(cached_ver);
+    let release_notes = bundle
+        .latest
+        .as_ref()
+        .map(|r| r.release_notes.clone())
+        .or(cached_notes);
     let download_size_bytes = bundle
         .latest
         .as_ref()
         .and_then(|r| r.download_size_bytes)
-        .filter(|&s| s > 0);
+        .filter(|&s| s > 0)
+        .or(cached_size);
     let update_avail = compute_update_available(&local, latest_ver.as_deref());
 
     let should_toast = if !bundle.from_cache && bundle.rate_limited_until_unix.is_none() {
