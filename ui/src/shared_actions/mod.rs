@@ -288,6 +288,7 @@ pub fn render_primary_action_button(
                 .size(ButtonSize::Lg)
                 .full_width(full_width)
                 .disabled(disabled)
+                .silent()
                 .on_click(move |_, window, cx| on_click(window, cx));
             if let Some(id) = id {
                 btn = btn.id(id);

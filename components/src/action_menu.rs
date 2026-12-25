@@ -17,8 +17,9 @@ pub type ActionMenuCallback = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 /// outside click, Escape, or Tab.
 pub type ActionMenuDismissHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 
-/// Keyboard navigation callback invoked with `-1` (Up) or `+1` (Down).
-pub type ActionMenuNavigateHandler = Rc<dyn Fn(isize, &mut Window, &mut App) + 'static>;
+/// Keyboard navigation callback invoked with `-1` (Up) or `+1` (Down), returning
+/// `true` only when the highlighted item actually changed.
+pub type ActionMenuNavigateHandler = Rc<dyn Fn(isize, &mut Window, &mut App) -> bool + 'static>;
 
 /// A single actionable item inside an [`ActionMenu`] or [`ActionMenuPanel`].
 pub struct ActionMenuItem {
@@ -199,10 +200,11 @@ impl ActionMenuPanel {
         self
     }
 
-    /// Attaches a keyboard Up/Down navigation callback (`-1` or `+1`).
+    /// Attaches a keyboard Up/Down navigation callback (`-1` or `+1`), returning `true`
+    /// when the highlight actually moved (so boundary no-ops stay silent).
     pub fn on_navigate(
         mut self,
-        handler: impl Fn(isize, &mut Window, &mut App) + 'static,
+        handler: impl Fn(isize, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.on_navigate = Some(Rc::new(handler));
         self
@@ -284,16 +286,18 @@ impl RenderOnce for ActionMenuPanel {
                         }
                     }
                     "up" => {
-                        if let Some(ref nav) = on_navigate {
+                        if let Some(ref nav) = on_navigate
+                            && nav(-1, window, cx)
+                        {
                             crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Focus);
-                            nav(-1, window, cx);
                         }
                         cx.stop_propagation();
                     }
                     "down" => {
-                        if let Some(ref nav) = on_navigate {
+                        if let Some(ref nav) = on_navigate
+                            && nav(1, window, cx)
+                        {
                             crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Focus);
-                            nav(1, window, cx);
                         }
                         cx.stop_propagation();
                     }
@@ -524,10 +528,11 @@ impl ActionMenu {
         self
     }
 
-    /// Attaches a keyboard Up/Down navigation callback (`-1` or `+1`).
+    /// Attaches a keyboard Up/Down navigation callback (`-1` or `+1`), returning `true`
+    /// when the highlight actually moved (so boundary no-ops stay silent).
     pub fn on_navigate(
         mut self,
-        handler: impl Fn(isize, &mut Window, &mut App) + 'static,
+        handler: impl Fn(isize, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.on_navigate = Some(Rc::new(handler));
         self
@@ -703,10 +708,13 @@ mod tests {
                             entity_nav.update(cx, |this, cx| {
                                 let count = 2usize;
                                 let next =
-                                    (this.highlighted as isize + delta).rem_euclid(count as isize);
-                                this.highlighted = next as usize;
+                                    (this.highlighted as isize + delta).rem_euclid(count as isize)
+                                        as usize;
+                                let changed = next != this.highlighted;
+                                this.highlighted = next;
                                 cx.notify();
-                            });
+                                changed
+                            })
                         }),
                     )
             }

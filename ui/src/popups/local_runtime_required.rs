@@ -2171,7 +2171,8 @@ impl Render for LocalRuntimeRequiredModal {
             &self.back_button_focus,
             Button::secondary(left_label)
                 .size(ButtonSize::Md)
-                .tone(ButtonTone::Ghost),
+                .tone(ButtonTone::Ghost)
+                .silent(),
             window,
             cx,
             {
@@ -2192,7 +2193,8 @@ impl Render for LocalRuntimeRequiredModal {
             Button::primary(right_label)
                 .id("wizard_footer_next_inner")
                 .size(ButtonSize::Md)
-                .disabled(!can_advance),
+                .disabled(!can_advance)
+                .silent(),
             window,
             cx,
             {
@@ -2334,6 +2336,7 @@ impl Render for LocalRuntimeRequiredModal {
                                     .id("wizard_close_btn")
                                     .size(ButtonSize::Sm)
                                     .tone(ButtonTone::Ghost)
+                                    .silent()
                                     .on_click(move |_, _, cx| {
                                         close_entity.update(cx, |m, cx| m.cancel(cx));
                                     }),

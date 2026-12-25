@@ -939,13 +939,17 @@ impl SettingsPanel {
         })
         .on_navigate(move |delta, _, cx| {
             if item_count == 0 {
-                return;
+                return false;
             }
             nav_entity.update(cx, |this, cx| {
-                let next = (this.storage_menu_index as isize + delta).rem_euclid(item_count as isize);
-                this.storage_menu_index = next as usize;
+                let next =
+                    (this.storage_menu_index as isize + delta).rem_euclid(item_count as isize)
+                        as usize;
+                let changed = next != this.storage_menu_index;
+                this.storage_menu_index = next;
                 cx.notify();
-            });
+                changed
+            })
         })
         .on_confirm(move |_, cx| {
             confirm_entity.update(cx, |this, cx| {

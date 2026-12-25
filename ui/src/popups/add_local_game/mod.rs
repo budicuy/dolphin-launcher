@@ -1187,6 +1187,7 @@ impl Render for AddLocalGameModal {
                 Button::secondary(cx.tr("common.cancel"))
                     .id("add_local_cancel_btn")
                     .size(ButtonSize::Md)
+                    .silent()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reset(cx);
                         this.close_modal(cx);

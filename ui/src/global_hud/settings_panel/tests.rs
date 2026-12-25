@@ -2809,18 +2809,24 @@ fn storage_dropdown_captures_back_steps_items_and_executes_confirm() {
                     assert!(panel.has_inline_confirmation());
                     assert!(panel.is_capturing_back(cx));
 
-                    // Up/Down trapped, Left/Right toggle Cancel(0) <-> Confirm(1), Back cancels
-                    assert!(panel.handle_gamepad_command(
-                        GamepadCommand::Navigate(Direction::Down),
-                        window,
-                        cx
-                    ));
+                    // Up/Down trapped in inline prompt -> ConsumedSilent (Option 4B)
+                    assert_eq!(
+                        panel.handle_gamepad_command_with_outcome(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ),
+                        crate::PanelNavOutcome::ConsumedSilent
+                    );
                     assert!(panel.has_inline_confirmation());
-                    assert!(panel.handle_gamepad_command(
-                        GamepadCommand::Navigate(Direction::Right),
-                        window,
-                        cx
-                    ));
+                    assert_eq!(
+                        panel.handle_gamepad_command_with_outcome(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ),
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                    );
                     assert_eq!(panel.inline_prompt_choice, 1);
                     assert!(panel.handle_gamepad_command(
                         GamepadCommand::Navigate(Direction::Left),
@@ -2890,6 +2896,59 @@ fn storage_vertical_nav_skips_sibling_hero_card_straight_to_list() {
                     assert_eq!(panel.focused_row_for_test(), Some(&SettingsRow::StorageGamesCard));
                     panel.handle_gamepad_command(GamepadCommand::Navigate(Direction::Up), window, cx);
                     assert_eq!(panel.focused_row_for_test(), Some(&SettingsRow::StorageRefresh));
+                    // Clamped at top of Storage content -> ConsumedSilent
+                    assert_eq!(
+                        panel.handle_gamepad_command_with_outcome(
+                            GamepadCommand::Navigate(Direction::Up),
+                            window,
+                            cx
+                        ),
+                        crate::PanelNavOutcome::ConsumedSilent
+                    );
+                })
+                .unwrap();
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn local_game_dropdown_back_and_storage_card_switch_emit_expected_outcomes() {
+    let backend = Arc::new(MockSettingsBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let (win, _) = cx.update(|cx| open_test_panel(cx, backend, Vec::new(), Vec::new()));
+            cx.update(|cx| {
+                win.update(cx, |panel, window, cx| {
+                    panel.select_category(SettingsCategory::LocalGame, cx);
+                    panel.local_game_default_proton_dropdown.update(cx, |dd, cx| {
+                        dd.open_menu(cx);
+                    });
+                    assert_eq!(
+                        panel.handle_gamepad_command_with_outcome(
+                            GamepadCommand::Back,
+                            window,
+                            cx
+                        ),
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back)
+                    );
+
+                    // Open language dropdown and hit Up at index 0 -> ConsumedSilent
+                    panel.select_category(SettingsCategory::General, cx);
+                    panel.language_dropdown.update(cx, |dd, cx| {
+                        dd.open_menu(cx);
+                    });
+                    assert_eq!(
+                        panel.handle_gamepad_command_with_outcome(
+                            GamepadCommand::Navigate(Direction::Up),
+                            window,
+                            cx
+                        ),
+                        crate::PanelNavOutcome::ConsumedSilent
+                    );
                 })
                 .unwrap();
                 cx.quit();

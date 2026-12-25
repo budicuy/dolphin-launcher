@@ -1161,8 +1161,9 @@ impl SettingsPanel {
                 _ => return crate::PanelNavOutcome::ConsumedSilent,
             }
         }
-        if self.handle_local_game_dropdown_gamepad(cmd, window, cx) {
-            return crate::PanelNavOutcome::ConsumedSilent;
+        let local_outcome = self.handle_local_game_dropdown_gamepad(cmd, window, cx);
+        if local_outcome.is_handled() {
+            return local_outcome;
         }
         let storage_outcome = self.handle_storage_dropdown_gamepad(cmd, cx);
         if storage_outcome.is_handled() {

@@ -160,7 +160,8 @@ impl Render for DialogOverlay {
             &self.cancel_button_focus,
             Button::secondary(cx.tr("common.cancel"))
                 .size(ButtonSize::Md)
-                .tone(ButtonTone::Ghost),
+                .tone(ButtonTone::Ghost)
+                .silent(),
             window,
             cx,
             move |_window, cx| {
@@ -184,7 +185,8 @@ impl Render for DialogOverlay {
                 ButtonTone::Danger
             } else {
                 ButtonTone::Primary
-            }),
+            })
+            .silent(),
             window,
             cx,
             move |_window, cx| {

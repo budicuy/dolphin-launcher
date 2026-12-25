@@ -87,18 +87,32 @@ impl DedupState {
     }
 }
 
+enum SfxCmd {
+    Play(UiSfxKind),
+    SetEnabled(bool),
+}
+
+fn apply_worker_cmd(cmd: SfxCmd, worker_enabled: &mut bool) -> Option<UiSfxKind> {
+    match cmd {
+        SfxCmd::SetEnabled(enabled) => {
+            *worker_enabled = enabled;
+            None
+        }
+        SfxCmd::Play(kind) => worker_enabled.then_some(kind),
+    }
+}
+
 pub struct UiSfxEngine {
     enabled: Arc<AtomicBool>,
     dedup: Mutex<DedupState>,
-    tx: Option<SyncSender<UiSfxKind>>,
+    tx: Option<SyncSender<SfxCmd>>,
 }
 
 impl UiSfxEngine {
     pub fn new(enabled: bool) -> Self {
         let enabled_flag = Arc::new(AtomicBool::new(enabled));
-        let (tx, rx) = mpsc::sync_channel::<UiSfxKind>(32);
+        let (tx, rx) = mpsc::sync_channel::<SfxCmd>(64);
 
-        let thread_enabled = Arc::clone(&enabled_flag);
         let _ = std::thread::Builder::new()
             .name("dolphin-ui-sfx".to_string())
             .spawn(move || {
@@ -126,12 +140,13 @@ impl UiSfxEngine {
                     return;
                 };
 
+                let mut worker_enabled = enabled;
                 let mut move_idx = 0usize;
                 let mut focus_idx = 0usize;
-                while let Ok(kind) = rx.recv() {
-                    if !thread_enabled.load(Ordering::Relaxed) {
+                while let Ok(cmd) = rx.recv() {
+                    let Some(kind) = apply_worker_cmd(cmd, &mut worker_enabled) else {
                         continue;
-                    }
+                    };
                     let clip = match kind {
                         UiSfxKind::Move => {
                             let c = Arc::clone(&move_clips[move_idx % move_clips.len()]);
@@ -176,6 +191,9 @@ impl UiSfxEngine {
 
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Relaxed);
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(SfxCmd::SetEnabled(enabled));
+        }
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -194,7 +212,7 @@ impl UiSfxEngine {
             return;
         }
         if let Some(tx) = &self.tx {
-            let _ = tx.try_send(kind);
+            let _ = tx.try_send(SfxCmd::Play(kind));
         }
     }
 }
@@ -335,6 +353,25 @@ mod tests {
         // Generic Confirm never suppresses a specific cue.
         assert!(dedup.should_emit(UiSfxKind::Confirm, t0 + ms(600)));
         assert!(dedup.should_emit(UiSfxKind::MenuOpen, t0 + ms(605)));
+    }
+
+    #[test]
+    fn fifo_sfx_cmd_delivers_toggle_off_before_disable_and_drops_after() {
+        let mut enabled = true;
+        let mut played = Vec::new();
+        let queue = [
+            SfxCmd::Play(UiSfxKind::ToggleOff),
+            SfxCmd::SetEnabled(false),
+            SfxCmd::Play(UiSfxKind::Confirm),
+            SfxCmd::SetEnabled(true),
+            SfxCmd::Play(UiSfxKind::ToggleOn),
+        ];
+        for cmd in queue {
+            if let Some(kind) = apply_worker_cmd(cmd, &mut enabled) {
+                played.push(kind);
+            }
+        }
+        assert_eq!(played, vec![UiSfxKind::ToggleOff, UiSfxKind::ToggleOn]);
     }
 
     #[test]

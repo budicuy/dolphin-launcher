@@ -319,20 +319,22 @@ impl SettingsPanel {
         cmd: GamepadCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> crate::PanelNavOutcome {
         if self.local_game_default_proton_dropdown.read(cx).is_open() {
-            match cmd {
+            return match cmd {
                 GamepadCommand::Navigate(Direction::Up) => {
                     self.local_game_default_proton_dropdown
                         .update(cx, |dd, cx| {
                             dd.move_highlight(-1, cx);
                         });
+                    crate::PanelNavOutcome::ConsumedSilent
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
                     self.local_game_default_proton_dropdown
                         .update(cx, |dd, cx| {
                             dd.move_highlight(1, cx);
                         });
+                    crate::PanelNavOutcome::ConsumedSilent
                 }
                 GamepadCommand::Confirm => {
                     if let Some(chosen) =
@@ -346,29 +348,32 @@ impl SettingsPanel {
                     {
                         self.set_local_game_default_proton(chosen, cx);
                     }
+                    crate::PanelNavOutcome::ConsumedSilent
                 }
                 GamepadCommand::Back => {
                     self.local_game_default_proton_dropdown
                         .update(cx, |dd, cx| dd.close(cx));
                     cx.notify();
+                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back)
                 }
-                _ => {}
-            }
-            return true;
+                _ => crate::PanelNavOutcome::ConsumedSilent,
+            };
         }
         if self.local_game_default_steamrt_dropdown.read(cx).is_open() {
-            match cmd {
+            return match cmd {
                 GamepadCommand::Navigate(Direction::Up) => {
                     self.local_game_default_steamrt_dropdown
                         .update(cx, |dd, cx| {
                             dd.move_highlight(-1, cx);
                         });
+                    crate::PanelNavOutcome::ConsumedSilent
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
                     self.local_game_default_steamrt_dropdown
                         .update(cx, |dd, cx| {
                             dd.move_highlight(1, cx);
                         });
+                    crate::PanelNavOutcome::ConsumedSilent
                 }
                 GamepadCommand::Confirm => {
                     if let Some(chosen) =
@@ -382,17 +387,18 @@ impl SettingsPanel {
                     {
                         self.set_local_game_default_steamrt(chosen, cx);
                     }
+                    crate::PanelNavOutcome::ConsumedSilent
                 }
                 GamepadCommand::Back => {
                     self.local_game_default_steamrt_dropdown
                         .update(cx, |dd, cx| dd.close(cx));
                     cx.notify();
+                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back)
                 }
-                _ => {}
-            }
-            return true;
+                _ => crate::PanelNavOutcome::ConsumedSilent,
+            };
         }
-        false
+        crate::PanelNavOutcome::Ignored
     }
 
     pub(super) fn refresh_local_runtime_overview_async(&self, cx: &mut Context<Self>) {

@@ -548,7 +548,6 @@ impl GameSettingsModal {
             let weak = modal_weak.clone();
             dd.on_select = Some(std::rc::Rc::new(
                 move |opt: &Option<String>, _window, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     let val = opt.clone();
                     let _ = weak.update(cx, |modal, cx| {
                         let mut next = modal.active_local_runtime_settings(cx);
@@ -577,7 +576,6 @@ impl GameSettingsModal {
             let weak = modal_weak.clone();
             dd.on_select = Some(std::rc::Rc::new(
                 move |opt: &Option<dolphin_domain::SteamRtVariant>, _window, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     let val = *opt;
                     let _ = weak.update(cx, |modal, cx| {
                         let mut next = modal.active_local_runtime_settings(cx);
@@ -613,7 +611,6 @@ impl GameSettingsModal {
             let weak = modal_weak.clone();
             dd.on_select = Some(std::rc::Rc::new(
                 move |api: &dolphin_domain::GraphicsApi, _window, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     let val = *api;
                     let _ = weak.update(cx, |modal, cx| {
                         modal.select_graphics_api_from_dropdown(val, cx);
@@ -643,7 +640,6 @@ impl GameSettingsModal {
             );
             let weak = modal_weak.clone();
             dd.on_select = Some(std::rc::Rc::new(move |gb: &u8, _window, cx| {
-                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 let val = *gb;
                 let _ = weak.update(cx, |modal, cx| {
                     modal.select_shader_cache_size_from_dropdown(val, cx);
@@ -1452,11 +1448,11 @@ impl Render for GameSettingsModal {
                 &self.close_button_focus,
                 Button::secondary(cx.tr("common.close"))
                     .size(ButtonSize::Sm)
-                    .tone(ButtonTone::Ghost),
+                    .tone(ButtonTone::Ghost)
+                    .sfx(Some(dolphin_components::ComponentSfxEvent::Back)),
                 window,
                 cx,
                 move |_window, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     entity_close.update(cx, |this, cx| {
                         this.close(cx);
                     });

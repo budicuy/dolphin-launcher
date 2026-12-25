@@ -287,7 +287,6 @@ impl SetupScreen {
                 exited
             }
             GamepadCommand::Submit => {
-                crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
                 self.submit_setup(cx);
                 true
             }
@@ -318,7 +317,9 @@ impl SetupScreen {
                 let Some(target) = targets.get(idx).copied() else {
                     return false;
                 };
-                crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
+                if !matches!(target, SetupFocusTarget::CompleteSetup) {
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
+                }
                 match target {
                     SetupFocusTarget::InstallDirText => {
                         self.edit_state.enter();
@@ -374,6 +375,7 @@ impl SetupScreen {
 
         self.validation_error = None;
         self.submitting = true;
+        crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
         cx.notify();
 
         let backend = Arc::clone(&self.backend);
@@ -563,6 +565,7 @@ impl Render for SetupScreen {
                                 .tone(ButtonTone::Primary)
                                 .size(ButtonSize::Md)
                                 .disabled(self.submitting)
+                                .silent()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.submit_setup(cx);
                                 })),

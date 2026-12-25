@@ -335,10 +335,14 @@ impl Render for InstallContextMenu {
                     if let Some(next) =
                         cycle_index(Some(this.selected_idx), CONTEXT_MENU_ITEM_COUNT, delta)
                     {
+                        let changed = next != this.selected_idx;
                         this.selected_idx = next;
                         cx.notify();
+                        changed
+                    } else {
+                        false
                     }
-                });
+                })
             })
             .on_confirm(move |_, cx| {
                 confirm_entity.update(cx, |this, cx| {
