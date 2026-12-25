@@ -240,6 +240,8 @@ pub struct X11ClientState {
     pointer_device_states: BTreeMap<xinput::DeviceId, PointerDeviceState>,
     touch_points: TouchPointMap<xproto::Window>,
 
+    /// True when the X server advertises XInput >= 2.2 (required for `XIEventMask::TOUCH_*`).
+    pub(crate) supports_xinput_touch: bool,
     pub(crate) supports_xinput_gestures: bool,
 
     pub(crate) common: Rc<RefCell<LinuxCommon>>,
@@ -406,12 +408,17 @@ impl X11Connection {
             xinput_version.major_version >= 2,
             "XInput version >= 2 required."
         );
+        // Version 2.2 introduced multi-touch events (TouchBegin/Update/End); selecting them on
+        // XI 2.0/2.1 fails `XISelectEvents` with BadValue.
+        let supports_xinput_touch = xinput_version.major_version > 2
+            || (xinput_version.major_version == 2 && xinput_version.minor_version >= 2);
         let supports_xinput_gestures = xinput_version.major_version > 2
             || (xinput_version.major_version == 2 && xinput_version.minor_version >= 4);
         log::info!(
-            "XInput version: {}.{}, gesture support: {}",
+            "XInput version: {}.{}, touch support: {}, gesture support: {}",
             xinput_version.major_version,
             xinput_version.minor_version,
+            supports_xinput_touch,
             supports_xinput_gestures,
         );
 
@@ -559,6 +566,7 @@ impl X11Connection {
                 pointer_device_states,
                 touch_points: TouchPointMap::new(),
 
+                supports_xinput_touch,
                 supports_xinput_gestures,
 
                 clipboard,
@@ -1773,6 +1781,7 @@ impl X11Client {
         let appearance = state.common.borrow().appearance;
         let compositor_gpu = state.compositor_gpu.take();
         let gpu_requirements = state.gpu_requirements.clone();
+        let supports_xinput_touch = state.supports_xinput_touch;
         let supports_xinput_gestures = state.supports_xinput_gestures;
         let is_bgr = state
             .resource_database
@@ -1794,6 +1803,7 @@ impl X11Client {
             scale_factor,
             appearance,
             parent_window,
+            supports_xinput_touch,
             supports_xinput_gestures,
             is_bgr,
         )?;

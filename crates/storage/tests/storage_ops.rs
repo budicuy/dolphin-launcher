@@ -72,6 +72,28 @@ fn test_is_safe_user_subdir_for_removal() {
     assert!(is_safe_user_subdir_for_removal(Path::new(
         "/mnt/games/prefixes/HSR123"
     )));
+    assert!(is_safe_user_subdir_for_removal(Path::new(
+        "/mnt/HDD_Data/DolphinGames/genshin"
+    )));
+    assert!(is_safe_user_subdir_for_removal(Path::new(
+        "/tmp/dolphin-test-nonexistent/game"
+    )));
+
+    // System subdirectories and normalized `..` traversals must be rejected.
+    assert!(!is_safe_user_subdir_for_removal(Path::new("/usr/bin")));
+    assert!(!is_safe_user_subdir_for_removal(Path::new("/var/log")));
+    assert!(!is_safe_user_subdir_for_removal(Path::new("/etc/systemd")));
+    assert!(!is_safe_user_subdir_for_removal(Path::new(
+        "/a/../../usr/bin/foo"
+    )));
+
+    #[cfg(unix)]
+    {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let link = tmp.path().join("etc-link");
+        std::os::unix::fs::symlink("/etc", &link).expect("symlink");
+        assert!(!is_safe_user_subdir_for_removal(&link));
+    }
 }
 
 #[test]

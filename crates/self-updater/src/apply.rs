@@ -313,16 +313,7 @@ where
 
     let bundle_root = extract_root.join("dolphin-launcher");
     let staging_bin = bundle_root.join("bin/dolphin-launcher");
-    let bin_meta = fs::metadata(&staging_bin).map_err(|e| {
-        BackendError::Validation(format!(
-            "Update archive missing bin/dolphin-launcher: {e}"
-        ))
-    })?;
-    if bin_meta.len() == 0 {
-        return Err(BackendError::Validation(
-            "Extracted binary is empty".to_string(),
-        ));
-    }
+    validate_staged_binary(&staging_bin)?;
 
     fs::set_permissions(&staging_bin, fs::Permissions::from_mode(0o755))
         .map_err(|e| BackendError::Io(format!("Failed to chmod staged binary: {e}")))?;
@@ -419,6 +410,26 @@ fn refresh_icons_and_desktop(
     Ok(())
 }
 
+/// Ensures the staged update binary exists, is a regular file (not a directory), and is non-empty.
+pub(crate) fn validate_staged_binary(staging_bin: &Path) -> Result<(), BackendError> {
+    let bin_meta = fs::metadata(staging_bin).map_err(|e| {
+        BackendError::Validation(format!(
+            "Update archive missing bin/dolphin-launcher: {e}"
+        ))
+    })?;
+    if !bin_meta.is_file() {
+        return Err(BackendError::Validation(
+            "Update archive bin/dolphin-launcher is not a regular file".to_string(),
+        ));
+    }
+    if bin_meta.len() == 0 {
+        return Err(BackendError::Validation(
+            "Extracted binary is empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn refresh_desktop_caches_best_effort(layout: &InstallLayout) {
     if let Some(apps_dir) = layout.desktop_file.parent() {
         let _ = Command::new("update-desktop-database")
@@ -429,4 +440,25 @@ pub(crate) fn refresh_desktop_caches_best_effort(layout: &InstallLayout) {
         .args(["-f", "-t"])
         .arg(&layout.icons_hicolor_dir)
         .output();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_rejects_directory_as_binary() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir_as_bin = tmp.path().join("bin/dolphin-launcher");
+        fs::create_dir_all(&dir_as_bin).expect("create dir");
+        assert!(validate_staged_binary(&dir_as_bin).is_err());
+
+        let file_bin = tmp.path().join("real-bin");
+        fs::write(&file_bin, b"\x7fELF").expect("write bin");
+        assert!(validate_staged_binary(&file_bin).is_ok());
+
+        let empty_bin = tmp.path().join("empty-bin");
+        fs::write(&empty_bin, b"").expect("write empty bin");
+        assert!(validate_staged_binary(&empty_bin).is_err());
+    }
 }

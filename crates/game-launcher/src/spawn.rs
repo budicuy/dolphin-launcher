@@ -520,10 +520,18 @@ pub fn load_all_live_sessions(
     live
 }
 
+/// Returns `true` when `pgid` can safely be negated into a POSIX process-group signal target.
+///
+/// Rejects `0` (which would target the launcher's own process group) and values exceeding
+/// `i32::MAX` (which wrap negative when cast to `pid_t`).
+pub(crate) fn is_valid_process_group_id(pgid: u32) -> bool {
+    pgid > 0 && pgid <= i32::MAX as u32
+}
+
 pub(crate) fn send_signal_to_targets(signal: &str, pgid: Option<u32>, pids: &[u32]) {
     #[cfg(unix)]
     {
-        if let Some(pgid) = pgid {
+        if let Some(pgid) = pgid.filter(|&id| is_valid_process_group_id(id)) {
             let _ = std::process::Command::new("kill")
                 .args([signal, &format!("-{pgid}")])
                 .stdin(Stdio::null())
@@ -532,6 +540,9 @@ pub(crate) fn send_signal_to_targets(signal: &str, pgid: Option<u32>, pids: &[u3
                 .status();
         }
         for &pid in pids {
+            if !is_valid_process_group_id(pid) {
+                continue;
+            }
             let _ = std::process::Command::new("kill")
                 .args([signal, &pid.to_string()])
                 .stdin(Stdio::null())
@@ -592,7 +603,7 @@ pub fn terminate_session_processes_with_options(
 
     std::thread::sleep(Duration::from_millis(150));
     let remaining = find_session_pids_scoped(info, true);
-    if !remaining.is_empty() || info.pgid.is_some() {
+    if !remaining.is_empty() {
         send_signal_to_targets("-KILL", info.pgid, &remaining);
     }
 }
@@ -922,6 +933,11 @@ fn spawn_and_track_game_inner(
             cmd.env_remove(trimmed);
         }
     }
+    // `plan.env_pairs` is already merged with `User > Rule` precedence from `dolphin-proton`
+    // game rules (allowing intentional overrides such as `STEAM_COMPAT_APP_ID`, `SteamAppId`,
+    // and `SteamGameId`, plus user env vars). `DOLPHIN_SESSION_ID` is always re-pinned below.
+    // Note: if hardening against tampered remote rules later, validate/re-pin only the
+    // launcher path/OS contract vars rather than blocking `STEAM_COMPAT_*` as a wildcard.
     for (k, v) in &plan.env_pairs {
         cmd.env(k, v);
     }
@@ -1236,6 +1252,20 @@ fn spawn_and_track_game_inner(
             session_info: Some(session_info),
             session_file: Some(session_file),
         })
+    }
+}
+
+#[cfg(test)]
+mod pgid_tests {
+    use super::*;
+
+    #[test]
+    fn is_valid_process_group_id_rejects_zero_and_i32_overflow() {
+        assert!(!is_valid_process_group_id(0));
+        assert!(is_valid_process_group_id(1));
+        assert!(is_valid_process_group_id(i32::MAX as u32));
+        assert!(!is_valid_process_group_id((i32::MAX as u32) + 1));
+        assert!(!is_valid_process_group_id(u32::MAX));
     }
 }
 

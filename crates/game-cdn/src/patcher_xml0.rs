@@ -6,6 +6,10 @@ use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 
 const MAGIC: &[u8; 12] = b"PatcherXML0\0";
 
+/// Maximum accepted decompressed `PatcherXML0` payload size (16 MiB).
+/// Bounds both header-driven pre-allocation and streaming zlib expansion against bombs.
+pub const MAX_PATCHER_XML0_BYTES: usize = 16 * 1024 * 1024;
+
 fn pad16(input: &str, pad_byte: u8) -> [u8; 16] {
     let mut buf = [pad_byte; 16];
     let bytes = input.as_bytes();
@@ -38,6 +42,11 @@ pub fn decrypt_patcher_xml0(raw: &[u8], app_id: &str) -> Result<Vec<u8>, Backend
             .try_into()
             .map_err(|_| BackendError::Validation("Invalid PatcherXML0 length header".to_string()))?,
     ) as usize;
+    if expected_len > MAX_PATCHER_XML0_BYTES {
+        return Err(BackendError::Validation(format!(
+            "PatcherXML0 declared length {expected_len} exceeds max {MAX_PATCHER_XML0_BYTES} bytes"
+        )));
+    }
 
     let (key, iv) = derive_key_iv(app_id);
     let decryptor = cbc::Decryptor::<aes::Aes128>::new_from_slices(&key, &iv)
@@ -48,11 +57,18 @@ pub fn decrypt_patcher_xml0(raw: &[u8], app_id: &str) -> Result<Vec<u8>, Backend
         .decrypt_padded_mut::<Pkcs7>(&mut buf)
         .map_err(|e| BackendError::Validation(format!("PatcherXML0 AES decryption failed: {e}")))?;
 
-    let mut decoder = ZlibDecoder::new(decrypted);
-    let mut decompressed = Vec::with_capacity(expected_len);
+    // Cap the decompressed byte stream independently of the untrusted header length so a
+    // crafted zlib bomb cannot exhaust memory even if the header declares a tiny size.
+    let mut decoder = ZlibDecoder::new(decrypted).take((MAX_PATCHER_XML0_BYTES + 1) as u64);
+    let mut decompressed = Vec::with_capacity(expected_len.min(MAX_PATCHER_XML0_BYTES));
     decoder
         .read_to_end(&mut decompressed)
         .map_err(|e| BackendError::Validation(format!("PatcherXML0 zlib decode failed: {e}")))?;
+    if decompressed.len() > MAX_PATCHER_XML0_BYTES {
+        return Err(BackendError::Validation(format!(
+            "PatcherXML0 decompressed payload exceeds max {MAX_PATCHER_XML0_BYTES} bytes"
+        )));
+    }
 
     if decompressed.len() != expected_len {
         return Err(BackendError::Validation(format!(
@@ -112,5 +128,36 @@ mod tests {
         let mut bad = vec![0u8; 32];
         bad[..12].copy_from_slice(b"WrongMagic00");
         assert!(decrypt_patcher_xml0(&bad, "3000001").is_err());
+    }
+
+    #[test]
+    fn decrypt_patcher_xml0_rejects_oversized_expected_len() {
+        let mut encrypted = encrypt_patcher_xml0(b"<ok/>", "3000001").expect("encrypt");
+        // Tamper the 4-byte LE expected length header to u32::MAX (must fail without OOM).
+        encrypted[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decrypt_patcher_xml0(&encrypted, "3000001").is_err());
+    }
+
+    #[test]
+    fn decrypt_patcher_xml0_rejects_zlib_bomb() {
+        let huge = vec![0u8; MAX_PATCHER_XML0_BYTES + 1024];
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&huge).expect("write zeros");
+        let compressed = encoder.finish().expect("finish zlib");
+
+        let (key, iv) = derive_key_iv("3000001");
+        let encryptor = cbc::Encryptor::<aes::Aes128>::new_from_slices(&key, &iv).unwrap();
+        let mut buf = vec![0u8; compressed.len() + 16];
+        buf[..compressed.len()].copy_from_slice(&compressed);
+        let encrypted = encryptor
+            .encrypt_padded_mut::<Pkcs7>(&mut buf, compressed.len())
+            .expect("encrypt bomb");
+
+        let mut payload = Vec::with_capacity(16 + encrypted.len());
+        payload.extend_from_slice(MAGIC);
+        // Lie in header claiming small payload so only the zlib decoder cap catches the bomb.
+        payload.extend_from_slice(&16u32.to_le_bytes());
+        payload.extend_from_slice(encrypted);
+        assert!(decrypt_patcher_xml0(&payload, "3000001").is_err());
     }
 }

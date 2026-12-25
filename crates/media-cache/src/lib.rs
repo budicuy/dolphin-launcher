@@ -50,7 +50,22 @@ impl MediaCacheService {
             .collect();
         self.media_root.join(safe)
     }
+}
 
+/// Ensures a `media.json` `image_file` value is a single safe normal filename (no directory
+/// traversal, separators, absolute paths, or NUL bytes) before joining onto the game cache dir.
+fn is_safe_single_filename(name: &str) -> bool {
+    if name.is_empty() || name.contains('\0') || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
+impl MediaCacheService {
     /// Pure disk read of cached media for `game_id`. Never touches the network.
     pub fn read_cached(&self, game_id: &str) -> CachedGameMedia {
         let dir = self.game_dir(game_id);
@@ -59,6 +74,7 @@ impl MediaCacheService {
         let image_path = meta
             .image_file
             .as_deref()
+            .filter(|name| is_safe_single_filename(name))
             .map(|f| dir.join(f))
             .filter(|p| p.is_file())
             .or_else(|| {
@@ -524,5 +540,33 @@ mod tests {
             w.finish().unwrap();
         }
         assert!(extract_first_zip_image(empty_file_zip.into_inner()).is_err());
+    }
+
+    #[test]
+    fn read_cached_rejects_traversal_image_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let secret = tmp.path().join("secret.txt");
+        std::fs::write(&secret, b"sensitive").unwrap();
+
+        let store = MediaCacheService::new(tmp.path().join("media"));
+        let game_dir = store.game_dir("genshin");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let nested = game_dir.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("pic.png"), b"not-allowed").unwrap();
+
+        for bad in [
+            "../secret.txt".to_string(),
+            secret.to_string_lossy().into_owned(),
+            "sub/pic.png".to_string(),
+            "/etc/passwd".to_string(),
+        ] {
+            let meta = serde_json::json!({ "image_file": bad });
+            std::fs::write(game_dir.join("media.json"), meta.to_string()).unwrap();
+            assert!(
+                store.read_cached("genshin").image_path.is_none(),
+                "traversal image_file must be rejected: {bad}"
+            );
+        }
     }
 }

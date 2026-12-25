@@ -361,20 +361,6 @@ fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_safe_version_dir_name(version: &str) -> Result<(), String> {
-    let trimmed = version.trim();
-    if trimmed.is_empty()
-        || trimmed == "."
-        || trimmed == ".."
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains("..")
-    {
-        return Err(format!("Unsafe Dolphin HUD version tag rejected: {version}"));
-    }
-    Ok(())
-}
-
 fn save_changelog_cache_file(cache_path: &Path, entries: &[ReleaseChangelogEntry]) {
     #[derive(Serialize)]
     struct EntryDto<'a> {
@@ -525,7 +511,7 @@ fn extract_and_install_atomic(
     version: &str,
     on_progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> Result<PathBuf, String> {
-    validate_safe_version_dir_name(version)?;
+    crate::ops::validate_safe_version_dir_name("Dolphin HUD", version)?;
     fs::create_dir_all(install_base)
         .map_err(|e| format!("Failed to create Dolphin HUD directory: {e}"))?;
 

@@ -101,13 +101,20 @@ pub fn calculate_dir_size_bytes(root: &Path) -> u64 {
 }
 
 /// Lexically normalizes a path (resolving `.` and `..` without requiring the path to exist on disk).
+///
+/// Never pops `Component::RootDir` on `..` so inputs like `/a/../../usr/bin/foo` remain
+/// rooted as `/usr/bin/foo` instead of collapsing into a fake relative path.
 pub fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                normalized.pop();
+                if matches!(normalized.components().next_back(), Some(Component::Normal(_))) {
+                    normalized.pop();
+                } else if !normalized.is_absolute() {
+                    normalized.push(component.as_os_str());
+                }
             }
             c => normalized.push(c.as_os_str()),
         }
@@ -120,22 +127,28 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 }
 
 /// Verifies whether a path is safe for recursive deletion by ensuring it points
-/// to a user subdirectory, rather than root `/`, `$HOME`, system folders, or shallow mount points.
+/// to a user subdirectory, rather than root `/`, `$HOME`, system folders, symlinks,
+/// or shallow mount points.
+///
+/// User-owned subtrees under `/home`, `/media`, `/mnt`, `/opt`, and `/tmp` remain allowed
+/// so valid game folders and temporary test directories are never blocked.
 pub fn is_safe_user_subdir_for_removal(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     if raw.trim().is_empty() {
         return false;
     }
 
-    let normalized = normalize_path(path);
-    let norm_str = normalized.to_string_lossy();
-
-    // 1. Root /
-    if norm_str == "/" {
+    // Reject an existing symlink at the target itself without blocking nonexistent paths.
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
         return false;
     }
 
-    // 2. Exact Home folder match
+    let normalized = normalize_path(path);
+    let norm_str = normalized.to_string_lossy();
+
+    // 1. Exact Home folder match
     if let Ok(home) = std::env::var("HOME") {
         let norm_home = normalize_path(Path::new(&home));
         if normalized == norm_home {
@@ -143,38 +156,26 @@ pub fn is_safe_user_subdir_for_removal(path: &Path) -> bool {
         }
     }
 
-    // 3. System directories that must NEVER be recursively removed
-    const DISALLOWED_ROOTS: &[&str] = &[
-        "/",
-        "/bin",
-        "/boot",
-        "/dev",
-        "/etc",
-        "/home",
-        "/lib",
-        "/lib64",
-        "/media",
-        "/mnt",
-        "/opt",
-        "/proc",
-        "/root",
-        "/run",
-        "/sbin",
-        "/srv",
-        "/sys",
-        "/tmp",
-        "/usr",
-        "/var",
+    // 2. OS system roots: block the root AND every subdirectory beneath it.
+    const SYSTEM_PREFIX_ROOTS: &[&str] = &[
+        "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin",
+        "/srv", "/sys", "/usr", "/var",
     ];
+    for root in SYSTEM_PREFIX_ROOTS {
+        if normalized.starts_with(root) {
+            return false;
+        }
+    }
 
-    for disallowed in DISALLOWED_ROOTS {
-        if norm_str == *disallowed {
+    // 3. Shared mount/user container roots: block exact deletion while allowing subdirs.
+    const EXACT_ONLY_ROOTS: &[&str] = &["/", "/home", "/media", "/mnt", "/opt", "/tmp"];
+    for root in EXACT_ONLY_ROOTS {
+        if norm_str == *root {
             return false;
         }
     }
 
     // 4. Must be at least 3 components deep (e.g. /home/user/games -> root, home, user, games = 4)
-    // /home is 2 components, /mnt is 2 components
     let component_count = normalized.components().count();
     component_count > 2
 }

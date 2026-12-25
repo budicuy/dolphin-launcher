@@ -57,11 +57,25 @@ pub struct GitHubRelease {
     pub assets: Vec<GitHubReleaseAsset>,
 }
 
+/// Returns `true` only for plain `http://` URLs whose parsed host is `localhost` or a loopback
+/// IP address (`127.0.0.0/8`, `::1`), preventing prefix bypasses such as
+/// `http://localhost:80@evil.com/` or `http://localhost.evil.com/`.
 pub(crate) fn is_loopback_http(url: &str) -> bool {
-    url.starts_with("http://127.0.0.1:")
-        || url.starts_with("http://127.0.0.1/")
-        || url.starts_with("http://localhost:")
-        || url.starts_with("http://localhost/")
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "http" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
 }
 
 pub(crate) fn validate_url(url: &str, allow_loopback_http: bool, label: &str) -> Result<(), BackendError> {
@@ -410,5 +424,16 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn is_loopback_http_uses_url_parser() {
+        assert!(!is_loopback_http("http://localhost:80@evil.com/"));
+        assert!(!is_loopback_http("http://127.0.0.1:pass@evil.com/"));
+        assert!(!is_loopback_http("http://localhost.evil.com/"));
+        assert!(!is_loopback_http("https://127.0.0.1:8080/m.json"));
+        assert!(is_loopback_http("http://127.0.0.1:8080/m.json"));
+        assert!(is_loopback_http("http://localhost:3000/"));
+        assert!(is_loopback_http("http://[::1]:8080/"));
     }
 }

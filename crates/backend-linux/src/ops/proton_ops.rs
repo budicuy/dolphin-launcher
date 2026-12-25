@@ -232,6 +232,7 @@ fn extract_and_install_atomic(
     version: &str,
     on_progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> Result<(), String> {
+    crate::ops::validate_safe_version_dir_name("Dolphin Proton", version)?;
     std::fs::create_dir_all(install_base).map_err(|e| classify_io_error(&e))?;
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -588,11 +589,25 @@ pub(crate) async fn run_proton_install(
         }
     };
 
+    if let Err(err) = crate::ops::validate_safe_version_dir_name("Dolphin Proton", &manifest.version)
+    {
+        let mut failed = previous;
+        failed.operation = ProtonOperationState::Failed(err.clone());
+        emit_proton_status(&inner, failed);
+        return Err(BackendError::Validation(err));
+    }
+
     let asset_name = if manifest.asset_name.trim().is_empty() {
         format!("{}.tar.zst", manifest.version)
     } else {
         manifest.asset_name.clone()
     };
+    if let Err(err) = crate::ops::validate_safe_asset_filename("Dolphin Proton", &asset_name) {
+        let mut failed = previous;
+        failed.operation = ProtonOperationState::Failed(err.clone());
+        emit_proton_status(&inner, failed);
+        return Err(BackendError::Validation(err));
+    }
     let part_path = inner
         .config
         .dirs
@@ -983,5 +998,27 @@ mod tests {
 
         *backend.inner.running_state.lock().unwrap() = RunningState::Idle;
         assert!(is_backend_idle(&backend.inner));
+    }
+
+    #[test]
+    fn proton_manifest_validation_rejects_traversal_version_and_asset_name() {
+        for bad in ["../evil", "a/b", ".hidden", r"a\b", "foo\0bar", "", ".", ".."] {
+            assert!(
+                crate::ops::validate_safe_version_dir_name("Dolphin Proton", bad).is_err(),
+                "version must be rejected: {bad:?}"
+            );
+            assert!(
+                crate::ops::validate_safe_asset_filename("Dolphin Proton", bad).is_err(),
+                "asset name must be rejected: {bad:?}"
+            );
+        }
+        assert!(crate::ops::validate_safe_version_dir_name("Dolphin Proton", "v0.2.5").is_ok());
+        assert!(
+            crate::ops::validate_safe_asset_filename(
+                "Dolphin Proton",
+                "dolphin-proton-v0.2.5.tar.zst"
+            )
+            .is_ok()
+        );
     }
 }
