@@ -151,12 +151,149 @@ fn classify_io_error(err: &std::io::Error) -> String {
     classify_proton_error(&err.to_string())
 }
 
+fn has_manifest_override() -> bool {
+    std::env::var("DOLPHIN_PROTON_MANIFEST_URL")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn proton_releases_api_url() -> String {
+    std::env::var("DOLPHIN_PROTON_RELEASES_API_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::ops::changelog_cache::PROTON_RELEASES_API.to_string())
+}
+
+fn parse_proton_version_key(tag: &str) -> Vec<u64> {
+    let trimmed = tag.trim();
+    let stripped = trimmed
+        .strip_prefix("dolphin-proton-")
+        .or_else(|| trimmed.strip_prefix('v'))
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    stripped
+        .split(['.', '-', '_'])
+        .filter_map(|seg| seg.parse::<u64>().ok())
+        .collect()
+}
+
+/// Selects the `latest.json` manifest asset URL from the highest-version non-draft,
+/// non-prerelease Dolphin Proton release.
+pub(crate) fn select_latest_proton_manifest_asset_url(
+    releases: &[crate::ops::changelog_cache::GitHubReleaseDto],
+) -> Option<String> {
+    releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| {
+            let asset_url = r
+                .assets
+                .iter()
+                .find(|a| a.name == "latest.json" && !a.browser_download_url.trim().is_empty())
+                .map(|a| a.browser_download_url.trim().to_string())?;
+            Some((
+                parse_proton_version_key(&r.tag_name),
+                r.published_at.as_deref().unwrap_or(""),
+                asset_url,
+            ))
+        })
+        .max_by(|(ka, pa, _), (kb, pb, _)| ka.cmp(kb).then_with(|| pa.cmp(pb)))
+        .map(|(_, _, url)| url)
+}
+
+enum ProtonCheckOutcome {
+    Fetched {
+        manifest: ProtonReleaseManifest,
+        changelog: Vec<dolphin_domain::ReleaseChangelogEntry>,
+    },
+    RateLimited {
+        changelog: Vec<dolphin_domain::ReleaseChangelogEntry>,
+    },
+    Failed {
+        msg: String,
+        changelog: Vec<dolphin_domain::ReleaseChangelogEntry>,
+    },
+}
+
+/// Fetches the Proton manifest and 5-entry changelog using at most ONE `api.github.com`
+/// request (skipping `api.github.com` completely when `DOLPHIN_PROTON_MANIFEST_URL` is set).
+async fn fetch_proton_manifest_and_changelog(
+    http: &reqwest::Client,
+    cache_path: &Path,
+    force_refresh: bool,
+) -> ProtonCheckOutcome {
+    if has_manifest_override() {
+        let changelog = crate::ops::changelog_cache::load_cached_changelog(cache_path);
+        return match fetch_manifest_with_retry(http).await {
+            Ok(manifest) => ProtonCheckOutcome::Fetched {
+                manifest,
+                changelog,
+            },
+            Err(msg) => ProtonCheckOutcome::Failed { msg, changelog },
+        };
+    }
+
+    let api_url = proton_releases_api_url();
+    let cached = match crate::ops::changelog_cache::fetch_github_releases_cached(
+        http,
+        &api_url,
+        crate::ops::changelog_cache::PROTON_RELEASES_WEB,
+        cache_path,
+        force_refresh,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(msg) => {
+            return ProtonCheckOutcome::Failed {
+                msg,
+                changelog: crate::ops::changelog_cache::load_cached_changelog(cache_path),
+            };
+        }
+    };
+
+    if let Some(until) = cached.rate_limited_until_unix {
+        tracing::warn!(
+            "Dolphin Proton GitHub API rate limited; serving cached data until {until}"
+        );
+        return ProtonCheckOutcome::RateLimited {
+            changelog: cached.entries,
+        };
+    }
+
+    let Some(asset_url) = select_latest_proton_manifest_asset_url(&cached.releases) else {
+        return ProtonCheckOutcome::Failed {
+            msg: "No stable Dolphin Proton release with latest.json found".to_string(),
+            changelog: cached.entries,
+        };
+    };
+
+    match fetch_manifest_url_with_retry(http, &asset_url).await {
+        Ok(manifest) => ProtonCheckOutcome::Fetched {
+            manifest,
+            changelog: cached.entries,
+        },
+        Err(msg) => ProtonCheckOutcome::Failed {
+            msg,
+            changelog: cached.entries,
+        },
+    }
+}
+
 async fn fetch_manifest_with_retry(http: &reqwest::Client) -> Result<ProtonReleaseManifest, String> {
     let url = manifest_url();
+    fetch_manifest_url_with_retry(http, &url).await
+}
+
+async fn fetch_manifest_url_with_retry(
+    http: &reqwest::Client,
+    url: &str,
+) -> Result<ProtonReleaseManifest, String> {
     let mut last_err = String::new();
     for attempt in 0..3 {
         match http
-            .get(&url)
+            .get(url)
             .timeout(Duration::from_secs(15))
             .send()
             .await
@@ -548,19 +685,11 @@ pub(crate) async fn run_check_proton_update(
 
     let proton_cache_path =
         crate::ops::changelog_cache::proton_changelog_cache_path(&inner.config.dirs.cache_dir);
-    let (manifest_res, mut changelog_history) = tokio::join!(
-        fetch_manifest_with_retry(&inner.http),
-        crate::ops::changelog_cache::fetch_or_cached_changelog(
-            &inner.http,
-            crate::ops::changelog_cache::PROTON_RELEASES_API,
-            crate::ops::changelog_cache::PROTON_RELEASES_WEB,
-            &proton_cache_path,
-            true,
-        )
-    );
-
-    match manifest_res {
-        Ok(manifest) => {
+    match fetch_proton_manifest_and_changelog(&inner.http, &proton_cache_path, true).await {
+        ProtonCheckOutcome::Fetched {
+            manifest,
+            mut changelog,
+        } => {
             let download_size_bytes = (manifest.size_bytes > 0).then_some(manifest.size_bytes);
             let now_s = StartupSyncCache::now_epoch_secs();
             inner.update_sync_cache(|sync_cache| {
@@ -572,8 +701,8 @@ pub(crate) async fn run_check_proton_update(
                 );
             });
 
-            if changelog_history.is_empty() {
-                changelog_history = crate::ops::changelog_cache::synthesize_fallback_entry(
+            if changelog.is_empty() {
+                changelog = crate::ops::changelog_cache::synthesize_fallback_entry(
                     Some(&manifest.version),
                     Some(&manifest.release_notes),
                     None,
@@ -587,14 +716,43 @@ pub(crate) async fn run_check_proton_update(
             final_status.latest_version = Some(manifest.version);
             final_status.release_notes = Some(manifest.release_notes);
             final_status.latest_download_size_bytes = download_size_bytes;
-            final_status.changelog_history = changelog_history;
+            final_status.changelog_history = changelog;
             final_status.operation = ProtonOperationState::Idle;
             emit_proton_status(inner, final_status.clone());
             Ok(final_status)
         }
-        Err(msg) => {
+        ProtonCheckOutcome::RateLimited { mut changelog } => {
+            let (cached_ver, cached_notes, cached_size) = inner.read_sync_cache(|sync_cache| {
+                let (v, n) = sync_cache.cached_proton_latest();
+                (
+                    v.map(str::to_string),
+                    n.map(str::to_string),
+                    sync_cache.cached_proton_download_size_bytes(),
+                )
+            });
+            if changelog.is_empty() {
+                changelog = crate::ops::changelog_cache::synthesize_fallback_entry(
+                    cached_ver.as_deref(),
+                    cached_notes.as_deref(),
+                    None,
+                    crate::ops::changelog_cache::PROTON_RELEASES_WEB,
+                );
+            }
+            let mut final_status = local;
+            if let Some(latest) = cached_ver {
+                final_status.update_available = compute_update_available(&final_status, &latest);
+                final_status.latest_version = Some(latest);
+                final_status.release_notes = cached_notes;
+                final_status.latest_download_size_bytes = cached_size;
+            }
+            final_status.changelog_history = changelog;
+            final_status.operation = ProtonOperationState::Idle;
+            emit_proton_status(inner, final_status.clone());
+            Ok(final_status)
+        }
+        ProtonCheckOutcome::Failed { msg, changelog } => {
             let mut failed = local;
-            failed.changelog_history = changelog_history;
+            failed.changelog_history = changelog;
             failed.operation = ProtonOperationState::Failed(msg.clone());
             emit_proton_status(inner, failed);
             Err(BackendError::Network(msg))
@@ -855,7 +1013,14 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                 if !is_backend_idle(&inner) {
                     return;
                 }
-                if let Ok(manifest) = fetch_manifest_with_retry(&inner.http).await {
+                let proton_cache_path = crate::ops::changelog_cache::proton_changelog_cache_path(
+                    &inner.config.dirs.cache_dir,
+                );
+                if let ProtonCheckOutcome::Fetched {
+                    manifest,
+                    mut changelog,
+                } = fetch_proton_manifest_and_changelog(&inner.http, &proton_cache_path, false).await
+                {
                     let download_size_bytes =
                         (manifest.size_bytes > 0).then_some(manifest.size_bytes);
                     let update_avail = compute_update_available(&local, &manifest.version);
@@ -883,20 +1048,8 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                         );
                     }
 
-                    let proton_cache_path = crate::ops::changelog_cache::proton_changelog_cache_path(
-                        &inner.config.dirs.cache_dir,
-                    );
-                    let mut changelog_history =
-                        crate::ops::changelog_cache::fetch_or_cached_changelog(
-                            &inner.http,
-                            crate::ops::changelog_cache::PROTON_RELEASES_API,
-                            crate::ops::changelog_cache::PROTON_RELEASES_WEB,
-                            &proton_cache_path,
-                            false,
-                        )
-                        .await;
-                    if changelog_history.is_empty() {
-                        changelog_history = crate::ops::changelog_cache::synthesize_fallback_entry(
+                    if changelog.is_empty() {
+                        changelog = crate::ops::changelog_cache::synthesize_fallback_entry(
                             Some(&manifest.version),
                             Some(&manifest.release_notes),
                             None,
@@ -908,7 +1061,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                     updated.latest_version = Some(manifest.version);
                     updated.release_notes = Some(manifest.release_notes);
                     updated.latest_download_size_bytes = download_size_bytes;
-                    updated.changelog_history = changelog_history;
+                    updated.changelog_history = changelog;
                     updated.update_available = update_avail;
                     emit_proton_status(&inner, updated);
                 }
@@ -917,14 +1070,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                     &inner.config.dirs.cache_dir,
                 );
                 let mut changelog_history =
-                    crate::ops::changelog_cache::fetch_or_cached_changelog(
-                        &inner.http,
-                        crate::ops::changelog_cache::PROTON_RELEASES_API,
-                        crate::ops::changelog_cache::PROTON_RELEASES_WEB,
-                        &proton_cache_path,
-                        false,
-                    )
-                    .await;
+                    crate::ops::changelog_cache::load_cached_changelog(&proton_cache_path);
                 if changelog_history.is_empty() {
                     changelog_history = crate::ops::changelog_cache::synthesize_fallback_entry(
                         cached_ver.as_deref(),
@@ -987,7 +1133,13 @@ pub(crate) async fn run_periodic_proton_update_check(inner: Arc<LinuxBackendInne
         return;
     }
 
-    if let Ok(manifest) = fetch_manifest_with_retry(&inner.http).await {
+    let proton_cache_path =
+        crate::ops::changelog_cache::proton_changelog_cache_path(&inner.config.dirs.cache_dir);
+    if let ProtonCheckOutcome::Fetched {
+        manifest,
+        changelog,
+    } = fetch_proton_manifest_and_changelog(&inner.http, &proton_cache_path, false).await
+    {
         let download_size_bytes = (manifest.size_bytes > 0).then_some(manifest.size_bytes);
         let update_avail = compute_update_available(&local, &manifest.version);
         let now_after = StartupSyncCache::now_epoch_secs();
@@ -1011,7 +1163,11 @@ pub(crate) async fn run_periodic_proton_update_check(inner: Arc<LinuxBackendInne
         updated.latest_download_size_bytes = download_size_bytes;
         updated.update_available = update_avail;
         updated.operation = ProtonOperationState::Idle;
-        preserve_changelog_history(&mut updated, &prev_history);
+        if !changelog.is_empty() {
+            updated.changelog_history = changelog;
+        } else {
+            preserve_changelog_history(&mut updated, &prev_history);
+        }
         emit_proton_status(&inner, updated);
     }
 }
@@ -1176,5 +1332,64 @@ mod tests {
         let mut next = NativeProtonStatus::default();
         preserve_changelog_history(&mut next, std::slice::from_ref(&entry));
         assert_eq!(next.changelog_history, vec![entry]);
+    }
+
+    #[test]
+    fn select_latest_proton_manifest_asset_url_excludes_prereleases_and_sorts_semver() {
+        use crate::ops::changelog_cache::{
+            GitHubReleaseAssetDto, GitHubReleaseDto, PROTON_RELEASES_WEB,
+            extract_changelog_entries,
+        };
+        let releases = vec![
+            GitHubReleaseDto {
+                tag_name: "dolphin-proton-12.0-20261230".into(),
+                name: None,
+                body: Some("Beta".into()),
+                published_at: Some("2026-12-30T00:00:00Z".into()),
+                html_url: String::new(),
+                draft: false,
+                prerelease: true,
+                assets: vec![GitHubReleaseAssetDto {
+                    name: "latest.json".into(),
+                    browser_download_url: "https://example.com/beta/latest.json".into(),
+                    size: 128,
+                }],
+            },
+            GitHubReleaseDto {
+                tag_name: "dolphin-proton-11.0-20261202".into(),
+                name: None,
+                body: Some("Older".into()),
+                published_at: Some("2026-12-02T00:00:00Z".into()),
+                html_url: String::new(),
+                draft: false,
+                prerelease: false,
+                assets: vec![GitHubReleaseAssetDto {
+                    name: "latest.json".into(),
+                    browser_download_url: "https://example.com/old/latest.json".into(),
+                    size: 128,
+                }],
+            },
+            GitHubReleaseDto {
+                tag_name: "dolphin-proton-11.0-20261215".into(),
+                name: None,
+                body: Some("Latest stable".into()),
+                published_at: Some("2026-12-15T00:00:00Z".into()),
+                html_url: String::new(),
+                draft: false,
+                prerelease: false,
+                assets: vec![GitHubReleaseAssetDto {
+                    name: "latest.json".into(),
+                    browser_download_url: "https://example.com/stable/latest.json".into(),
+                    size: 128,
+                }],
+            },
+        ];
+
+        assert_eq!(
+            select_latest_proton_manifest_asset_url(&releases).as_deref(),
+            Some("https://example.com/stable/latest.json")
+        );
+        let changelog = extract_changelog_entries(&releases, PROTON_RELEASES_WEB);
+        assert!(changelog.iter().any(|e| e.prerelease));
     }
 }

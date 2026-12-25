@@ -855,3 +855,113 @@ async fn check_proton_update_populates_download_size_and_persists_across_cache_h
     assert_eq!(restored_size, Some(expected_size));
     assert_eq!(server.manifest_hits.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn proton_api_deduplicates_checks_and_serves_cache_on_manual_rate_limit() {
+    use std::sync::atomic::AtomicU16;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let _lock = ENV_LOCK.lock().await;
+    let remote_ver = "dolphin-proton-11.0-20261220";
+    let (archive, sha) = build_mock_proton_tar_zst(remote_ver);
+    let manifest_server = start_mock_proton_server(remote_ver, archive, Some(sha)).await;
+
+    let api_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let api_status = std::sync::Arc::new(AtomicU16::new(200));
+    let api_hits_c = std::sync::Arc::clone(&api_hits);
+    let api_status_c = std::sync::Arc::clone(&api_status);
+    let manifest_asset_url = format!("{}/latest.json", manifest_server.base_url);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let api_url = format!("http://{addr}/releases?per_page=10");
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let api_hits = std::sync::Arc::clone(&api_hits_c);
+            let api_status = std::sync::Arc::clone(&api_status_c);
+            let asset_url = manifest_asset_url.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                api_hits.fetch_add(1, Ordering::SeqCst);
+                let code = api_status.load(Ordering::SeqCst);
+                let (headers, body) = if code == 403 {
+                    ("Retry-After: 3600\r\n", r#"{"message":"rate limited"}"#.to_string())
+                } else {
+                    (
+                        "",
+                        serde_json::json!([
+                            {
+                                "tag_name": "dolphin-proton-11.0-20261220",
+                                "name": "Proton 11",
+                                "body": "Stable notes",
+                                "published_at": "2026-12-20T00:00:00Z",
+                                "draft": false,
+                                "prerelease": false,
+                                "assets": [{
+                                    "name": "latest.json",
+                                    "browser_download_url": asset_url,
+                                    "size": 128
+                                }]
+                            }
+                        ])
+                        .to_string(),
+                    )
+                };
+                let head = format!(
+                    "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+            });
+        }
+    });
+
+    let tmp = tempdir().unwrap();
+    let config = create_test_config(&tmp);
+    config.dirs.ensure_base_directories().unwrap();
+    let mut schema = dolphin_storage::ConfigFileSchema::default();
+    schema.global.setup_completed = true;
+    schema.global.default_install_dir = config.dirs.games_dir().to_string_lossy().into_owned();
+    schema.global.default_prefix_dir = config.dirs.prefixes_dir().to_string_lossy().into_owned();
+    dolphin_storage::LinuxConfigStore::from_dirs(&config.dirs)
+        .save_atomic(&schema)
+        .unwrap();
+    let current = config.dirs.runners_dir().join("Dolphin-Proton/current");
+    create_local_proton_fixture(&current, "dolphin-proton-11.0-20261201");
+
+    let _env = EnvGuard::set(&[
+        ("DOLPHIN_PROTON_MANIFEST_URL", None),
+        ("DOLPHIN_PROTON_RELEASES_API_URL", Some(&api_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", None),
+    ]);
+
+    let backend = LinuxBackend::with_config(config.clone()).unwrap();
+
+    // 1. Periodic check hits /releases once and updates cache.
+    backend.test_run_periodic_proton_update_check().await;
+    assert_eq!(api_hits.load(Ordering::SeqCst), 1);
+
+    // 2. Second periodic check within 30m TTL hits cache with 0 HTTP requests.
+    backend.test_run_periodic_proton_update_check().await;
+    assert_eq!(api_hits.load(Ordering::SeqCst), 1);
+
+    // 3. Manual check bypasses 30m TTL; HTTP 403 falls back to cached status cleanly.
+    api_status.store(403, Ordering::SeqCst);
+    let limited = backend.check_proton_update().await.expect("rate limit serves cache");
+    assert_eq!(limited.operation, ProtonOperationState::Idle);
+    assert_eq!(limited.latest_version.as_deref(), Some(remote_ver));
+    assert_eq!(api_hits.load(Ordering::SeqCst), 2);
+
+    // 4. Subsequent manual check during active rate limit makes 0 HTTP requests.
+    let still_limited = backend.check_proton_update().await.expect("cooldown serves cache");
+    assert_eq!(still_limited.latest_version.as_deref(), Some(remote_ver));
+    assert_eq!(api_hits.load(Ordering::SeqCst), 2);
+}
