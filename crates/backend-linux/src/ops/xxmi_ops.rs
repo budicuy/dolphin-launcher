@@ -1080,6 +1080,65 @@ async fn fetch_release_assets_via_web(
     Ok(parse_expanded_assets_urls(&html, repo))
 }
 
+/// RAII temporary file path created with `O_CREAT | O_EXCL` that removes itself on drop
+/// unless atomically persisted via [`Self::persist`]. Avoids pulling `tempfile` into
+/// `dolphin-backend-linux` runtime dependencies.
+struct TempDownloadFile {
+    path: PathBuf,
+    persisted: bool,
+}
+
+impl TempDownloadFile {
+    fn create_in(temp_dir: &Path) -> Result<(Self, std::fs::File), BackendError> {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        std::fs::create_dir_all(temp_dir).map_err(|e| {
+            BackendError::Io(format!(
+                "Failed creating temp dir {}: {e}",
+                temp_dir.display()
+            ))
+        })?;
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = temp_dir.join(format!(".dolphin-xxmi-{pid}-{seq}.tmp"));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| BackendError::Io(format!("Failed creating temp file: {e}")))?;
+        Ok((
+            Self {
+                path,
+                persisted: false,
+            },
+            file,
+        ))
+    }
+
+    fn reopen(&self) -> Result<std::fs::File, BackendError> {
+        std::fs::File::open(&self.path)
+            .map_err(|e| BackendError::Io(format!("Failed reopening temp download: {e}")))
+    }
+
+    fn persist(mut self, destination: &Path) -> Result<(), BackendError> {
+        std::fs::rename(&self.path, destination).map_err(|e| {
+            BackendError::Io(format!(
+                "Failed installing {}: {e}",
+                destination.display()
+            ))
+        })?;
+        self.persisted = true;
+        Ok(())
+    }
+}
+
+impl Drop for TempDownloadFile {
+    fn drop(&mut self) {
+        if !self.persisted {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Streams an HTTP download into a temporary file inside `temp_dir` with per-chunk
 /// timeouts and a strict byte cap so large or stalled downloads never exhaust RAM.
 async fn download_to_temp_with_limits(
@@ -1088,7 +1147,7 @@ async fn download_to_temp_with_limits(
     asset_name: &str,
     temp_dir: &Path,
     max_bytes: u64,
-) -> Result<tempfile::NamedTempFile, BackendError> {
+) -> Result<TempDownloadFile, BackendError> {
     use std::io::Write;
 
     let mut resp = tokio::time::timeout(
@@ -1117,14 +1176,7 @@ async fn download_to_temp_with_limits(
         )));
     }
 
-    std::fs::create_dir_all(temp_dir).map_err(|e| {
-        BackendError::Io(format!(
-            "Failed creating temp dir {}: {e}",
-            temp_dir.display()
-        ))
-    })?;
-    let mut temp_file = tempfile::NamedTempFile::new_in(temp_dir)
-        .map_err(|e| BackendError::Io(format!("Failed creating temp file: {e}")))?;
+    let (temp_guard, mut temp_file) = TempDownloadFile::create_in(temp_dir)?;
 
     let mut downloaded: u64 = 0;
     loop {
@@ -1149,10 +1201,9 @@ async fn download_to_temp_with_limits(
         .flush()
         .map_err(|e| BackendError::Io(format!("Failed flushing temp download: {e}")))?;
     temp_file
-        .as_file()
         .sync_all()
         .map_err(|e| BackendError::Io(format!("Failed syncing temp download: {e}")))?;
-    Ok(temp_file)
+    Ok(temp_guard)
 }
 
 async fn download_and_install_single_package(
@@ -1188,9 +1239,7 @@ async fn download_and_install_single_package(
     if preserve_user_paths {
         prepare_package_dir_for_install(&dest_dir, clean_existing_user_data)?;
     }
-    let zip_file = temp_zip
-        .reopen()
-        .map_err(|e| BackendError::Io(format!("Failed reopening temp XXMI ZIP: {e}")))?;
+    let zip_file = temp_zip.reopen()?;
     extract_xxmi_zip_reader_with_limits(
         zip_file,
         &dest_dir,
@@ -1267,13 +1316,7 @@ async fn download_and_install_nrmm(
     )
     .await?;
     let appimage_path = nrmm_appimage_path(dirs);
-    temp_appimage.persist(&appimage_path).map_err(|e| {
-        BackendError::Io(format!(
-            "Failed installing NRMM AppImage {}: {}",
-            appimage_path.display(),
-            e.error
-        ))
-    })?;
+    temp_appimage.persist(&appimage_path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -2686,9 +2729,9 @@ mod tests {
             let mut w = zip::ZipWriter::new(&mut buf);
             let opts = zip::write::SimpleFileOptions::default();
             w.start_file("a.txt", opts).unwrap();
-            w.write_all(&vec![b'x'; 200]).unwrap();
+            w.write_all(&[b'x'; 200]).unwrap();
             w.start_file("b.txt", opts).unwrap();
-            w.write_all(&vec![b'y'; 200]).unwrap();
+            w.write_all(&[b'y'; 200]).unwrap();
             w.finish().unwrap();
         }
         let zip_bytes = buf.into_inner();
