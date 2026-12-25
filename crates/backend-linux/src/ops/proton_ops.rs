@@ -552,6 +552,7 @@ pub(crate) async fn run_check_proton_update(
         fetch_manifest_with_retry(&inner.http),
         crate::ops::changelog_cache::fetch_or_cached_changelog(
             &inner.http,
+            crate::ops::changelog_cache::PROTON_RELEASES_API,
             crate::ops::changelog_cache::PROTON_RELEASES_WEB,
             &proton_cache_path,
             true,
@@ -888,6 +889,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                     let mut changelog_history =
                         crate::ops::changelog_cache::fetch_or_cached_changelog(
                             &inner.http,
+                            crate::ops::changelog_cache::PROTON_RELEASES_API,
                             crate::ops::changelog_cache::PROTON_RELEASES_WEB,
                             &proton_cache_path,
                             false,
@@ -917,6 +919,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                 let mut changelog_history =
                     crate::ops::changelog_cache::fetch_or_cached_changelog(
                         &inner.http,
+                        crate::ops::changelog_cache::PROTON_RELEASES_API,
                         crate::ops::changelog_cache::PROTON_RELEASES_WEB,
                         &proton_cache_path,
                         false,
