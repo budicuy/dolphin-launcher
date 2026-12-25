@@ -1,0 +1,592 @@
+//! Pure, window-independent 2D spatial focus solver.
+//!
+//! Resolves directional navigation using explicit neighbor overrides first, then
+//! same-group geometry with strict same-row exclusion on vertical moves, and finally
+//! declared cross-group spillover rules with last-focused memory.
+
+use std::collections::HashMap;
+
+use super::{
+    FocusDirection, FocusGroupId, FocusNeighbors, FocusNodeId, FocusRect, SpilloverPolicy,
+    SpilloverRule,
+};
+
+/// Projection of a registered node consumed by [`resolve_spatial_move`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SolverNode {
+    pub id: FocusNodeId,
+    pub group_id: Option<FocusGroupId>,
+    pub rect: FocusRect,
+    pub neighbors: FocusNeighbors,
+}
+
+/// Outcome of a single directional spatial navigation query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SolverResult {
+    /// Focus moved to `target`; `crossed_group` is true when leaving the origin group.
+    Moved {
+        target: FocusNodeId,
+        crossed_group: bool,
+    },
+    /// No valid neighbor or spillover target exists in `dir`.
+    Boundary(FocusDirection),
+}
+
+const SAME_ROW_OVERLAP_RATIO: f32 = 0.50;
+const AXIS_EPSILON_PX: f32 = 2.0;
+const ORTHO_WEIGHT: f32 = 3.0;
+const CENTER_DIST_WEIGHT: f32 = 0.01;
+const CENTER_TIE_WEIGHT: f32 = 0.05;
+
+fn interval_distance(a_start: f32, a_end: f32, b_start: f32, b_end: f32) -> f32 {
+    if a_end < b_start {
+        b_start - a_end
+    } else if b_end < a_start {
+        a_start - b_end
+    } else {
+        0.0
+    }
+}
+
+fn vertical_overlap(a: FocusRect, b: FocusRect) -> f32 {
+    (a.bottom().min(b.bottom()) - a.y.max(b.y)).max(0.0)
+}
+
+fn score_vertical(
+    cur: FocusRect,
+    cand: FocusRect,
+    dir: FocusDirection,
+    sticky_x: Option<f32>,
+) -> Option<f32> {
+    let min_h = cur.h.min(cand.h);
+    if min_h > 0.0 && vertical_overlap(cur, cand) > min_h * SAME_ROW_OVERLAP_RATIO {
+        return None;
+    }
+
+    let (primary_gap, center_dist) = match dir {
+        FocusDirection::Up => {
+            if cand.center_y() >= cur.center_y() - AXIS_EPSILON_PX {
+                return None;
+            }
+            (
+                (cur.y - cand.bottom()).max(0.0),
+                cur.center_y() - cand.center_y(),
+            )
+        }
+        FocusDirection::Down => {
+            if cand.center_y() <= cur.center_y() + AXIS_EPSILON_PX {
+                return None;
+            }
+            (
+                (cand.y - cur.bottom()).max(0.0),
+                cand.center_y() - cur.center_y(),
+            )
+        }
+        FocusDirection::Left | FocusDirection::Right => return None,
+    };
+
+    let (anchor_start, anchor_end, anchor_center) = match sticky_x {
+        Some(x) => (x, x, x),
+        None => (cur.x, cur.right(), cur.center_x()),
+    };
+    let ortho = interval_distance(anchor_start, anchor_end, cand.x, cand.right());
+    let center_tie = (cand.center_x() - anchor_center).abs();
+    Some(
+        primary_gap
+            + center_dist * CENTER_DIST_WEIGHT
+            + ortho * ORTHO_WEIGHT
+            + center_tie * CENTER_TIE_WEIGHT,
+    )
+}
+
+fn score_horizontal(
+    cur: FocusRect,
+    cand: FocusRect,
+    dir: FocusDirection,
+    cone_fallback: bool,
+) -> Option<f32> {
+    let dx = cand.center_x() - cur.center_x();
+    let dy = cand.center_y() - cur.center_y();
+    let (primary_gap, center_dist) = match dir {
+        FocusDirection::Left => {
+            if dx >= -AXIS_EPSILON_PX {
+                return None;
+            }
+            ((cur.x - cand.right()).max(0.0), -dx)
+        }
+        FocusDirection::Right => {
+            if dx <= AXIS_EPSILON_PX {
+                return None;
+            }
+            ((cand.x - cur.right()).max(0.0), dx)
+        }
+        FocusDirection::Up | FocusDirection::Down => return None,
+    };
+
+    if cone_fallback {
+        if dy.abs() > dx.abs() {
+            return None;
+        }
+    } else {
+        let overlaps_vertically =
+            cand.y < cur.bottom() - AXIS_EPSILON_PX && cand.bottom() > cur.y + AXIS_EPSILON_PX;
+        if !overlaps_vertically {
+            return None;
+        }
+    }
+
+    let ortho = interval_distance(cur.y, cur.bottom(), cand.y, cand.bottom());
+    let center_tie = dy.abs();
+    Some(
+        primary_gap
+            + center_dist * CENTER_DIST_WEIGHT
+            + ortho * ORTHO_WEIGHT
+            + center_tie * CENTER_TIE_WEIGHT,
+    )
+}
+
+fn pick_best<'a>(
+    candidates: impl Iterator<Item = &'a SolverNode>,
+    mut score_fn: impl FnMut(&SolverNode) -> Option<f32>,
+) -> Option<&'a SolverNode> {
+    let mut best: Option<(f32, &'a SolverNode)> = None;
+    for cand in candidates {
+        if let Some(score) = score_fn(cand)
+            && best.is_none_or(|(best_score, _)| score < best_score)
+        {
+            best = Some((score, cand));
+        }
+    }
+    best.map(|(_, node)| node)
+}
+
+fn rect_distance_sq(a: FocusRect, b: FocusRect) -> f32 {
+    let dx = interval_distance(a.x, a.right(), b.x, b.right());
+    let dy = interval_distance(a.y, a.bottom(), b.y, b.bottom());
+    let cdx = a.center_x() - b.center_x();
+    let cdy = a.center_y() - b.center_y();
+    (dx * dx + dy * dy) + (cdx * cdx + cdy * cdy) * CENTER_DIST_WEIGHT
+}
+
+/// Resolves the next focus target in `dir` from `current` across `nodes`.
+///
+/// Order of resolution:
+/// 1. Explicit neighbor override on `current` if still registered.
+/// 2. Best geometric match within `current`'s group (strict same-row exclusion on vertical moves;
+///    vertical-band match with 45° cone fallback on horizontal moves).
+/// 3. Declared cross-group spillover rule for `dir` using `group_last_focus` or nearest target.
+pub fn resolve_spatial_move(
+    current: &FocusNodeId,
+    nodes: &[SolverNode],
+    spillovers: &HashMap<FocusGroupId, Vec<SpilloverRule>>,
+    group_last_focus: &HashMap<FocusGroupId, FocusNodeId>,
+    sticky_x: Option<f32>,
+    dir: FocusDirection,
+) -> SolverResult {
+    let Some(cur_node) = nodes.iter().find(|n| &n.id == current) else {
+        return SolverResult::Boundary(dir);
+    };
+
+    if let Some(override_id) = cur_node.neighbors.get(dir)
+        && let Some(target_node) = nodes.iter().find(|n| &n.id == override_id)
+    {
+        return SolverResult::Moved {
+            target: target_node.id.clone(),
+            crossed_group: target_node.group_id != cur_node.group_id,
+        };
+    }
+
+    let same_group = |n: &&SolverNode| n.id != cur_node.id && n.group_id == cur_node.group_id;
+    let found_same = match dir {
+        FocusDirection::Up | FocusDirection::Down => {
+            pick_best(nodes.iter().filter(same_group), |cand| {
+                score_vertical(cur_node.rect, cand.rect, dir, sticky_x)
+            })
+        }
+        FocusDirection::Left | FocusDirection::Right => {
+            pick_best(nodes.iter().filter(same_group), |cand| {
+                score_horizontal(cur_node.rect, cand.rect, dir, false)
+            })
+            .or_else(|| {
+                pick_best(nodes.iter().filter(same_group), |cand| {
+                    score_horizontal(cur_node.rect, cand.rect, dir, true)
+                })
+            })
+        }
+    };
+
+    if let Some(target_node) = found_same {
+        return SolverResult::Moved {
+            target: target_node.id.clone(),
+            crossed_group: false,
+        };
+    }
+
+    if let Some(group_id) = cur_node.group_id.as_ref()
+        && let Some(rules) = spillovers.get(group_id)
+        && let Some(rule) = rules.iter().find(|r| r.dir == dir)
+    {
+        let target_nodes: Vec<&SolverNode> = nodes
+            .iter()
+            .filter(|n| n.group_id.as_ref() == Some(&rule.target_group))
+            .collect();
+        if !target_nodes.is_empty() {
+            if rule.policy == SpilloverPolicy::LastFocusedOrNearest
+                && let Some(last_id) = group_last_focus.get(&rule.target_group)
+                && target_nodes.iter().any(|n| &n.id == last_id)
+            {
+                return SolverResult::Moved {
+                    target: last_id.clone(),
+                    crossed_group: true,
+                };
+            }
+            if let Some(nearest) = pick_best(target_nodes.into_iter(), |cand| {
+                Some(rect_distance_sq(cur_node.rect, cand.rect))
+            }) {
+                return SolverResult::Moved {
+                    target: nearest.id.clone(),
+                    crossed_group: true,
+                };
+            }
+        }
+    }
+
+    SolverResult::Boundary(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &'static str, group: Option<&'static str>, rect: FocusRect) -> SolverNode {
+        SolverNode {
+            id: FocusNodeId::from(id),
+            group_id: group.map(FocusGroupId::from),
+            rect,
+            neighbors: FocusNeighbors::default(),
+        }
+    }
+
+    #[test]
+    fn down_skips_same_row_sibling_and_lands_on_row_below() {
+        let nodes = vec![
+            node("left_btn", Some("g"), FocusRect::new(0.0, 0.0, 100.0, 40.0)),
+            node(
+                "right_btn",
+                Some("g"),
+                FocusRect::new(110.0, 8.0, 100.0, 40.0),
+            ),
+            node("below_btn", Some("g"), FocusRect::new(0.0, 80.0, 100.0, 40.0)),
+        ];
+        let result = resolve_spatial_move(
+            &FocusNodeId::from("left_btn"),
+            &nodes,
+            &HashMap::new(),
+            &HashMap::new(),
+            None,
+            FocusDirection::Down,
+        );
+        assert_eq!(
+            result,
+            SolverResult::Moved {
+                target: FocusNodeId::from("below_btn"),
+                crossed_group: false,
+            }
+        );
+    }
+
+    #[test]
+    fn storage_non_overlapping_hero_cards_and_change_buttons_2d_map() {
+        let nodes = vec![
+            node(
+                "hero_games",
+                Some("content"),
+                FocusRect::new(0.0, 0.0, 400.0, 140.0),
+            ),
+            node(
+                "hero_prefixes",
+                Some("content"),
+                FocusRect::new(420.0, 0.0, 400.0, 140.0),
+            ),
+            node(
+                "change_games",
+                Some("content"),
+                FocusRect::new(300.0, 150.0, 90.0, 36.0),
+            ),
+            node(
+                "change_prefixes",
+                Some("content"),
+                FocusRect::new(720.0, 150.0, 90.0, 36.0),
+            ),
+            node(
+                "game_row_0",
+                Some("content"),
+                FocusRect::new(0.0, 210.0, 820.0, 56.0),
+            ),
+        ];
+        let empty_spill = HashMap::new();
+        let empty_last = HashMap::new();
+
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("hero_games"),
+                &nodes,
+                &empty_spill,
+                &empty_last,
+                None,
+                FocusDirection::Right,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("hero_prefixes"),
+                crossed_group: false,
+            }
+        );
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("hero_games"),
+                &nodes,
+                &empty_spill,
+                &empty_last,
+                None,
+                FocusDirection::Down,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("change_games"),
+                crossed_group: false,
+            }
+        );
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("change_games"),
+                &nodes,
+                &empty_spill,
+                &empty_last,
+                None,
+                FocusDirection::Right,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("change_prefixes"),
+                crossed_group: false,
+            }
+        );
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("change_games"),
+                &nodes,
+                &empty_spill,
+                &empty_last,
+                None,
+                FocusDirection::Down,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("game_row_0"),
+                crossed_group: false,
+            }
+        );
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("change_games"),
+                &nodes,
+                &empty_spill,
+                &empty_last,
+                None,
+                FocusDirection::Up,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("hero_games"),
+                crossed_group: false,
+            }
+        );
+    }
+
+    #[test]
+    fn sticky_x_preserves_column_across_full_width_middle_row() {
+        let nodes = vec![
+            node("top_left", Some("g"), FocusRect::new(0.0, 0.0, 180.0, 40.0)),
+            node(
+                "top_right",
+                Some("g"),
+                FocusRect::new(220.0, 0.0, 180.0, 40.0),
+            ),
+            node("middle", Some("g"), FocusRect::new(0.0, 70.0, 400.0, 40.0)),
+            node(
+                "bottom_left",
+                Some("g"),
+                FocusRect::new(0.0, 140.0, 180.0, 40.0),
+            ),
+            node(
+                "bottom_right",
+                Some("g"),
+                FocusRect::new(220.0, 140.0, 180.0, 40.0),
+            ),
+        ];
+        let sticky_x = Some(nodes[1].rect.center_x());
+
+        let step1 = resolve_spatial_move(
+            &FocusNodeId::from("top_right"),
+            &nodes,
+            &HashMap::new(),
+            &HashMap::new(),
+            sticky_x,
+            FocusDirection::Down,
+        );
+        assert_eq!(
+            step1,
+            SolverResult::Moved {
+                target: FocusNodeId::from("middle"),
+                crossed_group: false,
+            }
+        );
+
+        let step2 = resolve_spatial_move(
+            &FocusNodeId::from("middle"),
+            &nodes,
+            &HashMap::new(),
+            &HashMap::new(),
+            sticky_x,
+            FocusDirection::Down,
+        );
+        assert_eq!(
+            step2,
+            SolverResult::Moved {
+                target: FocusNodeId::from("bottom_right"),
+                crossed_group: false,
+            }
+        );
+    }
+
+    #[test]
+    fn explicit_neighbor_override_beats_geometry() {
+        let mut first = node("card_0", Some("carousel"), FocusRect::new(0.0, 0.0, 100.0, 100.0));
+        first.neighbors = first.neighbors.set(FocusDirection::Right, "card_2");
+        let nodes = vec![
+            first,
+            node(
+                "card_1",
+                Some("carousel"),
+                FocusRect::new(110.0, 0.0, 100.0, 100.0),
+            ),
+            node(
+                "card_2",
+                Some("carousel"),
+                FocusRect::new(500.0, 400.0, 100.0, 100.0),
+            ),
+        ];
+
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("card_0"),
+                &nodes,
+                &HashMap::new(),
+                &HashMap::new(),
+                None,
+                FocusDirection::Right,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("card_2"),
+                crossed_group: false,
+            }
+        );
+    }
+
+    #[test]
+    fn cross_group_spillover_uses_last_focused_or_falls_back_to_nearest() {
+        let nodes = vec![
+            node("rail_top", Some("rail"), FocusRect::new(0.0, 0.0, 200.0, 40.0)),
+            node(
+                "rail_mid",
+                Some("rail"),
+                FocusRect::new(0.0, 120.0, 200.0, 40.0),
+            ),
+            node(
+                "rail_bot",
+                Some("rail"),
+                FocusRect::new(0.0, 240.0, 200.0, 40.0),
+            ),
+            node(
+                "content_mid",
+                Some("content"),
+                FocusRect::new(260.0, 118.0, 300.0, 44.0),
+            ),
+        ];
+        let mut spillovers = HashMap::new();
+        spillovers.insert(
+            FocusGroupId::from("content"),
+            vec![SpilloverRule {
+                dir: FocusDirection::Left,
+                target_group: FocusGroupId::from("rail"),
+                policy: SpilloverPolicy::LastFocusedOrNearest,
+            }],
+        );
+
+        let mut last_focus = HashMap::new();
+        last_focus.insert(FocusGroupId::from("rail"), FocusNodeId::from("rail_bot"));
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("content_mid"),
+                &nodes,
+                &spillovers,
+                &last_focus,
+                None,
+                FocusDirection::Left,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("rail_bot"),
+                crossed_group: true,
+            }
+        );
+
+        // Missing/stale last-focused node falls back to spatially nearest node in target group.
+        let mut stale_last = HashMap::new();
+        stale_last.insert(FocusGroupId::from("rail"), FocusNodeId::from("rail_gone"));
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("content_mid"),
+                &nodes,
+                &spillovers,
+                &stale_last,
+                None,
+                FocusDirection::Left,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("rail_mid"),
+                crossed_group: true,
+            }
+        );
+
+        // No spillover rule on Right returns Boundary.
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("content_mid"),
+                &nodes,
+                &spillovers,
+                &stale_last,
+                None,
+                FocusDirection::Right,
+            ),
+            SolverResult::Boundary(FocusDirection::Right)
+        );
+    }
+
+    #[test]
+    fn horizontal_cone_fallback_reaches_staggered_same_group_card() {
+        let nodes = vec![
+            node("a", Some("g"), FocusRect::new(0.0, 0.0, 100.0, 40.0)),
+            node("b", Some("g"), FocusRect::new(140.0, 60.0, 100.0, 40.0)),
+        ];
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("a"),
+                &nodes,
+                &HashMap::new(),
+                &HashMap::new(),
+                None,
+                FocusDirection::Right,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("b"),
+                crossed_group: false,
+            }
+        );
+    }
+}

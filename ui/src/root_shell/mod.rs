@@ -230,9 +230,11 @@ impl RootShell {
             cx,
             Arc::new(move |ev| {
                 let kind = match ev {
+                    dolphin_components::ComponentSfxEvent::Move => UiSfxKind::Move,
                     dolphin_components::ComponentSfxEvent::Focus => UiSfxKind::Focus,
                     dolphin_components::ComponentSfxEvent::Confirm => UiSfxKind::Confirm,
                     dolphin_components::ComponentSfxEvent::Back => UiSfxKind::Back,
+                    dolphin_components::ComponentSfxEvent::Play => UiSfxKind::Play,
                     dolphin_components::ComponentSfxEvent::ToggleOn => UiSfxKind::ToggleOn,
                     dolphin_components::ComponentSfxEvent::ToggleOff => UiSfxKind::ToggleOff,
                     dolphin_components::ComponentSfxEvent::MenuOpen => UiSfxKind::MenuOpen,

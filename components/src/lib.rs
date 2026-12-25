@@ -2,6 +2,7 @@ pub mod action_menu;
 pub mod button;
 pub mod card;
 pub mod charts;
+pub mod focus;
 pub mod gamepad_hint_bar;
 pub mod modal;
 pub mod radio;
@@ -39,11 +40,14 @@ pub use tooltip::{TooltipPlacement, TooltipWrapper};
 pub use dolphin_i18n::AppLocale;
 
 /// Semantic UI sound cues emitted by reusable controls in `dolphin-components`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Maps 1-to-1 with `dolphin_ui_sfx::UiSfxKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ComponentSfxEvent {
+    Move,
     Focus,
     Confirm,
     Back,
+    Play,
     ToggleOn,
     ToggleOff,
     MenuOpen,
