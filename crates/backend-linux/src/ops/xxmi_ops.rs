@@ -2191,11 +2191,12 @@ mod tests {
         assert!(overview.package(XxmiPackageId::Srmi).unwrap().installed);
         assert!(overview.package(XxmiPackageId::Srmi).unwrap().enabled);
 
-        let schema = backend.inner.schema.lock().unwrap();
-        assert!(schema.global.xxmi.enabled);
-        assert_eq!(schema.global.xxmi.enabled_games.get("genshin"), Some(&false));
-        assert_eq!(schema.global.xxmi.enabled_games.get("hsr"), Some(&true));
-        drop(schema);
+        {
+            let schema = backend.inner.schema.lock().unwrap();
+            assert!(schema.global.xxmi.enabled);
+            assert_eq!(schema.global.xxmi.enabled_games.get("genshin"), Some(&false));
+            assert_eq!(schema.global.xxmi.enabled_games.get("hsr"), Some(&true));
+        }
 
         // CleanRemove on uninstalled GIMI with preserved data removes Mods/ and leaves SRMI intact
         let clean_overview = backend

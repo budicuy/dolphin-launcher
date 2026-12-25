@@ -1405,8 +1405,10 @@ mod tests {
         // Seed an install with dolphin_hud = true
         {
             let mut schema = backend.inner.schema.lock().unwrap();
-            let mut settings = PersistedInstallSettings::default();
-            settings.dolphin_hud = true;
+            let settings = PersistedInstallSettings {
+                dolphin_hud: true,
+                ..Default::default()
+            };
             schema.installs.push(PersistedInstall {
                 id: "genshin-1".into(),
                 game_id: "genshin".into(),

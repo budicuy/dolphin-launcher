@@ -197,6 +197,7 @@ fn parse_optional_graphics_api(raw: Option<&str>) -> Option<GraphicsApi> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_and_convert_delta(
     ctx: &str,
     defaults: Option<RawRuleDefaults>,

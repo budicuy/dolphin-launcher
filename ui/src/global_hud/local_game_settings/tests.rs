@@ -12,12 +12,14 @@
 
     #[test]
     fn find_matching_installed_proton_requires_exact_case_insensitive_match() {
-        let mut status = dolphin_domain::LocalRuntimeStatus::default();
-        status.installed_protons = vec![
-            installed("GE-Proton10-10", None),
-            installed("GE-Proton9-25", Some("GE-Proton9-25")),
-            installed("  CachyOS-Custom  ", Some("  v10.0  ")),
-        ];
+        let status = dolphin_domain::LocalRuntimeStatus {
+            installed_protons: vec![
+                installed("GE-Proton10-10", None),
+                installed("GE-Proton9-25", Some("GE-Proton9-25")),
+                installed("  CachyOS-Custom  ", Some("  v10.0  ")),
+            ],
+            ..Default::default()
+        };
 
         assert!(
             find_matching_installed_proton(&status, "GE-Proton10-1", "GE-Proton10-1").is_none(),

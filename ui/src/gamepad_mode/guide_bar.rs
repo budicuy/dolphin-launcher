@@ -188,12 +188,14 @@ pub fn classic_home_guide_prompts_for_locale(
     }
 }
 
+type GuideBarCallback = Box<dyn Fn(&mut gpui::Window, &mut gpui::App) + 'static>;
+
 #[derive(gpui::IntoElement)]
 struct LocalizedGuideBar {
     surface: Option<GamepadSurface>,
     input_mode: InputMode,
     bottom_corners: (bool, bool),
-    on_open_settings: Box<dyn Fn(&mut gpui::Window, &mut gpui::App) + 'static>,
+    on_open_settings: GuideBarCallback,
     tokens: DesignTokens,
 }
 
@@ -226,7 +228,7 @@ pub fn render_classic_home_guide_bar(
         input_mode,
         bottom_corners,
         on_open_settings: Box::new(on_open_settings),
-        tokens: t.clone(),
+        tokens: *t,
     }
     .into_any_element()
 }
@@ -244,7 +246,7 @@ pub fn render_controller_guide_bar(
         input_mode,
         bottom_corners,
         on_open_settings: Box::new(on_open_settings),
-        tokens: t.clone(),
+        tokens: *t,
     }
     .into_any_element()
 }
@@ -300,8 +302,8 @@ struct SetupGuideBar {
     input_mode: InputMode,
     editing_text: bool,
     bottom_corners: (bool, bool),
-    on_continue: Box<dyn Fn(&mut gpui::Window, &mut gpui::App) + 'static>,
-    on_next_field: Box<dyn Fn(&mut gpui::Window, &mut gpui::App) + 'static>,
+    on_continue: GuideBarCallback,
+    on_next_field: GuideBarCallback,
     tokens: DesignTokens,
 }
 
@@ -339,7 +341,7 @@ pub fn render_setup_guide_bar(
         bottom_corners,
         on_continue: Box::new(on_continue),
         on_next_field: Box::new(on_next_field),
-        tokens: t.clone(),
+        tokens: *t,
     }
     .into_any_element()
 }

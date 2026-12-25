@@ -14,6 +14,9 @@ const LOCAL_GAME_COLOR: u32 = 0x64748B;
 const PREFIX_SEGMENT_COLORS: [u32; 5] = [0xD946EF, 0xA855F7, 0xEC4899, 0x6366F1, 0x06B6D4];
 const LEGACY_PREFIX_COLOR: u32 = 0xF59E0B;
 
+type RowMenuAction = Rc<dyn Fn(&mut SettingsPanel, &mut Context<SettingsPanel>)>;
+type RowMenuItem = (&'static str, &'static str, bool, RowMenuAction);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum StorageActiveTab {
     #[default]
@@ -231,8 +234,7 @@ impl SettingsPanel {
             return self.storage_summaries.clone();
         }
         let installs = &self.library.read(cx).installs;
-        let active_details_owned = self.library.read(cx).active_details().clone();
-        let active_details = active_details_owned.as_ref();
+        let active_details = self.library.read(cx).active_details();
         let mut fallback: Vec<InstallStorageSummary> = installs
             .iter()
             .map(|c| {
@@ -602,7 +604,7 @@ impl SettingsPanel {
         &self,
         menu_key: String,
         button_id: String,
-        items: Vec<(&'static str, &'static str, bool, Rc<dyn Fn(&mut Self, &mut Context<Self>)>)>,
+        items: Vec<RowMenuItem>,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -788,12 +790,7 @@ impl SettingsPanel {
                 cx.tr("settings.storage_uninstall_game")
             };
 
-            let mut menu_items: Vec<(
-                &'static str,
-                &'static str,
-                bool,
-                Rc<dyn Fn(&mut Self, &mut Context<Self>)>,
-            )> = vec![(
+            let mut menu_items: Vec<RowMenuItem> = vec![(
                 "icons/folder.svg",
                 open_label,
                 false,
@@ -1078,12 +1075,7 @@ impl SettingsPanel {
 
                 let open_label = cx.tr("settings.storage_open_prefix_folder");
                 let delete_label = cx.tr("settings.storage_delete_prefix");
-                let menu_items: Vec<(
-                    &'static str,
-                    &'static str,
-                    bool,
-                    Rc<dyn Fn(&mut Self, &mut Context<Self>)>,
-                )> = vec![
+                let menu_items: Vec<RowMenuItem> = vec![
                     (
                         "icons/folder.svg",
                         open_label,

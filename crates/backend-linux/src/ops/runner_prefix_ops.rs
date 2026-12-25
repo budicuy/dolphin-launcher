@@ -49,15 +49,15 @@ fn is_prefix_in_use(
         .schema
         .lock_unpoisoned();
     running_ids.iter().any(|id| {
-        if let Some(inst) = guard.installs.iter().find(|i| &i.id == id) {
-            if let Ok(effective) = dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+        if let Some(inst) = guard.installs.iter().find(|i| &i.id == id)
+            && let Ok(effective) = dolphin_wine_prefix::resolve_effective_game_prefix_dir(
                 prefixes_root,
                 &inst.id,
                 inst.is_local_game,
                 inst.settings.local_runtime.prefix_path.as_deref(),
-            ) {
-                return dolphin_storage::normalize_path(&effective) == target_dir;
-            }
+            )
+        {
+            return dolphin_storage::normalize_path(&effective) == target_dir;
         }
         dolphin_storage::sanitize_session_filename(id) == prefix_name || id == prefix_name
     })
@@ -973,17 +973,16 @@ mod tests {
             prefixes_root.join("overlays"),
             prefixes_root.join("local"),
         ] {
-            rt.block_on(backend.update_install_setting(
-                &install_id,
-                dolphin_domain::InstallSettingPatch {
-                    local_runtime: Some(dolphin_domain::LocalGameRuntimeSettings {
-                        prefix_path: Some(bad_prefix.to_string_lossy().to_string()),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            ))
-            .expect("persist custom prefix");
+            // Inject the reserved prefix directly into the schema to verify
+            // clear_shader_cache enforces defense-in-depth even for legacy/hand-edited configs.
+            {
+                let mut guard = backend.inner.schema.lock_unpoisoned();
+                if let Some(inst) = guard.installs.iter_mut().find(|i| i.id == install_id) {
+                    inst.settings.local_runtime.prefix_path =
+                        Some(bad_prefix.to_string_lossy().to_string());
+                }
+                backend.inner.store.save_atomic(&guard).expect("persist schema");
+            }
 
             let err = rt
                 .block_on(backend.clear_shader_cache(&install_id))

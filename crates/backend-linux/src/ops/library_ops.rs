@@ -1339,7 +1339,7 @@ async fn add_local_install(
             if created_prefix_dir {
                 let _ = std::fs::remove_dir(&prefix_path);
             }
-            return Err(err.into());
+            return Err(err);
         }
 
         let (cards, selected_details) = inner.sync_cards_and_selected_details(&guard);
@@ -1626,7 +1626,7 @@ impl LinuxBackend {
                 guard.installs[pos].settings.local_runtime.prefix_path = persisted_override;
                 if let Err(err) = inner.store.save_atomic(&guard) {
                     guard.installs[pos].settings.local_runtime.prefix_path = prev_override;
-                    Err(BackendError::from(err))
+                    Err(err)
                 } else {
                     let inst = &guard.installs[pos];
                     let latest = inner
@@ -2250,20 +2250,17 @@ mod tests {
             .await
             .unwrap();
 
-        for id in [&id_a, &id_b] {
-            backend
-                .update_install_setting(
-                    id,
-                    dolphin_domain::InstallSettingPatch {
-                        local_runtime: Some(dolphin_domain::LocalGameRuntimeSettings {
-                            prefix_path: Some(shared_custom.to_string_lossy().to_string()),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .unwrap();
+        // Seed a legacy shared custom prefix directly in the persisted schema since
+        // update_install_setting now rejects assigning an already-used prefix path.
+        {
+            let mut guard = dolphin_domain::MutexExt::lock_unpoisoned(&backend.inner.schema);
+            for id in [&id_a, &id_b] {
+                if let Some(inst) = guard.installs.iter_mut().find(|i| i.id == *id) {
+                    inst.settings.local_runtime.prefix_path =
+                        Some(shared_custom.to_string_lossy().to_string());
+                }
+            }
+            backend.inner.store.save_atomic(&guard).unwrap();
         }
 
         // Removing Game A must keep the custom prefix because Game B still references it.

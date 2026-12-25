@@ -266,19 +266,6 @@ pub(crate) fn extract_progress_ratio_and_pct(bytes_done: u64, total_bytes: u64) 
     (ratio as f32, pct)
 }
 
-#[cfg(test)]
-mod extract_progress_tests {
-    use super::extract_progress_ratio_and_pct;
-
-    #[test]
-    fn ratio_and_pct_handle_zero_normal_and_overflow_safely() {
-        assert_eq!(extract_progress_ratio_and_pct(0, 0), (0.0, 0));
-        assert_eq!(extract_progress_ratio_and_pct(0, 100), (0.0, 0));
-        assert_eq!(extract_progress_ratio_and_pct(50, 100), (0.5, 50));
-        assert_eq!(extract_progress_ratio_and_pct(120, 100), (1.0, 100));
-    }
-}
-
 pub(super) fn render_indeterminate_progress_bar(t: &DesignTokens) -> AnyElement {
     div()
         .w_full()
@@ -429,5 +416,18 @@ pub(super) fn render_path_pill_content(
                 .child(label.to_string()),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod extract_progress_tests {
+    use super::extract_progress_ratio_and_pct;
+
+    #[test]
+    fn ratio_and_pct_handle_zero_normal_and_overflow_safely() {
+        assert_eq!(extract_progress_ratio_and_pct(0, 0), (0.0, 0));
+        assert_eq!(extract_progress_ratio_and_pct(0, 100), (0.0, 0));
+        assert_eq!(extract_progress_ratio_and_pct(50, 100), (0.5, 50));
+        assert_eq!(extract_progress_ratio_and_pct(120, 100), (1.0, 100));
+    }
 }
 

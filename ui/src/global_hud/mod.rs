@@ -46,6 +46,9 @@ pub enum GlobalDrawer {
     Notifications,
 }
 
+type CloseWindowCallback = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+type OpenGameSettingsCallback = std::rc::Rc<dyn Fn(String, &mut App)>;
+
 /// RootShell-owned shared HUD component rendering the top scrim, top-right floating badges,
 /// and the single shared instance of `DownloadsPanel`, `SettingsPanel`, and `NotificationsPanel`.
 pub struct GlobalHud {
@@ -62,7 +65,7 @@ pub struct GlobalHud {
     is_gamepad_mode: bool,
     interactions_blocked: bool,
     hud_preview_lightbox_open: bool,
-    on_close_window: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_close_window: Option<CloseWindowCallback>,
     _clock_task: Task<()>,
 }
 
@@ -141,17 +144,14 @@ impl GlobalHud {
     }
 
     /// Sets the callback invoked when the user clicks the native CSD Close (`×`) button.
-    pub fn set_on_close_window(
-        &mut self,
-        callback: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
-    ) {
+    pub fn set_on_close_window(&mut self, callback: CloseWindowCallback) {
         self.on_close_window = Some(callback);
     }
 
     /// Sets the callback invoked when Storage row action requests opening Game Settings.
     pub fn set_on_open_game_settings(
         &mut self,
-        callback: std::rc::Rc<dyn Fn(String, &mut App)>,
+        callback: OpenGameSettingsCallback,
         cx: &mut Context<Self>,
     ) {
         self.settings_panel.update(cx, |panel, _| {

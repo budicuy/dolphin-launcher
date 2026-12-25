@@ -1376,12 +1376,14 @@ mod tests {
 
     #[test]
     fn local_runtime_settings_round_trip() {
-        let mut global = GlobalSettings::default();
-        global.local_runtime = dolphin_domain::LocalRuntimeSettings {
-            default_proton_name: Some("GE-Proton9-25".into()),
-            default_steamrt: dolphin_domain::SteamRtVariant::SteamRt3,
-            default_anticheat_enabled: true,
-            default_voices_enabled: true,
+        let global = GlobalSettings {
+            local_runtime: dolphin_domain::LocalRuntimeSettings {
+                default_proton_name: Some("GE-Proton9-25".into()),
+                default_steamrt: dolphin_domain::SteamRtVariant::SteamRt3,
+                default_anticheat_enabled: true,
+                default_voices_enabled: true,
+            },
+            ..Default::default()
         };
         let persisted_global = PersistedGlobalSettings::from(&global);
         let raw_global = serde_json::to_string(&persisted_global).expect("serialize global");
@@ -1390,16 +1392,18 @@ mod tests {
             serde_json::from_str(&raw_global).expect("deserialize global");
         assert_eq!(decoded_global.to_domain().local_runtime, global.local_runtime);
 
-        let mut inst = InstallSettings::default();
-        inst.local_runtime = dolphin_domain::LocalGameRuntimeSettings {
-            proton_name: Some("DW-Proton-10.0-1".into()),
-            steamrt: Some(dolphin_domain::SteamRtVariant::SteamRt4),
-            prefix_path: Some("/custom/prefix".into()),
-            enable_wayland: true,
-            prefer_sdl: true,
-            use_wow64: true,
-            enable_anticheat: true,
-            enable_voices: false,
+        let inst = InstallSettings {
+            local_runtime: dolphin_domain::LocalGameRuntimeSettings {
+                proton_name: Some("DW-Proton-10.0-1".into()),
+                steamrt: Some(dolphin_domain::SteamRtVariant::SteamRt4),
+                prefix_path: Some("/custom/prefix".into()),
+                enable_wayland: true,
+                prefer_sdl: true,
+                use_wow64: true,
+                enable_anticheat: true,
+                enable_voices: false,
+            },
+            ..Default::default()
         };
         let persisted_inst = PersistedInstallSettings::from_domain(&inst);
         let raw_inst = serde_json::to_string(&persisted_inst).expect("serialize inst");
@@ -1456,8 +1460,10 @@ mod tests {
         );
 
         // 4. Explicit enable_wayland = Some(true) enables Wayland for any game and round-trips.
-        let mut settings = InstallSettings::default();
-        settings.enable_wayland = true;
+        let settings = InstallSettings {
+            enable_wayland: true,
+            ..Default::default()
+        };
         let persisted = PersistedInstallSettings::from_domain(&settings);
         assert_eq!(persisted.enable_wayland, Some(true));
         let json = serde_json::to_string(&persisted).expect("serialize");
@@ -1489,22 +1495,28 @@ mod tests {
         assert!(unset.resolved_enable_wayland_with_default("wuwa", Some(true)));
         assert!(!unset.resolved_enable_wayland_with_default("wuwa", Some(false)));
 
-        let mut explicit_auto = PersistedInstallSettings::default();
-        explicit_auto.graphics_api = "auto".to_string();
+        let explicit_auto = PersistedInstallSettings {
+            graphics_api: "auto".to_string(),
+            ..Default::default()
+        };
         assert_eq!(
             explicit_auto.resolved_graphics_api_with_default("wuwa", Some(GraphicsApi::Dx11)),
             GraphicsApi::Auto
         );
 
-        let mut explicit_dx12 = PersistedInstallSettings::default();
-        explicit_dx12.graphics_api = "dx12".to_string();
+        let explicit_dx12 = PersistedInstallSettings {
+            graphics_api: "dx12".to_string(),
+            ..Default::default()
+        };
         assert_eq!(
             explicit_dx12.resolved_graphics_api_with_default("wuwa", Some(GraphicsApi::Dx11)),
             GraphicsApi::Dx12
         );
 
-        let mut explicit_no_wayland = PersistedInstallSettings::default();
-        explicit_no_wayland.enable_wayland = Some(false);
+        let explicit_no_wayland = PersistedInstallSettings {
+            enable_wayland: Some(false),
+            ..Default::default()
+        };
         assert!(!explicit_no_wayland.resolved_enable_wayland_with_default("wuwa", Some(true)));
 
         let domain = unset.to_domain_for_game_with_defaults(

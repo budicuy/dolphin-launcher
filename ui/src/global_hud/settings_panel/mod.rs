@@ -286,6 +286,8 @@ impl SettingsRow {
     }
 }
 
+type OpenGameSettingsCallback = Rc<dyn Fn(String, &mut App)>;
+
 /// Dedicated 2-zone split-pane Settings panel shared across Classic Mode and Gamepad Mode.
 pub struct SettingsPanel {
     pub(super) backend: Arc<dyn LauncherBackend>,
@@ -342,7 +344,7 @@ pub struct SettingsPanel {
     pub(super) storage_is_refreshing: bool,
     pub(super) storage_open_row_menu: Option<String>,
     pub(super) storage_confirm_uninstall_id: Option<String>,
-    pub(super) on_open_game_settings: Option<Rc<dyn Fn(String, &mut App)>>,
+    pub(super) on_open_game_settings: Option<OpenGameSettingsCallback>,
 }
 
 impl SettingsPanel {
@@ -651,7 +653,7 @@ impl SettingsPanel {
     }
 
     /// Sets the callback invoked when a Storage game row requests opening Game Settings.
-    pub fn set_on_open_game_settings(&mut self, callback: Rc<dyn Fn(String, &mut App)>) {
+    pub fn set_on_open_game_settings(&mut self, callback: OpenGameSettingsCallback) {
         self.on_open_game_settings = Some(callback);
     }
 

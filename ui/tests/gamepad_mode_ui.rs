@@ -1697,8 +1697,8 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                         assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
 
-                        // Navigate Down 6x to SettingsCategory::Prefixes
-                        for _ in 0..6 {
+                        // Navigate Down 2x to SettingsCategory::Storage (merged Prefixes)
+                        for _ in 0..2 {
                             assert!(shell.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 win,
@@ -1707,10 +1707,12 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                         }
                         {
                             let panel = shell.settings_panel().read(app);
-                            assert_eq!(panel.active_category(), SettingsCategory::Prefixes);
+                            assert_eq!(panel.active_category(), SettingsCategory::Storage);
                             assert_eq!(
                                 panel.focus_rows(app),
                                 vec![
+                                    SettingsRow::DefaultInstallDir,
+                                    SettingsRow::DefaultPrefixDir,
                                     SettingsRow::OpenGamePrefix("genshin".to_string()),
                                     SettingsRow::DeleteGamePrefix("genshin".to_string()),
                                 ]
@@ -1723,11 +1725,13 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                             win,
                             app
                         ));
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            win,
-                            app
-                        ));
+                        for _ in 0..3 {
+                            assert!(shell.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                win,
+                                app
+                            ));
+                        }
                         assert_eq!(
                             shell.settings_panel().read(app).active_zone(),
                             SettingsFocusZone::Content
