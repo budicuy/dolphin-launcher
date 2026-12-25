@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Wine / Proton プレフィックスの場所",
   "setup.prefix_dir_tooltip": "Wine/Proton プレフィックス（レジストリ、AppData、Windows 依存関係）のデフォルト保存先フォルダです。",
   "setup.starting_ellipsis": "起動中…",
-  "setup.subtitle": "始める前にデフォルトの保存フォルダを選択してください。"
+  "setup.subtitle": "始める前にデフォルトの保存フォルダを選択してください。",
+  "game_settings.toast_install_dir_updated": "インストールディレクトリを更新しました。",
+  "game_settings.toast_install_dir_updated_with_exe": "インストールディレクトリと実行ファイルパスを更新しました。",
+  "game_settings.toast_install_dir_exe_missing": "インストールディレクトリを更新しましたが、元の実行ファイルが見つかりませんでした。上の .exe パスを更新してください。",
+  "game_settings.toast_install_dir_err": "インストールディレクトリの更新に失敗しました: {err}"
 }

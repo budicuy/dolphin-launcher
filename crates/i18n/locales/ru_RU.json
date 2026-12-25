@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Расположение префиксов Wine / Proton",
   "setup.prefix_dir_tooltip": "Папка по умолчанию для хранения префиксов Wine/Proton (реестр, AppData и зависимости Windows).",
   "setup.starting_ellipsis": "Запуск...",
-  "setup.subtitle": "Выберите папки хранилища по умолчанию, чтобы начать."
+  "setup.subtitle": "Выберите папки хранилища по умолчанию, чтобы начать.",
+  "game_settings.toast_install_dir_updated": "Каталог установки обновлён.",
+  "game_settings.toast_install_dir_updated_with_exe": "Каталог установки и путь к исполняемому файлу обновлены.",
+  "game_settings.toast_install_dir_exe_missing": "Каталог установки обновлён, но старый исполняемый файл там не найден. Обновите путь .exe выше.",
+  "game_settings.toast_install_dir_err": "Не удалось обновить каталог установки: {err}"
 }

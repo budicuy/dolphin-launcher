@@ -387,13 +387,12 @@ async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
     let current = config.dirs.runners_dir().join("Dolphin-Proton/current");
 
     let manifest_url = format!("{}/latest.json", server.base_url);
-    let _env = EnvGuard::set(&[
+    // Case A: Newer local build (20261210 > 20261201) -> update_available = false
+    let _env_case_a = EnvGuard::set(&[
         ("DOLPHIN_PROTON_MANIFEST_URL", Some(&manifest_url)),
         ("DOLPHIN_PROTON_PATH", None),
-        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
     ]);
-
-    // Case A: Newer local build (20261210 > 20261201) -> update_available = false
     create_local_proton_fixture(&current, "dolphin-proton-11.0-20261210");
     let backend_newer = LinuxBackend::with_config(config.clone()).unwrap();
     backend_newer
@@ -405,8 +404,14 @@ async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
         .unwrap();
     let checked_newer = backend_newer.check_proton_update().await.unwrap();
     assert!(!checked_newer.update_available);
+    drop(_env_case_a);
 
     // Case B: Older local build (20261125 < 20261201) -> update_available = true, toast once
+    let _env = EnvGuard::set(&[
+        ("DOLPHIN_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", None),
+    ]);
     create_local_proton_fixture(&current, "dolphin-proton-11.0-20261125");
     // Reset proton sync cache so startup sync runs
     let mut cache = StartupSyncCache::load(&config.dirs.cache_dir);

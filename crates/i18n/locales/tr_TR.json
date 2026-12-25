@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Wine / Proton Prefix Konumu",
   "setup.prefix_dir_tooltip": "Wine/Proton prefix'lerini (kayıt defteri, AppData ve Windows bağımlılıkları) saklamak için varsayılan klasör.",
   "setup.starting_ellipsis": "Başlatılıyor...",
-  "setup.subtitle": "Başlamak için varsayılan depolama klasörlerinizi seçin."
+  "setup.subtitle": "Başlamak için varsayılan depolama klasörlerinizi seçin.",
+  "game_settings.toast_install_dir_updated": "Kurulum dizini güncellendi.",
+  "game_settings.toast_install_dir_updated_with_exe": "Kurulum dizini ve çalıştırılabilir dosya yolu güncellendi.",
+  "game_settings.toast_install_dir_exe_missing": "Kurulum dizini güncellendi, ancak eski çalıştırılabilir dosya orada bulunamadı. Lütfen yukarıdaki .exe yolunu güncelleyin.",
+  "game_settings.toast_install_dir_err": "Kurulum dizini güncellenemedi: {err}"
 }

@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Lokasi Wine / Proton Prefix",
   "setup.prefix_dir_tooltip": "Folder bawaan untuk menyimpan Wine/Proton prefix (registry, AppData, dan dependensi Windows).",
   "setup.starting_ellipsis": "Memulai...",
-  "setup.subtitle": "Pilih folder penyimpanan bawaan Anda untuk memulai."
+  "setup.subtitle": "Pilih folder penyimpanan bawaan Anda untuk memulai.",
+  "game_settings.toast_install_dir_updated": "Direktori instalasi berhasil diperbarui.",
+  "game_settings.toast_install_dir_updated_with_exe": "Direktori instalasi dan path executable berhasil diperbarui.",
+  "game_settings.toast_install_dir_exe_missing": "Direktori instalasi diperbarui, tetapi file executable lama tidak ditemukan di sana. Silakan ubah path .exe di atas.",
+  "game_settings.toast_install_dir_err": "Gagal memperbarui direktori instalasi: {err}"
 }

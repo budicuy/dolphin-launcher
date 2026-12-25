@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Wine／Proton 前缀目录",
   "setup.prefix_dir_tooltip": "默认存放 Wine／Proton 前缀的目录，包含注册表、AppData 和 Windows 依赖项。",
   "setup.starting_ellipsis": "正在启动…",
-  "setup.subtitle": "选择默认存储目录以开始使用。"
+  "setup.subtitle": "选择默认存储目录以开始使用。",
+  "game_settings.toast_install_dir_updated": "已更新安装目录。",
+  "game_settings.toast_install_dir_updated_with_exe": "已更新安装目录和可执行文件路径。",
+  "game_settings.toast_install_dir_exe_missing": "已更新安装目录，但未在其中找到旧的可执行文件。请在上方更新 .exe 路径。",
+  "game_settings.toast_install_dir_err": "更新安装目录失败：{err}"
 }

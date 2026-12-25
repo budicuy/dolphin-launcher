@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Wine／Proton 前綴位置",
   "setup.prefix_dir_tooltip": "預設存放 Wine／Proton 前綴的資料夾（登錄檔、AppData 與 Windows 相依套件）。",
   "setup.starting_ellipsis": "正在啟動…",
-  "setup.subtitle": "選擇您的預設儲存資料夾即可開始使用。"
+  "setup.subtitle": "選擇您的預設儲存資料夾即可開始使用。",
+  "game_settings.toast_install_dir_updated": "已更新安裝目錄。",
+  "game_settings.toast_install_dir_updated_with_exe": "已更新安裝目錄與可執行檔路徑。",
+  "game_settings.toast_install_dir_exe_missing": "已更新安裝目錄，但未在其中找到舊的可執行檔。請在上方更新 .exe 路徑。",
+  "game_settings.toast_install_dir_err": "更新安裝目錄失敗：{err}"
 }

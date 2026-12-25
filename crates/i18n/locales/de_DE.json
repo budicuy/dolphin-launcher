@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Wine-/Proton-Prefix-Speicherort",
   "setup.prefix_dir_tooltip": "Standardordner für Wine-/Proton-Prefixes (Registrierung, AppData und Windows-Abhängigkeiten).",
   "setup.starting_ellipsis": "Startet...",
-  "setup.subtitle": "Wähle deine Standardspeicherordner, um zu starten."
+  "setup.subtitle": "Wähle deine Standardspeicherordner, um zu starten.",
+  "game_settings.toast_install_dir_updated": "Installationsverzeichnis aktualisiert.",
+  "game_settings.toast_install_dir_updated_with_exe": "Installationsverzeichnis und ausführbarer Dateipfad aktualisiert.",
+  "game_settings.toast_install_dir_exe_missing": "Installationsverzeichnis aktualisiert, aber die alte ausführbare Datei wurde dort nicht gefunden. Bitte aktualisiere den .exe-Pfad oben.",
+  "game_settings.toast_install_dir_err": "Installationsverzeichnis konnte nicht aktualisiert werden: {err}"
 }

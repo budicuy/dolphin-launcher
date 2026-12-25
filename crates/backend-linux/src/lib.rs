@@ -550,6 +550,15 @@ impl LauncherBackend for LinuxBackend {
         self.relocate_game_prefix_impl(install_id, new_prefix_dir, mode)
     }
 
+    fn update_install_path(
+        &self,
+        install_id: &str,
+        new_install_dir: &str,
+        new_executable_path: Option<&str>,
+    ) -> BackendFuture<Result<InstallDetails, BackendError>> {
+        self.update_install_path_impl(install_id, new_install_dir, new_executable_path)
+    }
+
     fn delete_game_data_in_prefix(
         &self,
         prefix_name: &str,

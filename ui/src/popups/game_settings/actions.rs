@@ -13,6 +13,36 @@ use dolphin_domain::{
 use dolphin_ui_controllers::game_settings::{
     apply_install_setting_patch, build_install_setting_patch, build_uninstall_options,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstallDirRelocatePlan {
+    AutoUpdated(String),
+    ExeMissing,
+    ExeUnchanged,
+}
+
+/// Computes how the game executable path should respond when re-pointing `install_path`.
+pub(crate) fn resolve_executable_after_install_dir_change(
+    old_install_dir: &str,
+    old_exe_path: &str,
+    new_install_dir: &str,
+) -> InstallDirRelocatePlan {
+    let old_dir = old_install_dir.trim();
+    let old_exe = old_exe_path.trim();
+    let new_dir = new_install_dir.trim();
+    if old_dir.is_empty() || old_exe.is_empty() || new_dir.is_empty() {
+        return InstallDirRelocatePlan::ExeUnchanged;
+    }
+    let Ok(rel) = std::path::Path::new(old_exe).strip_prefix(std::path::Path::new(old_dir)) else {
+        return InstallDirRelocatePlan::ExeUnchanged;
+    };
+    let candidate = std::path::Path::new(new_dir).join(rel);
+    if candidate.is_file() {
+        InstallDirRelocatePlan::AutoUpdated(candidate.to_string_lossy().to_string())
+    } else {
+        InstallDirRelocatePlan::ExeMissing
+    }
+}
 use dolphin_gamepad::{Direction, GamepadCommand};
 
 use super::{EmbeddedNavOutcome, GameSettingsModal, SettingsFocusTarget};
@@ -1034,6 +1064,106 @@ impl GameSettingsModal {
                     session.update(cx, |sess, cx| {
                         sess.push_toast(err.to_string(), true);
                         cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn browse_install_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("game_settings.manage_open_install_dir").into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = weak.update(cx, |this, cx| {
+                    this.apply_new_install_dir(dir.to_string_lossy().to_string(), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn apply_new_install_dir(&mut self, new_dir: String, cx: &mut Context<Self>) {
+        let new_dir = new_dir.trim().to_string();
+        if new_dir.is_empty() {
+            return;
+        }
+        let install_id = self.ctrl.install_id.clone();
+        let old_dir = self
+            .library
+            .read(cx)
+            .details
+            .get(&install_id)
+            .map(|d| d.install_path.clone())
+            .unwrap_or_default();
+        let old_exe = self.executable_path_input.read(cx).path(cx).to_string();
+
+        let plan = resolve_executable_after_install_dir_change(&old_dir, &old_exe, &new_dir);
+        let auto_exe = match &plan {
+            InstallDirRelocatePlan::AutoUpdated(path) => Some(path.clone()),
+            InstallDirRelocatePlan::ExeMissing | InstallDirRelocatePlan::ExeUnchanged => None,
+        };
+
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let library = self.library.clone();
+        let exe_input = self.executable_path_input.clone();
+        let auto_exe_for_req = auto_exe.clone();
+        cx.spawn(async move |_weak, cx| {
+            let res = backend
+                .update_install_path(&install_id, &new_dir, auto_exe_for_req.as_deref())
+                .await;
+            match res {
+                Ok(details) => {
+                    cx.update(|cx| {
+                        library.update(cx, |lib, cx| {
+                            lib.details.insert(details.id.clone(), details);
+                            cx.notify();
+                        });
+                        if let Some(ref updated_exe) = auto_exe {
+                            exe_input.update(cx, |pi, cx| {
+                                pi.input.update(cx, |ti, cx| {
+                                    ti.set_text(updated_exe.clone(), cx);
+                                });
+                            });
+                        }
+                        session.update(cx, |sess, cx| {
+                            let (msg, is_err) = match plan {
+                                InstallDirRelocatePlan::AutoUpdated(_) => (
+                                    cx.tr("game_settings.toast_install_dir_updated_with_exe"),
+                                    false,
+                                ),
+                                InstallDirRelocatePlan::ExeMissing => (
+                                    cx.tr("game_settings.toast_install_dir_exe_missing"),
+                                    true,
+                                ),
+                                InstallDirRelocatePlan::ExeUnchanged => (
+                                    cx.tr("game_settings.toast_install_dir_updated"),
+                                    false,
+                                ),
+                            };
+                            sess.push_toast(msg, is_err);
+                            cx.notify();
+                        });
+                    });
+                }
+                Err(err) => {
+                    let err_s = err.to_string();
+                    cx.update(|cx| {
+                        session.update(cx, |sess, cx| {
+                            sess.push_toast(
+                                cx.tf("game_settings.toast_install_dir_err", &[("err", &err_s)]),
+                                true,
+                            );
+                            cx.notify();
+                        });
                     });
                 }
             }

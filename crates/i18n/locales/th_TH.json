@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "ตำแหน่ง Wine / Proton Prefix",
   "setup.prefix_dir_tooltip": "โฟลเดอร์เริ่มต้นสำหรับเก็บ Wine/Proton prefix (รีจิสทรี, AppData และการพึ่งพาของ Windows)",
   "setup.starting_ellipsis": "กำลังเริ่ม...",
-  "setup.subtitle": "เลือกโฟลเดอร์จัดเก็บเริ่มต้นเพื่อเริ่มต้นใช้งาน"
+  "setup.subtitle": "เลือกโฟลเดอร์จัดเก็บเริ่มต้นเพื่อเริ่มต้นใช้งาน",
+  "game_settings.toast_install_dir_updated": "อัปเดตโฟลเดอร์ติดตั้งแล้ว",
+  "game_settings.toast_install_dir_updated_with_exe": "อัปเดตโฟลเดอร์ติดตั้งและพาธไฟล์ปฏิบัติการแล้ว",
+  "game_settings.toast_install_dir_exe_missing": "อัปเดตโฟลเดอร์ติดตั้งแล้ว แต่ไม่พบไฟล์ปฏิบัติการเดิมในนั้น โปรดอัปเดตพาธ .exe ด้านบน",
+  "game_settings.toast_install_dir_err": "ไม่สามารถอัปเดตโฟลเดอร์ติดตั้ง: {err}"
 }

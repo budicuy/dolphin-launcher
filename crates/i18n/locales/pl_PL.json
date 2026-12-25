@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Lokalizacja prefiksu Wine / Proton",
   "setup.prefix_dir_tooltip": "Domyślny folder dla prefiksów Wine/Proton (rejestr, AppData i zależności Windows).",
   "setup.starting_ellipsis": "Uruchamianie...",
-  "setup.subtitle": "Wybierz domyślne foldery, aby rozpocząć."
+  "setup.subtitle": "Wybierz domyślne foldery, aby rozpocząć.",
+  "game_settings.toast_install_dir_updated": "Katalog instalacji został zaktualizowany.",
+  "game_settings.toast_install_dir_updated_with_exe": "Katalog instalacji i ścieżka pliku wykonywalnego zostały zaktualizowane.",
+  "game_settings.toast_install_dir_exe_missing": "Katalog instalacji został zaktualizowany, ale nie znaleziono tam starego pliku wykonywalnego. Zaktualizuj ścieżkę .exe powyżej.",
+  "game_settings.toast_install_dir_err": "Nie udało się zaktualizować katalogu instalacji: {err}"
 }

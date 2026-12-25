@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Wine / Proton প্রিফিক্স অবস্থান",
   "setup.prefix_dir_tooltip": "Wine/Proton প্রিফিক্স (রেজিস্ট্রি, AppData ও Windows নির্ভরতা) সংরক্ষণের ডিফল্ট ফোল্ডার।",
   "setup.starting_ellipsis": "শুরু হচ্ছে...",
-  "setup.subtitle": "শুরু করতে আপনার ডিফল্ট স্টোরেজ ফোল্ডার বেছে নিন।"
+  "setup.subtitle": "শুরু করতে আপনার ডিফল্ট স্টোরেজ ফোল্ডার বেছে নিন।",
+  "game_settings.toast_install_dir_updated": "ইনস্টলেশন ডিরেক্টরি আপডেট হয়েছে।",
+  "game_settings.toast_install_dir_updated_with_exe": "ইনস্টলেশন ডিরেক্টরি এবং এক্সিকিউটেবল পাথ আপডেট হয়েছে।",
+  "game_settings.toast_install_dir_exe_missing": "ইনস্টলেশন ডিরেক্টরি আপডেট হয়েছে, কিন্তু পুরোনো এক্সিকিউটেবলটি সেখানে পাওয়া যায়নি। অনুগ্রহ করে উপরে .exe পাথ আপডেট করুন।",
+  "game_settings.toast_install_dir_err": "ইনস্টলেশন ডিরেক্টরি আপডেট করতে ব্যর্থ: {err}"
 }

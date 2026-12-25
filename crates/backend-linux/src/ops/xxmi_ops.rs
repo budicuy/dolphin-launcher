@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::{LinuxBackend, LinuxBackendInner};
 
 const VERSION_MARKER_FILE: &str = "version.json";
+const XXMI_RELEASE_CACHE_FILE: &str = "xxmi-latest-cache.json";
+const XXMI_CACHE_TTL_SECS: u64 = 15 * 60;
 const GITHUB_USER_AGENT: &str = "dolphin-launcher";
 
 /// In-memory runtime cache for manual XXMI update checks and active download state.
@@ -40,17 +42,87 @@ struct XxmiVersionMarker {
     updated_at: u64,
 }
 
-#[derive(Debug, Deserialize)]
-struct GitHubReleaseResponse {
-    tag_name: String,
-    #[serde(default)]
-    assets: Vec<GitHubReleaseAsset>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedXxmiRelease {
+    tag: String,
+    fetched_at_unix: u64,
 }
 
-#[derive(Debug, Deserialize)]
-struct GitHubReleaseAsset {
-    name: String,
-    browser_download_url: String,
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct XxmiReleaseCacheFile {
+    entries: HashMap<String, CachedXxmiRelease>,
+}
+
+fn xxmi_release_cache_path(dirs: &LinuxDirs) -> PathBuf {
+    dirs.cache_dir.join(XXMI_RELEASE_CACHE_FILE)
+}
+
+fn load_xxmi_release_cache(path: &Path) -> XxmiReleaseCacheFile {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<XxmiReleaseCacheFile>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_xxmi_release_cache(path: &Path, cache: &XxmiReleaseCacheFile) {
+    if let Ok(bytes) = serde_json::to_vec_pretty(cache) {
+        let _ = atomic_write_bytes(path, &bytes);
+    }
+}
+
+fn is_safe_release_tag(tag: &str) -> bool {
+    let trimmed = tag.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains("..")
+        && !trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn parse_tag_from_web_redirect_url(final_url: &str) -> Option<String> {
+    let (_, tail) = final_url.split_once("/releases/tag/")?;
+    let tag = tail
+        .split(['?', '#', '/'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if is_safe_release_tag(tag) {
+        Some(tag.to_string())
+    } else {
+        None
+    }
+}
+
+/// Parses safe GitHub release download links from `/releases/expanded_assets/<tag>` HTML.
+///
+/// Returns `(filename, https_url)` pairs matching `/{repo}/releases/download/...`.
+fn parse_expanded_assets_urls(html: &str, repo: &str) -> Vec<(String, String)> {
+    let prefix = format!("/{repo}/releases/download/");
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(idx) = rest.find("href=\"") {
+        rest = &rest[idx + 6..];
+        let Some(end_idx) = rest.find('"') else {
+            break;
+        };
+        let href = &rest[..end_idx];
+        rest = &rest[end_idx + 1..];
+
+        let Some(rel) = href.strip_prefix(&prefix) else {
+            continue;
+        };
+        if rel.is_empty() || rel.contains("..") || rel.contains('\\') || rel.contains('?') {
+            continue;
+        }
+        let Some(filename) = rel.rsplit('/').next().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let full_url = format!("https://github.com{href}");
+        if !out.iter().any(|(_, existing)| existing == &full_url) {
+            out.push((filename.to_string(), full_url));
+        }
+    }
+    out
 }
 
 /// Root directory `<data_dir>/xxmi`.
@@ -839,28 +911,74 @@ pub fn sync_libs_dlls_into_package(libs_dir: &Path, pkg_dir: &Path) -> Result<()
     Ok(())
 }
 
-async fn fetch_latest_github_release(
+/// Resolves the latest release tag via `github.com/<repo>/releases/latest` redirect
+/// (zero `api.github.com` rate limit / no HTTP 403).
+async fn fetch_latest_github_tag_via_web(
     http: &reqwest::Client,
     repo: &str,
-) -> Result<GitHubReleaseResponse, BackendError> {
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let resp = http
-        .get(&url)
+) -> Result<String, BackendError> {
+    let url = format!("https://github.com/{repo}/releases/latest");
+    let mut resp = http
+        .head(&url)
         .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .send()
         .await
         .map_err(|e| BackendError::Network(format!("Failed querying GitHub {repo}: {e}")))?;
 
+    if resp.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
+        resp = http
+            .get(&url)
+            .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
+            .send()
+            .await
+            .map_err(|e| BackendError::Network(format!("Failed querying GitHub {repo}: {e}")))?;
+    }
+
     if !resp.status().is_success() {
         return Err(BackendError::Network(format!(
-            "GitHub API returned {} for {repo}",
+            "GitHub release check returned {} for {repo}",
             resp.status()
         )));
     }
-    resp.json::<GitHubReleaseResponse>()
+
+    let final_url = resp.url().as_str();
+    parse_tag_from_web_redirect_url(final_url).ok_or_else(|| {
+        BackendError::Network(format!(
+            "Could not parse release tag for {repo} from redirect URL: {final_url}"
+        ))
+    })
+}
+
+async fn fetch_release_assets_via_web(
+    http: &reqwest::Client,
+    repo: &str,
+    tag: &str,
+) -> Result<Vec<(String, String)>, BackendError> {
+    if !is_safe_release_tag(tag) {
+        return Err(BackendError::Validation(format!(
+            "Unsafe release tag '{tag}' for {repo}"
+        )));
+    }
+    let url = format!("https://github.com/{repo}/releases/expanded_assets/{tag}");
+    let resp = http
+        .get(&url)
+        .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
+        .send()
         .await
-        .map_err(|e| BackendError::Network(format!("Failed parsing GitHub release for {repo}: {e}")))
+        .map_err(|e| {
+            BackendError::Network(format!("Failed fetching release assets for {repo}: {e}"))
+        })?;
+
+    if !resp.status().is_success() {
+        return Err(BackendError::Network(format!(
+            "GitHub release assets returned {} for {repo} ({tag})",
+            resp.status()
+        )));
+    }
+    let html = resp.text().await.map_err(|e| {
+        BackendError::Network(format!("Failed reading release assets HTML for {repo}: {e}"))
+    })?;
+    Ok(parse_expanded_assets_urls(&html, repo))
 }
 
 async fn download_and_install_single_package(
@@ -869,11 +987,11 @@ async fn download_and_install_single_package(
     pkg: XxmiPackageId,
     clean_existing_user_data: bool,
 ) -> Result<String, BackendError> {
-    let release = fetch_latest_github_release(http, pkg.repo()).await?;
-    let zip_asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+    let tag = fetch_latest_github_tag_via_web(http, pkg.repo()).await?;
+    let assets = fetch_release_assets_via_web(http, pkg.repo(), &tag).await?;
+    let (asset_name, asset_url) = assets
+        .into_iter()
+        .find(|(name, _)| name.to_ascii_lowercase().ends_with(".zip"))
         .ok_or_else(|| {
             BackendError::Network(format!(
                 "No .zip release asset found for {} ({})",
@@ -883,22 +1001,20 @@ async fn download_and_install_single_package(
         })?;
 
     let resp = http
-        .get(&zip_asset.browser_download_url)
+        .get(&asset_url)
         .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
         .send()
         .await
         .map_err(|e| {
             BackendError::Network(format!(
-                "Failed downloading {} from GitHub: {e}",
-                zip_asset.name
+                "Failed downloading {asset_name} from GitHub: {e}"
             ))
         })?;
 
     if !resp.status().is_success() {
         return Err(BackendError::Network(format!(
-            "GitHub download returned {} for {}",
-            resp.status(),
-            zip_asset.name
+            "GitHub download returned {} for {asset_name}",
+            resp.status()
         )));
     }
 
@@ -934,7 +1050,7 @@ async fn download_and_install_single_package(
         })?;
     }
 
-    let normalized_tag = normalize_version_tag(&release.tag_name);
+    let normalized_tag = normalize_version_tag(&tag);
     write_version_marker(&dest_dir, &normalized_tag, pkg.repo())?;
     if pkg != XxmiPackageId::Libs && is_nrmm_installed(dirs) {
         let _ = sync_nrmm_mods_paths(dirs);
@@ -946,43 +1062,42 @@ async fn download_and_install_nrmm(
     http: &reqwest::Client,
     dirs: &LinuxDirs,
 ) -> Result<String, BackendError> {
-    let release = fetch_latest_github_release(http, NRMM_GITHUB_REPO).await?;
-    let asset = release
-        .assets
+    let tag = fetch_latest_github_tag_via_web(http, NRMM_GITHUB_REPO).await?;
+    let assets = fetch_release_assets_via_web(http, NRMM_GITHUB_REPO, &tag).await?;
+    let (asset_name, asset_url) = assets
         .iter()
-        .find(|a| {
-            let lower = a.name.to_ascii_lowercase();
+        .find(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
             lower.ends_with(".appimage") && lower.contains("linux")
         })
         .or_else(|| {
-            release
-                .assets
+            assets
                 .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".appimage"))
+                .find(|(name, _)| name.to_ascii_lowercase().ends_with(".appimage"))
         })
+        .cloned()
         .ok_or_else(|| {
             BackendError::Runtime(format!(
-                "No Linux .AppImage asset found in {NRMM_GITHUB_REPO} release {}",
-                release.tag_name
+                "No Linux .AppImage asset found in {NRMM_GITHUB_REPO} release {tag}"
             ))
         })?;
 
     let resp = http
-        .get(&asset.browser_download_url)
+        .get(&asset_url)
         .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
         .send()
         .await
-        .map_err(|e| BackendError::Network(format!("Failed downloading {}: {e}", asset.name)))?;
+        .map_err(|e| BackendError::Network(format!("Failed downloading {asset_name}: {e}")))?;
     if !resp.status().is_success() {
         return Err(BackendError::Network(format!(
-            "Downloading {} returned HTTP {}",
-            asset.name,
+            "Downloading {asset_name} returned HTTP {}",
             resp.status()
         )));
     }
-    let bytes = resp.bytes().await.map_err(|e| {
-        BackendError::Network(format!("Failed reading {} body: {e}", asset.name))
-    })?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| BackendError::Network(format!("Failed reading {asset_name} body: {e}")))?;
 
     let dest_dir = nrmm_dir(dirs);
     std::fs::create_dir_all(&dest_dir).map_err(|e| {
@@ -1004,7 +1119,7 @@ async fn download_and_install_nrmm(
         let _ = std::fs::set_permissions(&appimage_path, std::fs::Permissions::from_mode(0o755));
     }
 
-    let normalized_tag = normalize_version_tag(&release.tag_name);
+    let normalized_tag = normalize_version_tag(&tag);
     write_version_marker(&dest_dir, &normalized_tag, NRMM_GITHUB_REPO)?;
     let _ = sync_nrmm_mods_paths(dirs);
     Ok(normalized_tag)
@@ -1139,54 +1254,118 @@ impl LinuxBackend {
             }
             inner.emit(BackendEvent::XxmiUpdated(inner.snapshot_xxmi_overview()));
 
+            let cache_path = xxmi_release_cache_path(&inner.config.dirs);
+            let mut disk_cache = load_xxmi_release_cache(&cache_path);
+            let now = unix_now_secs();
+
+            // Hydrate in-memory versions from disk cache immediately before refreshing.
+            {
+                let mut rt = inner.xxmi_runtime.lock_unpoisoned();
+                for pkg in XxmiPackageId::ALL {
+                    if !rt.latest_versions.contains_key(&pkg)
+                        && let Some(entry) = disk_cache.entries.get(pkg.repo())
+                    {
+                        rt.latest_versions
+                            .insert(pkg, normalize_version_tag(&entry.tag));
+                    }
+                }
+                if rt.nrmm_latest_version.is_none()
+                    && let Some(entry) = disk_cache.entries.get(NRMM_GITHUB_REPO)
+                {
+                    rt.nrmm_latest_version = Some(normalize_version_tag(&entry.tag));
+                }
+            }
+
             let mut tasks = tokio::task::JoinSet::new();
             for pkg in XxmiPackageId::ALL {
+                let fresh_cached = disk_cache
+                    .entries
+                    .get(pkg.repo())
+                    .filter(|e| now.saturating_sub(e.fetched_at_unix) < XXMI_CACHE_TTL_SECS)
+                    .map(|e| e.tag.clone());
                 let http = inner.http.clone();
                 tasks.spawn(async move {
-                    let res = fetch_latest_github_release(&http, pkg.repo()).await;
+                    let res = if let Some(tag) = fresh_cached {
+                        Ok(tag)
+                    } else {
+                        fetch_latest_github_tag_via_web(&http, pkg.repo()).await
+                    };
                     (Some(pkg), res)
                 });
             }
             {
+                let fresh_cached = disk_cache
+                    .entries
+                    .get(NRMM_GITHUB_REPO)
+                    .filter(|e| now.saturating_sub(e.fetched_at_unix) < XXMI_CACHE_TTL_SECS)
+                    .map(|e| e.tag.clone());
                 let http = inner.http.clone();
                 tasks.spawn(async move {
-                    let res = fetch_latest_github_release(&http, NRMM_GITHUB_REPO).await;
+                    let res = if let Some(tag) = fresh_cached {
+                        Ok(tag)
+                    } else {
+                        fetch_latest_github_tag_via_web(&http, NRMM_GITHUB_REPO).await
+                    };
                     (None, res)
                 });
             }
 
+            let mut cache_dirty = false;
             let mut any_error: Option<String> = None;
             while let Some(joined) = tasks.join_next().await {
                 if let Ok((pkg_opt, res)) = joined {
-                    let mut rt = inner
-                        .xxmi_runtime
-                        .lock_unpoisoned();
+                    let mut rt = inner.xxmi_runtime.lock_unpoisoned();
                     match (pkg_opt, res) {
-                        (Some(pkg), Ok(release)) => {
-                            rt.latest_versions
-                                .insert(pkg, normalize_version_tag(&release.tag_name));
+                        (Some(pkg), Ok(tag)) => {
+                            let normalized = normalize_version_tag(&tag);
+                            rt.latest_versions.insert(pkg, normalized);
                             rt.errors.remove(&pkg);
+                            disk_cache.entries.insert(
+                                pkg.repo().to_string(),
+                                CachedXxmiRelease {
+                                    tag,
+                                    fetched_at_unix: now,
+                                },
+                            );
+                            cache_dirty = true;
                         }
                         (Some(pkg), Err(err)) => {
                             let msg = err.to_string();
-                            rt.errors.insert(pkg, msg.clone());
-                            if any_error.is_none() {
-                                any_error = Some(msg);
+                            // Keep stale cached tag if available so transient network failures don't break UI.
+                            if !rt.latest_versions.contains_key(&pkg) {
+                                rt.errors.insert(pkg, msg.clone());
+                                if any_error.is_none() {
+                                    any_error = Some(msg);
+                                }
                             }
                         }
-                        (None, Ok(release)) => {
-                            rt.nrmm_latest_version = Some(normalize_version_tag(&release.tag_name));
+                        (None, Ok(tag)) => {
+                            rt.nrmm_latest_version = Some(normalize_version_tag(&tag));
                             rt.nrmm_error = None;
+                            disk_cache.entries.insert(
+                                NRMM_GITHUB_REPO.to_string(),
+                                CachedXxmiRelease {
+                                    tag,
+                                    fetched_at_unix: now,
+                                },
+                            );
+                            cache_dirty = true;
                         }
                         (None, Err(err)) => {
                             let msg = err.to_string();
-                            rt.nrmm_error = Some(msg.clone());
-                            if any_error.is_none() {
-                                any_error = Some(msg);
+                            if rt.nrmm_latest_version.is_none() {
+                                rt.nrmm_error = Some(msg.clone());
+                                if any_error.is_none() {
+                                    any_error = Some(msg);
+                                }
                             }
                         }
                     }
                 }
+            }
+
+            if cache_dirty {
+                save_xxmi_release_cache(&cache_path, &disk_cache);
             }
 
             {
@@ -2210,5 +2389,75 @@ mod tests {
         assert!(!xxmi_package_dir(&backend.inner.config.dirs, XxmiPackageId::Gimi).exists());
         assert!(clean_overview.package(XxmiPackageId::Srmi).unwrap().installed);
         assert!(clean_overview.package(XxmiPackageId::Srmi).unwrap().enabled);
+    }
+
+    #[test]
+    fn parse_tag_from_web_redirect_and_expanded_assets_safely() {
+        assert_eq!(
+            parse_tag_from_web_redirect_url(
+                "https://github.com/SpectrumQT/XXMI-Libs-Package/releases/tag/v0.5.0"
+            ),
+            Some("v0.5.0".to_string())
+        );
+        assert_eq!(
+            parse_tag_from_web_redirect_url(
+                "https://github.com/Aglglg/No-Reload-Mod-Manager/releases/tag/1.4.2?ref=x"
+            ),
+            Some("1.4.2".to_string())
+        );
+        assert_eq!(
+            parse_tag_from_web_redirect_url(
+                "https://github.com/SpectrumQT/XXMI-Libs-Package/releases/tag/..%2Fbad"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_tag_from_web_redirect_url(
+                "https://github.com/SpectrumQT/XXMI-Libs-Package/releases/tag/../bad"
+            ),
+            None
+        );
+
+        let html = r#"
+            <a href="/SpectrumQT/XXMI-Libs-Package/releases/download/v0.5.0/XXMI-Libs-Package-v0.5.0.zip">zip</a>
+            <a href="/SpectrumQT/XXMI-Libs-Package/releases/download/v0.5.0/../escape.zip">bad</a>
+            <a href="/other/repo/releases/download/v0.5.0/evil.zip">other</a>
+            <a href="/Aglglg/No-Reload-Mod-Manager/releases/download/1.4.2/nrmm-linux.AppImage">nrmm</a>
+        "#;
+        let libs = parse_expanded_assets_urls(html, "SpectrumQT/XXMI-Libs-Package");
+        assert_eq!(
+            libs,
+            vec![(
+                "XXMI-Libs-Package-v0.5.0.zip".to_string(),
+                "https://github.com/SpectrumQT/XXMI-Libs-Package/releases/download/v0.5.0/XXMI-Libs-Package-v0.5.0.zip".to_string()
+            )]
+        );
+        let nrmm = parse_expanded_assets_urls(html, "Aglglg/No-Reload-Mod-Manager");
+        assert_eq!(nrmm.len(), 1);
+        assert_eq!(nrmm[0].0, "nrmm-linux.AppImage");
+    }
+
+    #[test]
+    fn xxmi_release_cache_round_trips_atomically() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cache_path = tmp.path().join(XXMI_RELEASE_CACHE_FILE);
+        let mut cache = XxmiReleaseCacheFile::default();
+        cache.entries.insert(
+            NRMM_GITHUB_REPO.to_string(),
+            CachedXxmiRelease {
+                tag: "v1.4.2".to_string(),
+                fetched_at_unix: 12345,
+            },
+        );
+        save_xxmi_release_cache(&cache_path, &cache);
+        let loaded = load_xxmi_release_cache(&cache_path);
+        assert_eq!(
+            loaded.entries.get(NRMM_GITHUB_REPO).map(|e| e.tag.as_str()),
+            Some("v1.4.2")
+        );
+        assert_eq!(
+            loaded.entries.get(NRMM_GITHUB_REPO).map(|e| e.fetched_at_unix),
+            Some(12345)
+        );
     }
 }

@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Posizione prefisso Wine / Proton",
   "setup.prefix_dir_tooltip": "Cartella predefinita per i prefissi Wine/Proton (registro, AppData e dipendenze Windows).",
   "setup.starting_ellipsis": "Avvio...",
-  "setup.subtitle": "Scegli le cartelle di archiviazione predefinite per iniziare."
+  "setup.subtitle": "Scegli le cartelle di archiviazione predefinite per iniziare.",
+  "game_settings.toast_install_dir_updated": "Directory di installazione aggiornata.",
+  "game_settings.toast_install_dir_updated_with_exe": "Directory di installazione e percorso dell'eseguibile aggiornati.",
+  "game_settings.toast_install_dir_exe_missing": "Directory di installazione aggiornata, ma il vecchio eseguibile non è stato trovato lì. Aggiorna il percorso .exe sopra.",
+  "game_settings.toast_install_dir_err": "Impossibile aggiornare la directory di installazione: {err}"
 }

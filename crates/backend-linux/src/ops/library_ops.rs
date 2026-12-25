@@ -1450,6 +1450,76 @@ fn is_safe_custom_prefix_to_delete(
 }
 
 impl LinuxBackend {
+    pub(crate) fn update_install_path_impl(
+        &self,
+        install_id: &str,
+        new_install_dir: &str,
+        new_executable_path: Option<&str>,
+    ) -> BackendFuture<Result<InstallDetails, BackendError>> {
+        let install_id = install_id.trim().to_string();
+        let new_dir = new_install_dir.trim().to_string();
+        let new_exe = new_executable_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        self.bridge(move |inner| async move {
+            if new_dir.is_empty() || !Path::new(&new_dir).is_dir() {
+                return Err(BackendError::Validation(format!(
+                    "Installation directory does not exist: {new_dir}"
+                )));
+            }
+            let is_running = inner
+                .running_installs
+                .lock_unpoisoned()
+                .get(&install_id)
+                .is_some_and(|state| *state != dolphin_domain::RunningState::Idle);
+            if is_running {
+                return Err(BackendError::Validation(
+                    "Cannot change installation directory while this game is running".to_string(),
+                ));
+            }
+            let (details, settings, is_selected) = {
+                let mut guard = inner.schema.lock_unpoisoned();
+                let (d, s) = {
+                    let inst = guard
+                        .installs
+                        .iter_mut()
+                        .find(|i| i.id == install_id)
+                        .ok_or_else(|| {
+                            BackendError::NotFound(format!("Install '{install_id}' not found"))
+                        })?;
+                    inst.install_path = new_dir;
+                    if let Some(exe) = new_exe {
+                        inst.executable_path = exe;
+                    }
+                    let latest = inner
+                        .latest_versions
+                        .lock_unpoisoned()
+                        .get(&inst.game_id)
+                        .cloned()
+                        .or_else(|| Some(inst.installed_version.clone()));
+                    let mut d = inst.to_details(latest);
+                    apply_cached_media_to_details(&mut d, &inner.media_cache);
+                    let s = inner.resolve_install_settings(inst);
+                    (d, s)
+                };
+                inner.store.save_atomic(&guard)?;
+                let selected = guard.selected_install_id.as_deref() == Some(&install_id);
+                (d, s, selected)
+            };
+            if is_selected {
+                inner.emit(BackendEvent::InstallSelected(details.clone()));
+            } else {
+                inner.emit(BackendEvent::InstallDetailsUpdated(details.clone()));
+            }
+            inner.emit(BackendEvent::InstallSettingsUpdated {
+                install_id,
+                settings,
+            });
+            Ok(details)
+        })
+    }
+
     pub(crate) fn relocate_game_prefix_impl(
         &self,
         install_id: &str,

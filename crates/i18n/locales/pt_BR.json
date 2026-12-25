@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Local dos prefixos Wine / Proton",
   "setup.prefix_dir_tooltip": "Pasta padrão para armazenar prefixos Wine/Proton (registro, AppData e dependências do Windows).",
   "setup.starting_ellipsis": "Iniciando...",
-  "setup.subtitle": "Escolha suas pastas padrão de armazenamento para começar."
+  "setup.subtitle": "Escolha suas pastas padrão de armazenamento para começar.",
+  "game_settings.toast_install_dir_updated": "Diretório de instalação atualizado.",
+  "game_settings.toast_install_dir_updated_with_exe": "Diretório de instalação e caminho do executável atualizados.",
+  "game_settings.toast_install_dir_exe_missing": "Diretório de instalação atualizado, mas o executável antigo não foi encontrado lá. Atualize o caminho .exe acima.",
+  "game_settings.toast_install_dir_err": "Falha ao atualizar o diretório de instalação: {err}"
 }

@@ -424,26 +424,41 @@ impl GameSettingsModal {
                                     ),
                             )
                             .child(
-                                div().flex_shrink_0().child(self.gamepad_focus_ring(
-                                    SettingsFocusTarget::OpenInstallDir,
-                                    t,
-                                    cx,
-                                    focusable_button(
-                                        "gs_open_install_dir_btn",
-                                        &self.open_install_dir_focus,
-                                        Button::secondary(cx.tr("common.open_folder"))
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .flex_shrink_0()
+                                    .child(
+                                        Button::secondary(cx.tr("settings.storage_change"))
+                                            .id("gs_change_install_dir_btn")
                                             .size(ButtonSize::Sm)
-                                            .tone(ButtonTone::Primary),
-                                        window,
+                                            .tone(ButtonTone::Secondary)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.browse_install_dir(cx);
+                                                this.restore_modal_focus(window, cx);
+                                            })),
+                                    )
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::OpenInstallDir,
+                                        t,
                                         cx,
-                                        move |_window, cx| {
-                                            let dir = install_dir.clone();
-                                            entity_install_dir.update(cx, |this, cx| {
-                                                this.open_directory(dir, cx);
-                                            });
-                                        },
-                                    ),
-                                )),
+                                        focusable_button(
+                                            "gs_open_install_dir_btn",
+                                            &self.open_install_dir_focus,
+                                            Button::secondary(cx.tr("common.open_folder"))
+                                                .size(ButtonSize::Sm)
+                                                .tone(ButtonTone::Primary),
+                                            window,
+                                            cx,
+                                            move |_window, cx| {
+                                                let dir = install_dir.clone();
+                                                entity_install_dir.update(cx, |this, cx| {
+                                                    this.open_directory(dir, cx);
+                                                });
+                                            },
+                                        ),
+                                    )),
                             ),
                     )
                     .child(

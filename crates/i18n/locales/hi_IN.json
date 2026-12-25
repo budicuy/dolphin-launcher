@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Wine / Proton प्रीफ़िक्स स्थान",
   "setup.prefix_dir_tooltip": "Wine/Proton प्रीफ़िक्स (रजिस्ट्री, AppData और Windows निर्भरताएँ) सहेजने के लिए डिफ़ॉल्ट फ़ोल्डर।",
   "setup.starting_ellipsis": "शुरू हो रहा है...",
-  "setup.subtitle": "शुरू करने के लिए अपने डिफ़ॉल्ट स्टोरेज फ़ोल्डर चुनें।"
+  "setup.subtitle": "शुरू करने के लिए अपने डिफ़ॉल्ट स्टोरेज फ़ोल्डर चुनें।",
+  "game_settings.toast_install_dir_updated": "इंस्टॉलेशन निर्देशिका अपडेट हो गई।",
+  "game_settings.toast_install_dir_updated_with_exe": "इंस्टॉलेशन निर्देशिका और निष्पादन योग्य फ़ाइल पथ अपडेट हो गए।",
+  "game_settings.toast_install_dir_exe_missing": "इंस्टॉलेशन निर्देशिका अपडेट हो गई, लेकिन पुरानी निष्पादन योग्य फ़ाइल वहाँ नहीं मिली। कृपया ऊपर .exe पथ अपडेट करें।",
+  "game_settings.toast_install_dir_err": "इंस्टॉलेशन निर्देशिका अपडेट करने में विफल: {err}"
 }

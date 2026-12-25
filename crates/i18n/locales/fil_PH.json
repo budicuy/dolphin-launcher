@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Lokasyon ng Wine / Proton Prefix",
   "setup.prefix_dir_tooltip": "Default na folder para sa pag-imbak ng mga Wine/Proton prefix (registry, AppData, at mga dependency ng Windows).",
   "setup.starting_ellipsis": "Nagsisimula...",
-  "setup.subtitle": "Piliin ang iyong mga default na folder ng imbakan upang magsimula."
+  "setup.subtitle": "Piliin ang iyong mga default na folder ng imbakan upang magsimula.",
+  "game_settings.toast_install_dir_updated": "Na-update ang direktoryo ng pag-install.",
+  "game_settings.toast_install_dir_updated_with_exe": "Na-update ang direktoryo ng pag-install at path ng executable.",
+  "game_settings.toast_install_dir_exe_missing": "Na-update ang direktoryo ng pag-install, ngunit hindi natagpuan doon ang lumang executable. Pakipalitan ang .exe path sa itaas.",
+  "game_settings.toast_install_dir_err": "Nabigong i-update ang direktoryo ng pag-install: {err}"
 }

@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Lokasi Prefix Wine / Proton",
   "setup.prefix_dir_tooltip": "Folder lalai untuk menyimpan prefix Wine/Proton (daftar, AppData, dan kebergantungan Windows).",
   "setup.starting_ellipsis": "Memulakan...",
-  "setup.subtitle": "Pilih folder storan lalai anda untuk bermula."
+  "setup.subtitle": "Pilih folder storan lalai anda untuk bermula.",
+  "game_settings.toast_install_dir_updated": "Direktori pemasangan dikemas kini.",
+  "game_settings.toast_install_dir_updated_with_exe": "Direktori pemasangan dan laluan boleh laku dikemas kini.",
+  "game_settings.toast_install_dir_exe_missing": "Direktori pemasangan dikemas kini, tetapi fail boleh laku lama tidak dijumpai di sana. Sila kemas kini laluan .exe di atas.",
+  "game_settings.toast_install_dir_err": "Gagal mengemas kini direktori pemasangan: {err}"
 }

@@ -790,5 +790,9 @@
   "setup.prefix_dir_label": "Vị trí Prefix Wine / Proton",
   "setup.prefix_dir_tooltip": "Thư mục mặc định lưu trữ Wine/Proton prefix (registry, AppData và các phụ thuộc Windows).",
   "setup.starting_ellipsis": "Đang bắt đầu...",
-  "setup.subtitle": "Chọn các thư mục lưu trữ mặc định để bắt đầu."
+  "setup.subtitle": "Chọn các thư mục lưu trữ mặc định để bắt đầu.",
+  "game_settings.toast_install_dir_updated": "Đã cập nhật thư mục cài đặt.",
+  "game_settings.toast_install_dir_updated_with_exe": "Đã cập nhật thư mục cài đặt và đường dẫn tệp thực thi.",
+  "game_settings.toast_install_dir_exe_missing": "Đã cập nhật thư mục cài đặt, nhưng không tìm thấy tệp thực thi cũ ở đó. Vui lòng cập nhật đường dẫn .exe ở trên.",
+  "game_settings.toast_install_dir_err": "Không thể cập nhật thư mục cài đặt: {err}"
 }

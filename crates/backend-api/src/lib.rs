@@ -92,6 +92,18 @@ pub trait LauncherBackend: Send + Sync {
             "relocate_game_prefix is not implemented".to_string(),
         ))))
     }
+    /// Re-points an installation directory path (without moving game files on disk) and
+    /// optionally updates the executable path in lockstep.
+    fn update_install_path(
+        &self,
+        _install_id: &str,
+        _new_install_dir: &str,
+        _new_executable_path: Option<&str>,
+    ) -> BackendFuture<Result<InstallDetails, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Runtime(
+            "update_install_path is not implemented".to_string(),
+        ))))
+    }
     fn delete_game_data_in_prefix(
         &self,
         prefix_name: &str,
