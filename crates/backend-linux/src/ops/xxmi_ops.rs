@@ -194,13 +194,59 @@ const NRMM_MODS_PATH_KEYS: &[(XxmiPackageId, &str)] = &[
     (XxmiPackageId::Efmi, "flutter.modsPathEndfield2"),
 ];
 
+/// Maximum accepted XXMI ZIP or NRMM AppImage download size (256 MiB).
+const MAX_XXMI_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum accepted uncompressed size for a single entry inside an XXMI ZIP (128 MiB).
+const MAX_XXMI_ZIP_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum accepted cumulative uncompressed size for an entire XXMI ZIP (512 MiB).
+const MAX_XXMI_ZIP_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// Per-chunk read timeout while streaming XXMI/NRMM downloads from GitHub.
+const XXMI_CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Upper bound on upfront `Vec::with_capacity` when decompressing an untrusted ZIP entry header.
+const MAX_INITIAL_ZIP_ENTRY_CAP: usize = 64 * 1024;
+
 /// Safely merges installed XXMI package `Mods/` paths into NRMM's `shared_preferences.json`
 /// without overwriting any other user preferences (hotkeys, language, window geometry, etc.).
+///
+/// Treats `ErrorKind::NotFound` as a fresh config file, but fails closed (returning `Err`
+/// without modifying the file) when an existing file cannot be read or contains invalid JSON.
 pub fn sync_nrmm_mods_paths_to(dirs: &LinuxDirs, prefs_path: &Path) -> Result<usize, BackendError> {
-    let mut map: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(prefs_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+    let mut map: serde_json::Map<String, serde_json::Value> = match std::fs::read_to_string(prefs_path) {
+        Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(serde_json::Value::Object(obj)) => obj,
+            Ok(_) => {
+                tracing::warn!(
+                    "NRMM preferences at {} is not a JSON object; leaving file untouched",
+                    prefs_path.display()
+                );
+                return Err(BackendError::Validation(format!(
+                    "NRMM shared_preferences.json at {} must be a JSON object",
+                    prefs_path.display()
+                )));
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "Failed parsing NRMM preferences at {}: {err}; leaving file untouched",
+                    prefs_path.display()
+                );
+                return Err(BackendError::Validation(format!(
+                    "Corrupt NRMM shared_preferences.json at {}: {err}",
+                    prefs_path.display()
+                )));
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(err) => {
+            tracing::warn!(
+                "Failed reading NRMM preferences at {}: {err}; leaving file untouched",
+                prefs_path.display()
+            );
+            return Err(BackendError::Io(format!(
+                "Failed reading NRMM preferences at {}: {err}",
+                prefs_path.display()
+            )));
+        }
+    };
 
     let mut updated = 0usize;
     for &(pkg, key) in NRMM_MODS_PATH_KEYS {
@@ -820,8 +866,43 @@ pub fn extract_xxmi_zip_preserving_user_data(
     dest_dir: &Path,
     preserve_user_paths: bool,
 ) -> Result<(), BackendError> {
-    let cursor = std::io::Cursor::new(zip_bytes);
-    let mut archive = zip::ZipArchive::new(cursor)
+    extract_xxmi_zip_reader_with_limits(
+        std::io::Cursor::new(zip_bytes),
+        dest_dir,
+        preserve_user_paths,
+        MAX_XXMI_ZIP_ENTRY_BYTES,
+        MAX_XXMI_ZIP_TOTAL_BYTES,
+    )
+}
+
+/// Extracts an XXMI ZIP archive from memory using bounded per-entry and total sizes.
+#[cfg(test)]
+fn extract_xxmi_zip_with_limits(
+    zip_bytes: &[u8],
+    dest_dir: &Path,
+    preserve_user_paths: bool,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<(), BackendError> {
+    extract_xxmi_zip_reader_with_limits(
+        std::io::Cursor::new(zip_bytes),
+        dest_dir,
+        preserve_user_paths,
+        max_entry_bytes,
+        max_total_bytes,
+    )
+}
+
+/// Extracts an XXMI ZIP archive from any seekable reader with strict entry/total size caps
+/// so untrusted archive headers or zip bombs cannot exhaust RAM or disk.
+fn extract_xxmi_zip_reader_with_limits<R: std::io::Read + std::io::Seek>(
+    reader: R,
+    dest_dir: &Path,
+    preserve_user_paths: bool,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<(), BackendError> {
+    let mut archive = zip::ZipArchive::new(reader)
         .map_err(|e| BackendError::Validation(format!("Invalid XXMI ZIP archive: {e}")))?;
 
     // Pass 1: Validate every entry before touching the filesystem.
@@ -851,7 +932,8 @@ pub fn extract_xxmi_zip_preserving_user_data(
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| BackendError::Io(format!("Failed creating {}: {e}", dest_dir.display())))?;
 
-    // Pass 2: Extract safely.
+    // Pass 2: Extract safely with per-entry and cumulative byte caps.
+    let mut total_extracted: u64 = 0;
     for (idx, rel, is_dir) in validated {
         let target = dest_dir.join(&rel);
         if is_dir {
@@ -868,13 +950,30 @@ pub fn extract_xxmi_zip_preserving_user_data(
                 BackendError::Io(format!("Failed creating parent {}: {e}", parent.display()))
             })?;
         }
-        let mut entry = archive
+        let entry = archive
             .by_index(idx)
             .map_err(|e| BackendError::Io(format!("Failed reading ZIP entry #{idx}: {e}")))?;
-        let mut buf = Vec::with_capacity(entry.size() as usize);
+        // Never trust `entry.size()` directly for allocation; cap initial capacity and read stream.
+        let initial_cap = usize::try_from(entry.size())
+            .unwrap_or(MAX_INITIAL_ZIP_ENTRY_CAP)
+            .min(MAX_INITIAL_ZIP_ENTRY_CAP);
+        let mut buf = Vec::with_capacity(initial_cap);
         entry
+            .take(max_entry_bytes.saturating_add(1))
             .read_to_end(&mut buf)
             .map_err(|e| BackendError::Io(format!("Failed decompressing {}: {e}", rel.display())))?;
+        if buf.len() as u64 > max_entry_bytes {
+            return Err(BackendError::Validation(format!(
+                "XXMI ZIP entry {} exceeds max size ({max_entry_bytes} bytes)",
+                rel.display()
+            )));
+        }
+        total_extracted = total_extracted.saturating_add(buf.len() as u64);
+        if total_extracted > max_total_bytes {
+            return Err(BackendError::Validation(format!(
+                "XXMI ZIP archive exceeds max total extracted size ({max_total_bytes} bytes)"
+            )));
+        }
         atomic_write_bytes(&target, &buf)
             .map_err(|e| BackendError::Io(format!("Failed writing {}: {e}", target.display())))?;
     }
@@ -981,6 +1080,81 @@ async fn fetch_release_assets_via_web(
     Ok(parse_expanded_assets_urls(&html, repo))
 }
 
+/// Streams an HTTP download into a temporary file inside `temp_dir` with per-chunk
+/// timeouts and a strict byte cap so large or stalled downloads never exhaust RAM.
+async fn download_to_temp_with_limits(
+    http: &reqwest::Client,
+    url: &str,
+    asset_name: &str,
+    temp_dir: &Path,
+    max_bytes: u64,
+) -> Result<tempfile::NamedTempFile, BackendError> {
+    use std::io::Write;
+
+    let mut resp = tokio::time::timeout(
+        XXMI_CHUNK_TIMEOUT,
+        http.get(url)
+            .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
+            .send(),
+    )
+    .await
+    .map_err(|_| BackendError::Network(format!("Timed out connecting for {asset_name}")))?
+    .map_err(|e| {
+        BackendError::Network(format!("Failed downloading {asset_name} from GitHub: {e}"))
+    })?;
+
+    if !resp.status().is_success() {
+        return Err(BackendError::Network(format!(
+            "GitHub download returned {} for {asset_name}",
+            resp.status()
+        )));
+    }
+    if let Some(len) = resp.content_length()
+        && len > max_bytes
+    {
+        return Err(BackendError::Validation(format!(
+            "Download {asset_name} exceeds max size ({len} > {max_bytes} bytes)"
+        )));
+    }
+
+    std::fs::create_dir_all(temp_dir).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed creating temp dir {}: {e}",
+            temp_dir.display()
+        ))
+    })?;
+    let mut temp_file = tempfile::NamedTempFile::new_in(temp_dir)
+        .map_err(|e| BackendError::Io(format!("Failed creating temp file: {e}")))?;
+
+    let mut downloaded: u64 = 0;
+    loop {
+        let next = tokio::time::timeout(XXMI_CHUNK_TIMEOUT, resp.chunk())
+            .await
+            .map_err(|_| BackendError::Network(format!("Timed out reading {asset_name}")))?
+            .map_err(|e| BackendError::Network(format!("Failed reading {asset_name} stream: {e}")))?;
+        let Some(chunk) = next else {
+            break;
+        };
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if downloaded > max_bytes {
+            return Err(BackendError::Validation(format!(
+                "Download {asset_name} exceeds max size ({max_bytes} bytes)"
+            )));
+        }
+        temp_file
+            .write_all(&chunk)
+            .map_err(|e| BackendError::Io(format!("Failed writing temp download: {e}")))?;
+    }
+    temp_file
+        .flush()
+        .map_err(|e| BackendError::Io(format!("Failed flushing temp download: {e}")))?;
+    temp_file
+        .as_file()
+        .sync_all()
+        .map_err(|e| BackendError::Io(format!("Failed syncing temp download: {e}")))?;
+    Ok(temp_file)
+}
+
 async fn download_and_install_single_package(
     http: &reqwest::Client,
     dirs: &LinuxDirs,
@@ -1000,35 +1174,30 @@ async fn download_and_install_single_package(
             ))
         })?;
 
-    let resp = http
-        .get(&asset_url)
-        .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
-        .send()
-        .await
-        .map_err(|e| {
-            BackendError::Network(format!(
-                "Failed downloading {asset_name} from GitHub: {e}"
-            ))
-        })?;
-
-    if !resp.status().is_success() {
-        return Err(BackendError::Network(format!(
-            "GitHub download returned {} for {asset_name}",
-            resp.status()
-        )));
-    }
-
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| BackendError::Network(format!("Failed reading download stream: {e}")))?;
+    let temp_zip = download_to_temp_with_limits(
+        http,
+        &asset_url,
+        &asset_name,
+        &dirs.cache_dir.join("tmp"),
+        MAX_XXMI_DOWNLOAD_BYTES,
+    )
+    .await?;
 
     let dest_dir = xxmi_package_dir(dirs, pkg);
     let preserve_user_paths = pkg != XxmiPackageId::Libs;
     if preserve_user_paths {
         prepare_package_dir_for_install(&dest_dir, clean_existing_user_data)?;
     }
-    extract_xxmi_zip_preserving_user_data(&bytes, &dest_dir, preserve_user_paths)?;
+    let zip_file = temp_zip
+        .reopen()
+        .map_err(|e| BackendError::Io(format!("Failed reopening temp XXMI ZIP: {e}")))?;
+    extract_xxmi_zip_reader_with_limits(
+        zip_file,
+        &dest_dir,
+        preserve_user_paths,
+        MAX_XXMI_ZIP_ENTRY_BYTES,
+        MAX_XXMI_ZIP_TOTAL_BYTES,
+    )?;
 
     let libs_dir = xxmi_libs_dir(dirs);
     if pkg == XxmiPackageId::Libs {
@@ -1082,23 +1251,6 @@ async fn download_and_install_nrmm(
             ))
         })?;
 
-    let resp = http
-        .get(&asset_url)
-        .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
-        .send()
-        .await
-        .map_err(|e| BackendError::Network(format!("Failed downloading {asset_name}: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(BackendError::Network(format!(
-            "Downloading {asset_name} returned HTTP {}",
-            resp.status()
-        )));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| BackendError::Network(format!("Failed reading {asset_name} body: {e}")))?;
-
     let dest_dir = nrmm_dir(dirs);
     std::fs::create_dir_all(&dest_dir).map_err(|e| {
         BackendError::Io(format!(
@@ -1106,11 +1258,20 @@ async fn download_and_install_nrmm(
             dest_dir.display()
         ))
     })?;
+    let temp_appimage = download_to_temp_with_limits(
+        http,
+        &asset_url,
+        &asset_name,
+        &dest_dir,
+        MAX_XXMI_DOWNLOAD_BYTES,
+    )
+    .await?;
     let appimage_path = nrmm_appimage_path(dirs);
-    atomic_write_bytes(&appimage_path, &bytes).map_err(|e| {
+    temp_appimage.persist(&appimage_path).map_err(|e| {
         BackendError::Io(format!(
-            "Failed writing NRMM AppImage {}: {e}",
-            appimage_path.display()
+            "Failed installing NRMM AppImage {}: {}",
+            appimage_path.display(),
+            e.error
         ))
     })?;
     #[cfg(unix)]
@@ -1155,6 +1316,87 @@ impl LinuxBackendInner {
         overview.nrmm.busy = rt.nrmm_busy;
         overview.nrmm.error = rt.nrmm_error.clone();
         overview
+    }
+}
+
+/// RAII guard ensuring `checking_updates` resets even on cancellation or panic.
+struct CheckingUpdatesGuard<'a>(&'a std::sync::Mutex<XxmiRuntimeState>);
+
+impl<'a> CheckingUpdatesGuard<'a> {
+    fn try_acquire(state: &'a std::sync::Mutex<XxmiRuntimeState>) -> Option<Self> {
+        let mut rt = state.lock_unpoisoned();
+        if rt.checking_updates || rt.deleting {
+            return None;
+        }
+        rt.checking_updates = true;
+        rt.errors.clear();
+        rt.nrmm_error = None;
+        Some(Self(state))
+    }
+}
+
+impl Drop for CheckingUpdatesGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock_unpoisoned().checking_updates = false;
+    }
+}
+
+/// RAII guard ensuring `busy_package` clears even on cancellation or panic.
+struct BusyPackageGuard<'a>(&'a std::sync::Mutex<XxmiRuntimeState>);
+
+impl<'a> BusyPackageGuard<'a> {
+    fn try_acquire(
+        state: &'a std::sync::Mutex<XxmiRuntimeState>,
+        pkg: XxmiPackageId,
+    ) -> Result<Self, BackendError> {
+        let mut rt = state.lock_unpoisoned();
+        if rt.deleting {
+            return Err(BackendError::Validation(
+                "Cannot download XXMI while deletion is in progress.".into(),
+            ));
+        }
+        if rt.busy_package.is_some() {
+            return Err(BackendError::Validation(
+                "Another XXMI package download is already in progress.".into(),
+            ));
+        }
+        rt.busy_package = Some(pkg);
+        rt.errors.remove(&pkg);
+        Ok(Self(state))
+    }
+}
+
+impl Drop for BusyPackageGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock_unpoisoned().busy_package = None;
+    }
+}
+
+/// RAII guard ensuring `nrmm_busy` resets even on cancellation or panic.
+struct NrmmBusyGuard<'a>(&'a std::sync::Mutex<XxmiRuntimeState>);
+
+impl<'a> NrmmBusyGuard<'a> {
+    fn try_acquire(state: &'a std::sync::Mutex<XxmiRuntimeState>) -> Result<Self, BackendError> {
+        let mut rt = state.lock_unpoisoned();
+        if rt.deleting {
+            return Err(BackendError::Validation(
+                "Cannot download No Reload Mod Manager while XXMI deletion is in progress.".into(),
+            ));
+        }
+        if rt.nrmm_busy {
+            return Err(BackendError::Validation(
+                "No Reload Mod Manager download is already in progress.".into(),
+            ));
+        }
+        rt.nrmm_busy = true;
+        rt.nrmm_error = None;
+        Ok(Self(state))
+    }
+}
+
+impl Drop for NrmmBusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock_unpoisoned().nrmm_busy = false;
     }
 }
 
@@ -1241,17 +1483,9 @@ impl LinuxBackend {
         &self,
     ) -> BackendFuture<Result<XxmiOverview, BackendError>> {
         self.bridge(|inner| async move {
-            {
-                let mut rt = inner
-                    .xxmi_runtime
-                    .lock_unpoisoned();
-                if rt.checking_updates || rt.deleting {
-                    return Ok(inner.snapshot_xxmi_overview());
-                }
-                rt.checking_updates = true;
-                rt.errors.clear();
-                rt.nrmm_error = None;
-            }
+            let Some(check_guard) = CheckingUpdatesGuard::try_acquire(&inner.xxmi_runtime) else {
+                return Ok(inner.snapshot_xxmi_overview());
+            };
             inner.emit(BackendEvent::XxmiUpdated(inner.snapshot_xxmi_overview()));
 
             let cache_path = xxmi_release_cache_path(&inner.config.dirs);
@@ -1372,9 +1606,9 @@ impl LinuxBackend {
                 let mut rt = inner
                     .xxmi_runtime
                     .lock_unpoisoned();
-                rt.checking_updates = false;
                 rt.last_checked_at = Some(unix_now_secs());
             }
+            drop(check_guard);
 
             let overview = inner.snapshot_xxmi_overview();
             inner.emit(BackendEvent::XxmiUpdated(overview.clone()));
@@ -1402,23 +1636,7 @@ impl LinuxBackend {
         clean_existing_user_data: bool,
     ) -> BackendFuture<Result<XxmiOverview, BackendError>> {
         self.bridge(move |inner| async move {
-            {
-                let mut rt = inner
-                    .xxmi_runtime
-                    .lock_unpoisoned();
-                if rt.deleting {
-                    return Err(BackendError::Validation(
-                        "Cannot download XXMI while deletion is in progress.".into(),
-                    ));
-                }
-                if rt.busy_package.is_some() {
-                    return Err(BackendError::Validation(
-                        "Another XXMI package download is already in progress.".into(),
-                    ));
-                }
-                rt.busy_package = Some(pkg);
-                rt.errors.remove(&pkg);
-            }
+            let pkg_guard = BusyPackageGuard::try_acquire(&inner.xxmi_runtime, pkg)?;
             inner.emit(BackendEvent::XxmiUpdated(inner.snapshot_xxmi_overview()));
 
             let had_existing_user_data = pkg != XxmiPackageId::Libs
@@ -1454,15 +1672,11 @@ impl LinuxBackend {
             }
             .await;
 
-            {
-                let mut rt = inner
-                    .xxmi_runtime
-                    .lock_unpoisoned();
-                rt.busy_package = None;
-                if let Err(ref err) = result {
-                    rt.errors.insert(pkg, err.to_string());
-                }
+            if let Err(ref err) = result {
+                let mut rt = inner.xxmi_runtime.lock_unpoisoned();
+                rt.errors.insert(pkg, err.to_string());
             }
+            drop(pkg_guard);
 
             let overview = inner.snapshot_xxmi_overview();
             inner.emit(BackendEvent::XxmiUpdated(overview.clone()));
@@ -1676,24 +1890,7 @@ impl LinuxBackend {
         &self,
     ) -> BackendFuture<Result<XxmiOverview, BackendError>> {
         self.bridge(|inner| async move {
-            {
-                let mut rt = inner
-                    .xxmi_runtime
-                    .lock_unpoisoned();
-                if rt.deleting {
-                    return Err(BackendError::Validation(
-                        "Cannot download No Reload Mod Manager while XXMI deletion is in progress."
-                            .into(),
-                    ));
-                }
-                if rt.nrmm_busy {
-                    return Err(BackendError::Validation(
-                        "No Reload Mod Manager download is already in progress.".into(),
-                    ));
-                }
-                rt.nrmm_busy = true;
-                rt.nrmm_error = None;
-            }
+            let nrmm_guard = NrmmBusyGuard::try_acquire(&inner.xxmi_runtime)?;
             inner.emit(BackendEvent::XxmiUpdated(inner.snapshot_xxmi_overview()));
 
             let result = download_and_install_nrmm(&inner.http, &inner.config.dirs).await;
@@ -1702,7 +1899,6 @@ impl LinuxBackend {
                 let mut rt = inner
                     .xxmi_runtime
                     .lock_unpoisoned();
-                rt.nrmm_busy = false;
                 match &result {
                     Ok(ver) => {
                         rt.nrmm_latest_version = Some(ver.clone());
@@ -1713,6 +1909,7 @@ impl LinuxBackend {
                     }
                 }
             }
+            drop(nrmm_guard);
 
             let overview = inner.snapshot_xxmi_overview();
             inner.emit(BackendEvent::XxmiUpdated(overview.clone()));
@@ -2459,5 +2656,72 @@ mod tests {
             loaded.entries.get(NRMM_GITHUB_REPO).map(|e| e.fetched_at_unix),
             Some(12345)
         );
+    }
+
+    #[test]
+    fn sync_nrmm_mods_paths_preserves_corrupt_json_and_errors() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let prefs = tmp.path().join("shared_preferences.json");
+
+        // Missing file initializes cleanly.
+        assert!(sync_nrmm_mods_paths_to(&dirs, &prefs).is_ok());
+        assert!(prefs.is_file());
+
+        // Corrupt JSON must return Err and never overwrite existing bytes on disk.
+        std::fs::write(&prefs, b"{not json").expect("write corrupt");
+        assert!(sync_nrmm_mods_paths_to(&dirs, &prefs).is_err());
+        assert_eq!(std::fs::read_to_string(&prefs).unwrap(), "{not json");
+    }
+
+    #[test]
+    fn extract_xxmi_zip_rejects_oversized_entry_and_total() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("a.txt", opts).unwrap();
+            w.write_all(&vec![b'x'; 200]).unwrap();
+            w.start_file("b.txt", opts).unwrap();
+            w.write_all(&vec![b'y'; 200]).unwrap();
+            w.finish().unwrap();
+        }
+        let zip_bytes = buf.into_inner();
+
+        assert!(matches!(
+            extract_xxmi_zip_with_limits(&zip_bytes, tmp.path(), false, 100, 1024),
+            Err(BackendError::Validation(_))
+        ));
+        assert!(matches!(
+            extract_xxmi_zip_with_limits(&zip_bytes, tmp.path(), false, 300, 350),
+            Err(BackendError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn xxmi_flag_guards_release_on_drop() {
+        let rt = std::sync::Mutex::new(XxmiRuntimeState::default());
+        {
+            let _g = CheckingUpdatesGuard::try_acquire(&rt).expect("checking guard");
+            assert!(rt.lock_unpoisoned().checking_updates);
+        }
+        assert!(!rt.lock_unpoisoned().checking_updates);
+
+        {
+            let _g = BusyPackageGuard::try_acquire(&rt, XxmiPackageId::Gimi).expect("pkg guard");
+            assert_eq!(rt.lock_unpoisoned().busy_package, Some(XxmiPackageId::Gimi));
+        }
+        assert!(rt.lock_unpoisoned().busy_package.is_none());
+
+        {
+            let _g = NrmmBusyGuard::try_acquire(&rt).expect("nrmm guard");
+            assert!(rt.lock_unpoisoned().nrmm_busy);
+        }
+        assert!(!rt.lock_unpoisoned().nrmm_busy);
     }
 }
