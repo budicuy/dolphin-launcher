@@ -2384,12 +2384,17 @@ impl Render for SettingsPanel {
                     t.colors.text_secondary
                 });
             let badge = (badge_count > 0).then(|| SharedString::from(badge_count.to_string()));
+            let enter_group = if cat == SettingsCategory::LocalGame {
+                "local_game.tabs"
+            } else {
+                "settings.content"
+            };
             let item = TabItem::new(rail_id, cat.localized_label(cx))
                 .active(is_active)
                 .full_width(true)
                 .activation_mode(TabActivationMode::ImmediateOnFocus)
                 .sfx(ComponentSfxEvent::Focus)
-                .enter_content_group("settings.content")
+                .enter_content_group(enter_group)
                 .icon(icon)
                 .badge(badge)
                 .on_select(Self::bind_action(cx, move |this, _, cx| {
@@ -2498,9 +2503,14 @@ impl Render for SettingsPanel {
             content = content.child(el);
         }
 
+        let rail_right_target = if self.active_category == SettingsCategory::LocalGame {
+            "local_game.tabs"
+        } else {
+            "settings.content"
+        };
         let rail_group = FocusGroup::new("settings.rail", rail).spillover(
             FocusDirection::Right,
-            "settings.content",
+            rail_right_target,
             SpilloverPolicy::LastFocusedOrNearest,
         );
         let content_group = FocusGroup::new("settings.content", content)

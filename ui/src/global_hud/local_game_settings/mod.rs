@@ -103,6 +103,7 @@ impl SettingsPanel {
     pub fn set_local_game_tab(&mut self, tab: LocalGameTab, cx: &mut Context<Self>) {
         if self.local_game_tab != tab {
             self.local_game_tab = tab;
+            self.local_game_uninstall_prompt = None;
             self.local_game_default_proton_dropdown
                 .update(cx, |dd, cx| dd.close(cx));
             self.local_game_default_steamrt_dropdown
@@ -165,29 +166,35 @@ impl SettingsPanel {
     }
 
     /// Opens the `Proton` tab from `General`'s empty-state `Download` button and focuses the
-    /// first release action (or the active variant selector when the catalog has not loaded yet).
+    /// first release action when enabled, or the active variant selector when an operation is
+    /// running or the catalog has not loaded yet.
     fn open_proton_tab_from_general(&mut self, cx: &mut Context<Self>) {
         let variant = self.local_game_proton_tab;
         let target = {
             let overview = &self.session.read(cx).local_runtime;
+            let op_active = is_op_active(&overview.op_state);
             let first = overview.releases.get(&variant).and_then(|c| c.entries.first());
-            match first {
-                Some(rel) => {
-                    if let Some(matched) = find_matching_installed_proton(
-                        &overview.status,
-                        &rel.tag_name,
-                        &rel.display_name,
-                    ) {
-                        format!("gp_set_local_game_rm_proton_{}", matched.folder_name)
-                    } else {
-                        format!(
-                            "gp_set_local_game_inst_rel_{}_{}",
-                            variant.slug(),
-                            rel.tag_name
-                        )
+            if op_active {
+                format!("gp_set_local_game_proton_tab_{}", variant.slug())
+            } else {
+                match first {
+                    Some(rel) => {
+                        if let Some(matched) = find_matching_installed_proton(
+                            &overview.status,
+                            &rel.tag_name,
+                            &rel.display_name,
+                        ) {
+                            format!("gp_set_local_game_rm_proton_{}", matched.folder_name)
+                        } else {
+                            format!(
+                                "gp_set_local_game_inst_rel_{}_{}",
+                                variant.slug(),
+                                rel.tag_name
+                            )
+                        }
                     }
+                    None => format!("gp_set_local_game_proton_tab_{}", variant.slug()),
                 }
-                None => format!("gp_set_local_game_proton_tab_{}", variant.slug()),
             }
         };
         self.set_local_game_tab(LocalGameTab::Proton, cx);
@@ -196,15 +203,14 @@ impl SettingsPanel {
     }
 
     /// Opens the `Add-ons` tab from `General`'s empty-state `Download` button and focuses the
-    /// `steamrt4` control when deps are satisfied, or the `Add-ons` tab when `steamrt4` Install
-    /// is disabled due to missing `umu-run` / `python3`.
+    /// `steamrt4` Install button when deps are satisfied and no operation is running, or the
+    /// `Add-ons` tab when that button is disabled.
     fn open_steamrt_from_general(&mut self, cx: &mut Context<Self>) {
         let target = {
-            let status = &self.session.read(cx).local_runtime.status;
+            let overview = &self.session.read(cx).local_runtime;
+            let status = &overview.status;
             let steamrt_ready_deps = status.has_python3 && status.umu_installed;
-            if status.steamrt4_installed {
-                "gp_set_local_game_steamrt4_repair_btn"
-            } else if steamrt_ready_deps {
+            if !is_op_active(&overview.op_state) && steamrt_ready_deps {
                 "gp_set_local_game_steamrt4_btn"
             } else {
                 "gp_set_local_game_tab_addons"
@@ -1242,6 +1248,7 @@ impl SettingsPanel {
                     "settings.rail",
                     SpilloverPolicy::LastFocusedOrNearest,
                 )
+                .back_target("settings.rail")
                 .into_any_element(),
         );
 
@@ -1286,6 +1293,7 @@ impl SettingsPanel {
                     "settings.rail",
                     SpilloverPolicy::LastFocusedOrNearest,
                 )
+                .back_target("settings.rail")
                 .into_any_element(),
         );
 

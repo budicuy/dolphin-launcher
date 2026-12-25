@@ -1175,3 +1175,210 @@ fn default_tab_focus_and_2d_nav_across_underline_tabs() {
             .detach();
         });
 }
+
+#[test]
+fn rail_entry_back_to_rail_op_active_redirect_and_tab_switch_clears_confirm() {
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            let mut ov = sample_ready_overview(4);
+            ov.status.installed_protons.clear();
+            ov.status.steamrt4_installed = false;
+            ov.status.steamrt3_installed = false;
+            ov.status.recompute_readiness();
+            let backend = Arc::new(MockLocalRuntimeBackend::new(ov.clone()));
+
+            cx.spawn(async move |cx| {
+                let (win, panel, sess) = cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    init_focus_engine(cx);
+                    let lib = cx.new(|_| LibraryEntity::new());
+                    let sess = cx.new(|_| {
+                        let mut s = SessionEntity::new();
+                        s.set_local_runtime(ov);
+                        s
+                    });
+                    let mut created = None;
+                    let win = cx
+                        .open_window(test_window_options(), |_w, cx| {
+                            let e = cx.new(|cx| SettingsPanel::new(backend.clone(), lib, sess.clone(), cx));
+                            created = Some(e.clone());
+                            e
+                        })
+                        .expect("open window");
+                    let panel = created.unwrap();
+                    panel.update(cx, |p, cx| p.select_category_for_test(SettingsCategory::LocalGame, cx));
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                    (win, panel, sess)
+                });
+                let scope = FocusScopeId::from("settings_panel");
+
+                // Critical #1a: Right from settings_rail_local_game enters local_game.tabs.
+                cx.update(|cx| {
+                    let _ = cx.update_window(win.into(), |_, window, cx| {
+                        let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                            &FocusNodeId::from("settings_rail_local_game"),
+                        );
+                        let moved = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Right),
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        assert!(moved.handled, "Right from rail must enter LocalGame tabs");
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope),
+                            Some(&FocusNodeId::from("gp_set_local_game_tab_general"))
+                        );
+                    });
+                });
+
+                // Critical #1b: Back from local_game.body and local_game.tabs returns to settings.rail.
+                cx.update(|cx| {
+                    let _ = cx.update_window(win.into(), |_, window, cx| {
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Down),
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope),
+                            Some(&FocusNodeId::from("gp_set_local_game_go_proton_btn"))
+                        );
+                        let back_body = FocusEngine::dispatch_command(
+                            FocusCommand::Back,
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        assert!(back_body.handled, "Back from local_game.body must return to rail");
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope),
+                            Some(&FocusNodeId::from("settings_rail_local_game"))
+                        );
+
+                        // Enter via Activate on already-active rail item, then Back from local_game.tabs.
+                        let entered = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        assert!(entered.handled, "Enter on rail must enter LocalGame tabs");
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope),
+                            Some(&FocusNodeId::from("gp_set_local_game_tab_general"))
+                        );
+                        let back_tabs = FocusEngine::dispatch_command(
+                            FocusCommand::Back,
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        assert!(back_tabs.handled, "Back from local_game.tabs must return to rail");
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope),
+                            Some(&FocusNodeId::from("settings_rail_local_game"))
+                        );
+                    });
+                });
+
+                // Important #2: Download redirect during op_active focuses enabled tab instead of disabled button.
+                cx.update(|cx| {
+                    sess.update(cx, |s, cx| {
+                        s.local_runtime.op_state = LocalRuntimeOpState::Downloading {
+                            target: "GE-Proton".to_string(),
+                            downloaded_bytes: 100,
+                            total_bytes: Some(500),
+                            message: String::new(),
+                        };
+                        cx.notify();
+                    });
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                    let _ = cx.update_window(win.into(), |_, window, cx| {
+                        let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                            &FocusNodeId::from("gp_set_local_game_go_proton_btn"),
+                        );
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
+                    assert_eq!(panel.read(cx).local_game_tab(), LocalGameTab::Proton);
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                });
+                cx.update(|cx| {
+                    assert_eq!(
+                        cx.global::<FocusEngine>().active_node(&scope),
+                        Some(&FocusNodeId::from("gp_set_local_game_proton_tab_ge"))
+                    );
+                });
+
+                // Important #2b: SteamRT Download redirect during op_active focuses Add-ons tab.
+                cx.update(|cx| {
+                    panel.update(cx, |p, cx| p.set_local_game_tab(LocalGameTab::General, cx));
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                    let _ = cx.update_window(win.into(), |_, window, cx| {
+                        let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                            &FocusNodeId::from("gp_set_local_game_go_steamrt_btn"),
+                        );
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
+                    assert_eq!(panel.read(cx).local_game_tab(), LocalGameTab::Addons);
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                });
+                cx.update(|cx| {
+                    assert_eq!(
+                        cx.global::<FocusEngine>().active_node(&scope),
+                        Some(&FocusNodeId::from("gp_set_local_game_tab_addons"))
+                    );
+                });
+
+                // Important #3: set_local_game_tab clears orphaned local_game_uninstall_prompt.
+                cx.update(|cx| {
+                    sess.update(cx, |s, cx| {
+                        s.local_runtime.op_state = LocalRuntimeOpState::Idle;
+                        cx.notify();
+                    });
+                    panel.update(cx, |p, cx| {
+                        p.set_local_game_tab(LocalGameTab::General, cx);
+                    });
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                    let _ = cx.update_window(win.into(), |_, window, cx| {
+                        let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                            &FocusNodeId::from("gp_set_local_game_umu_uninstall_btn"),
+                        );
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
+                    assert!(panel.read(cx).has_inline_confirmation());
+                    panel.update(cx, |p, cx| p.set_local_game_tab(LocalGameTab::Addons, cx));
+                    assert!(
+                        !panel.read(cx).has_inline_confirmation(),
+                        "switching tab must clear orphaned uninstall confirmation"
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
