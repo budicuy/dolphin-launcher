@@ -148,6 +148,17 @@ impl GlobalHud {
         self.on_close_window = Some(callback);
     }
 
+    /// Sets the callback invoked when Storage row action requests opening Game Settings.
+    pub fn set_on_open_game_settings(
+        &mut self,
+        callback: std::rc::Rc<dyn Fn(String, &mut App)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_panel.update(cx, |panel, _| {
+            panel.set_on_open_game_settings(callback);
+        });
+    }
+
     /// Sets the active mode layout (`bottom_inset` for drawers).
     /// Idempotent: does not notify when unchanged.
     pub fn set_mode_layout(&mut self, is_gamepad_mode: bool, cx: &mut Context<Self>) {

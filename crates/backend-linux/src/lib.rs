@@ -531,6 +531,12 @@ impl LauncherBackend for LinuxBackend {
         self.delete_prefix_impl(prefix_name)
     }
 
+    fn refresh_storage_summary(
+        &self,
+    ) -> BackendFuture<Result<Vec<dolphin_domain::InstallStorageSummary>, BackendError>> {
+        self.refresh_storage_summary_impl()
+    }
+
     fn relocate_game_prefix(
         &self,
         install_id: &str,

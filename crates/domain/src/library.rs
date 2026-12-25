@@ -92,6 +92,16 @@ pub struct InstallDetails {
     pub has_custom_background: bool,
 }
 
+/// Live storage summary entry for an installed game or local game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallStorageSummary {
+    pub install_id: InstallId,
+    pub display_name: String,
+    pub install_path: String,
+    pub size_bytes: u64,
+    pub is_local_game: bool,
+}
+
 /// Action button state variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ButtonType {

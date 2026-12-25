@@ -219,7 +219,6 @@ pub(crate) fn settings_category_badge_count(
         | SettingsCategory::Downloads
         | SettingsCategory::Storage
         | SettingsCategory::LocalGame
-        | SettingsCategory::Prefixes
         | SettingsCategory::Xxmi
         | SettingsCategory::About => 0,
     }
@@ -357,61 +356,6 @@ impl SettingsPanel {
                     ),
             )
             .child(toggle.clone())
-            .into_any_element()
-    }
-
-    pub(super) fn render_path_row(
-        &self,
-        id: &'static str,
-        row: SettingsRow,
-        title: &'static str,
-        path_value: String,
-        is_install_dir: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = *cx.tokens();
-        self.row_container(id, row, cx, &t)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .truncate()
-                            .child(path_value),
-                    ),
-            )
-            .child(
-                Button::new(cx.tr("common.browse"))
-                    .id(format!("{id}_browse"))
-                    .tone(ButtonTone::Secondary)
-                    .size(ButtonSize::Sm)
-                    .icon(
-                        svg()
-                            .path("icons/folder.svg")
-                            .size(t.scale.icon_sm())
-                            .text_color(t.colors.text_primary),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.browse_directory(is_install_dir, cx);
-                    })),
-            )
             .into_any_element()
     }
 

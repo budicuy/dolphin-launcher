@@ -43,7 +43,6 @@
                 | SettingsCategory::Downloads
                 | SettingsCategory::Storage
                 | SettingsCategory::LocalGame
-                | SettingsCategory::Prefixes
                 | SettingsCategory::Xxmi
                 | SettingsCategory::About => 0,
             };
@@ -445,7 +444,6 @@
                             SettingsCategory::Proton,
                             SettingsCategory::LocalGame,
                             SettingsCategory::DolphinHud,
-                            SettingsCategory::Prefixes,
                             SettingsCategory::Xxmi,
                             SettingsCategory::Updates,
                             SettingsCategory::About,
@@ -466,7 +464,7 @@
                         ));
                         assert_eq!(panel.active_category(), SettingsCategory::About);
 
-                        // Step back up to Prefixes (About -> Updates -> Xxmi -> Prefixes)
+                        // Step back up to DolphinHud (About -> Updates -> Xxmi -> DolphinHud)
                         assert!(panel.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Up),
                             window,
@@ -484,18 +482,17 @@
                             window,
                             cx
                         ));
-                        assert_eq!(panel.active_category(), SettingsCategory::Prefixes);
+                        assert_eq!(panel.active_category(), SettingsCategory::DolphinHud);
 
-                        // Empty Prefixes category must stay in Rail when Right or Confirm is pressed
-                        assert!(panel.focus_rows(cx).is_empty());
-                        assert!(panel.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            window,
-                            cx
-                        ));
-                        assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
-                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
-                        assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
+                        // Storage always has the two default folder rows even with no prefixes
+                        panel.select_category(SettingsCategory::Storage, cx);
+                        assert_eq!(
+                            panel.focus_rows(cx),
+                            vec![
+                                SettingsRow::DefaultInstallDir,
+                                SettingsRow::DefaultPrefixDir,
+                            ]
+                        );
                     })
                     .expect("panel update succeeds");
                     cx.quit();
@@ -557,27 +554,23 @@
                         assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
                         assert!(!panel.is_capturing_back(cx));
 
-                        // Navigate to Prefixes, enter Content, trigger inline confirmation
-                        for _ in 0..5 {
-                            panel.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Down),
-                                window,
-                                cx,
-                            );
-                        }
-                        assert_eq!(panel.active_category(), SettingsCategory::Prefixes);
+                        // Navigate to Storage (merged Prefixes), enter Content, trigger inline confirmation
+                        panel.select_category(SettingsCategory::Storage, cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::Storage);
                         panel.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
                             window,
                             cx,
                         );
                         assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
-                        // Step from OpenGamePrefix -> DeleteGamePrefix
-                        panel.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            window,
-                            cx,
-                        );
+                        // Step from DefaultInstallDir -> DefaultPrefixDir -> OpenGamePrefix -> DeleteGamePrefix
+                        for _ in 0..3 {
+                            panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx,
+                            );
+                        }
                         panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
                         assert!(panel.has_inline_confirmation());
                         assert!(panel.is_capturing_back(cx));
@@ -644,19 +637,15 @@
                 cx.update(|cx| {
                     let (win, _) =
                         open_test_panel(cx, backend, vec![game_pfx, legacy_shared], Vec::new());
-                    win.update(cx, |panel, window, cx| {
-                        for _ in 0..6 {
-                            panel.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Down),
-                                window,
-                                cx,
-                            );
-                        }
-                        assert_eq!(panel.active_category(), SettingsCategory::Prefixes);
+                    win.update(cx, |panel, _window, cx| {
+                        panel.select_category(SettingsCategory::Storage, cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::Storage);
                         let rows = panel.focus_rows(cx);
                         assert_eq!(
                             rows,
                             vec![
+                                SettingsRow::DefaultInstallDir,
+                                SettingsRow::DefaultPrefixDir,
                                 SettingsRow::OpenGamePrefix("genshin".into()),
                                 SettingsRow::DeleteGamePrefix("genshin".into()),
                                 SettingsRow::OpenLegacyPrefix("SHARED".into()),
@@ -801,28 +790,20 @@
                 cx.update(|cx| {
                     let (win, _) = open_test_panel(cx, backend, vec![game_pfx], Vec::new());
                     win.update(cx, |panel, window, cx| {
-                        for _ in 0..6 {
+                        panel.select_category(SettingsCategory::Storage, cx);
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        // DefaultInstallDir -> DefaultPrefixDir -> OpenGamePrefix -> DeleteGamePrefix
+                        for _ in 0..3 {
                             panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
                                 cx,
                             );
                         }
-                        panel.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            window,
-                            cx,
-                        );
-                        panel.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            window,
-                            cx,
-                        );
-                        panel.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            window,
-                            cx,
-                        );
                         panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
                         panel.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
@@ -978,8 +959,8 @@
 
                 cx.update(|cx| {
                     win.update(cx, |panel, window, cx| {
-                        // Navigate rail down to Updates (8 steps from General)
-                        for _ in 0..8 {
+                        // Navigate rail down to Updates (7 steps from General)
+                        for _ in 0..7 {
                             panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -1373,7 +1354,7 @@
 
     #[test]
     fn xxmi_category_rows_gate_enable_and_update_until_downloaded_and_outdated() {
-        assert_eq!(SettingsCategory::ALL.len(), 10);
+        assert_eq!(SettingsCategory::ALL.len(), 9);
         assert!(SettingsCategory::ALL.contains(&SettingsCategory::LocalGame));
         assert!(SettingsCategory::ALL.contains(&SettingsCategory::DolphinHud));
         assert!(SettingsCategory::ALL.contains(&SettingsCategory::Xxmi));
@@ -2023,10 +2004,12 @@
                 });
                 cx.update(|cx| {
                     win.update(cx, |panel, window, cx| {
-                        panel.select_category(SettingsCategory::Prefixes, cx);
+                        panel.select_category(SettingsCategory::Storage, cx);
                         assert_eq!(
                             panel.focus_rows(cx),
                             vec![
+                                SettingsRow::DefaultInstallDir,
+                                SettingsRow::DefaultPrefixDir,
                                 SettingsRow::OpenGamePrefix("genshin".into()),
                                 SettingsRow::DeleteGamePrefix("genshin".into()),
                                 SettingsRow::OpenLegacyPrefix("SHARED".into()),
@@ -2577,3 +2560,142 @@
             .detach();
         });
     }
+
+
+#[test]
+fn storage_game_breakdown_uses_top_4_catalog_plus_local_game_without_other() {
+    use dolphin_domain::InstallStorageSummary;
+    let summaries = vec![
+        InstallStorageSummary {
+            install_id: "g1".into(),
+            display_name: "Genshin Impact".into(),
+            install_path: "/games/g1".into(),
+            size_bytes: 100,
+            is_local_game: false,
+        },
+        InstallStorageSummary {
+            install_id: "g2".into(),
+            display_name: "HSR".into(),
+            install_path: "/games/g2".into(),
+            size_bytes: 90,
+            is_local_game: false,
+        },
+        InstallStorageSummary {
+            install_id: "g3".into(),
+            display_name: "ZZZ".into(),
+            install_path: "/games/g3".into(),
+            size_bytes: 80,
+            is_local_game: false,
+        },
+        InstallStorageSummary {
+            install_id: "g4".into(),
+            display_name: "WuWa".into(),
+            install_path: "/games/g4".into(),
+            size_bytes: 70,
+            is_local_game: false,
+        },
+        InstallStorageSummary {
+            install_id: "g5".into(),
+            display_name: "GFL2".into(),
+            install_path: "/games/g5".into(),
+            size_bytes: 60,
+            is_local_game: false,
+        },
+        InstallStorageSummary {
+            install_id: "l1".into(),
+            display_name: "Indie A".into(),
+            install_path: "/local/a".into(),
+            size_bytes: 30,
+            is_local_game: true,
+        },
+        InstallStorageSummary {
+            install_id: "l2".into(),
+            display_name: "Indie B".into(),
+            install_path: "/local/b".into(),
+            size_bytes: 20,
+            is_local_game: true,
+        },
+    ];
+
+    let (total, segs) = storage::build_game_breakdown(&summaries, "Local Game");
+    assert_eq!(total, 450);
+    let labels: Vec<&str> = segs.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec!["Genshin Impact", "HSR", "ZZZ", "WuWa", "Local Game"]
+    );
+    assert_eq!(segs[4].size_bytes, 50);
+    assert!(!labels.contains(&"Lainnya"));
+    assert!(!labels.contains(&"Other"));
+}
+
+#[test]
+fn storage_game_breakdown_shows_up_to_5_catalog_when_no_local_games_exist() {
+    use dolphin_domain::InstallStorageSummary;
+    let summaries: Vec<InstallStorageSummary> = (1..=6)
+        .map(|i| InstallStorageSummary {
+            install_id: format!("g{i}"),
+            display_name: format!("Game {i}"),
+            install_path: format!("/games/g{i}"),
+            size_bytes: (100 - i * 10) as u64,
+            is_local_game: false,
+        })
+        .collect();
+
+    let (total, segs) = storage::build_game_breakdown(&summaries, "Local Game");
+    assert_eq!(total, 390);
+    assert_eq!(segs.len(), 5);
+    assert_eq!(segs[0].label, "Game 1");
+    assert_eq!(segs[4].label, "Game 5");
+}
+
+#[test]
+fn storage_prefix_breakdown_combines_legacy_prefixes() {
+    let prefixes = vec![
+        PrefixEntryInfo {
+            name: "p1".into(),
+            path: "/pfx/p1".into(),
+            size_bytes: 500,
+            is_shared: false,
+            is_legacy: false,
+            used_by_install_ids: vec![],
+            per_game_sizes: std::collections::HashMap::new(),
+        },
+        PrefixEntryInfo {
+            name: "SHARED".into(),
+            path: "/pfx/SHARED".into(),
+            size_bytes: 120,
+            is_shared: true,
+            is_legacy: true,
+            used_by_install_ids: vec![],
+            per_game_sizes: std::collections::HashMap::new(),
+        },
+        PrefixEntryInfo {
+            name: "OLD".into(),
+            path: "/pfx/OLD".into(),
+            size_bytes: 80,
+            is_shared: false,
+            is_legacy: true,
+            used_by_install_ids: vec![],
+            per_game_sizes: std::collections::HashMap::new(),
+        },
+    ];
+
+    let (total, segs) =
+        storage::build_prefix_breakdown(&prefixes, |p| p.name.clone(), "Legacy");
+    assert_eq!(total, 700);
+    assert_eq!(segs.len(), 2);
+    assert_eq!(segs[0].label, "p1");
+    assert_eq!(segs[1].label, "Legacy");
+    assert_eq!(segs[1].size_bytes, 200);
+}
+
+#[test]
+fn storage_split_size_value_unit_splits_formatted_bytes() {
+    let (num, unit) = storage::split_size_value_unit(0);
+    assert!(!num.is_empty());
+    assert!(!unit.is_empty());
+    let (num2, unit2) = storage::split_size_value_unit(556 * 1024 * 1024 * 1024);
+    assert_eq!(unit2, "GB");
+    assert!(num2.starts_with("556"));
+}

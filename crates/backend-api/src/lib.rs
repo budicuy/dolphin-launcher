@@ -11,9 +11,10 @@ use dolphin_domain::{
     AppUpdateStatus, ArtworkCandidate, ArtworkImageOption, ArtworkProviderKind, ArtworkSearchKind,
     BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, DolphinHudStatus,
     ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
-    InstallSettingPatch, LocalRuntimeOverview, LocalRuntimeSettings, NativeProtonStatus,
-    OptionalPackAction, PrefixRelocateMode, ProtonVariant, QueueCommand, ShaderCacheInfo,
-    SteamRtVariant, UninstallOptions, VerifyScope, XxmiDeleteMode, XxmiOverview, XxmiPackageId,
+    InstallSettingPatch, InstallStorageSummary, LocalRuntimeOverview, LocalRuntimeSettings,
+    NativeProtonStatus, OptionalPackAction, PrefixRelocateMode, ProtonVariant, QueueCommand,
+    ShaderCacheInfo, SteamRtVariant, UninstallOptions, VerifyScope, XxmiDeleteMode, XxmiOverview,
+    XxmiPackageId,
 };
 
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
@@ -71,6 +72,12 @@ pub trait LauncherBackend: Send + Sync {
 
     // Prefixes, Repos, Global Settings, & Utility
     fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>>;
+    /// Recomputes live installed game sizes and refreshes Wine prefix sizes.
+    fn refresh_storage_summary(
+        &self,
+    ) -> BackendFuture<Result<Vec<InstallStorageSummary>, BackendError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
     fn relocate_game_prefix(
         &self,
         _install_id: &str,

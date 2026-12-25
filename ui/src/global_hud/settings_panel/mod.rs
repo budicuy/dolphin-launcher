@@ -5,7 +5,6 @@ mod dolphin_hud;
 mod downloads;
 mod general;
 mod helpers;
-mod prefixes;
 mod proton;
 mod storage;
 mod updates;
@@ -18,7 +17,7 @@ use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    relative, svg,
+    prelude::FluentBuilder, relative, svg,
 };
 use dolphin_app_state::format_bytes_compact;
 use dolphin_backend_api::LauncherBackend;
@@ -76,7 +75,6 @@ pub enum SettingsCategory {
     Proton,
     LocalGame,
     DolphinHud,
-    Prefixes,
     Xxmi,
     Updates,
     About,
@@ -84,14 +82,13 @@ pub enum SettingsCategory {
 
 impl SettingsCategory {
     /// Ordered list of all settings categories in the left rail.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Downloads,
         Self::Storage,
         Self::Proton,
         Self::LocalGame,
         Self::DolphinHud,
-        Self::Prefixes,
         Self::Xxmi,
         Self::Updates,
         Self::About,
@@ -106,7 +103,6 @@ impl SettingsCategory {
             Self::Proton => "proton",
             Self::LocalGame => "local_game",
             Self::DolphinHud => "dolphin_hud",
-            Self::Prefixes => "prefixes",
             Self::Xxmi => "xxmi",
             Self::Updates => "updates",
             Self::About => "about",
@@ -118,11 +114,10 @@ impl SettingsCategory {
         match self {
             Self::General => "General & UI",
             Self::Downloads => "Downloads",
-            Self::Storage => "Paths & Storage",
+            Self::Storage => "Storage",
             Self::Proton => "Dolphin Proton",
             Self::LocalGame => "Configure Local Game",
             Self::DolphinHud => "Dolphin HUD",
-            Self::Prefixes => "Prefix Management",
             Self::Xxmi => "XXMI Mods",
             Self::Updates => "Launcher Updates",
             Self::About => "About",
@@ -138,7 +133,6 @@ impl SettingsCategory {
             Self::Proton => cx.tr("settings.cat_proton"),
             Self::LocalGame => cx.tr("settings.cat_local_game"),
             Self::DolphinHud => cx.tr("settings.cat_dolphin_hud"),
-            Self::Prefixes => cx.tr("settings.cat_prefixes"),
             Self::Xxmi => cx.tr("settings.cat_xxmi"),
             Self::Updates => cx.tr("settings.cat_updates"),
             Self::About => cx.tr("settings.cat_about"),
@@ -150,11 +144,10 @@ impl SettingsCategory {
         match self {
             Self::General => "Interface, audio cues, and launch behavior.",
             Self::Downloads => "Concurrent workers, bandwidth limit, and background downloads.",
-            Self::Storage => "Default game installation and Wine prefix directories.",
+            Self::Storage => "Manage default directories, installed games, and Wine prefixes.",
             Self::Proton => "Managed Wine/Proton runtime status and updates.",
             Self::LocalGame => "Manage isolated umu-run, SteamRT, Proton builds, and optional add-ons for local games.",
             Self::DolphinHud => "In-game FPS, hardware telemetry overlay, and updates.",
-            Self::Prefixes => "Shared prefix overview and per-game Wine data cleanup.",
             Self::Xxmi => "Official GitHub 3DMigoto mod loader packages and per-game toggles.",
             Self::Updates => "Update channel, startup check, and in-place launcher updates.",
             Self::About => "Project links, bug reports, game requests, and system info.",
@@ -170,7 +163,6 @@ impl SettingsCategory {
             Self::Proton => cx.tr("settings.cat_proton_desc"),
             Self::LocalGame => cx.tr("settings.cat_local_game_desc"),
             Self::DolphinHud => cx.tr("settings.cat_dolphin_hud_desc"),
-            Self::Prefixes => cx.tr("settings.cat_prefixes_desc"),
             Self::Xxmi => cx.tr("settings.cat_xxmi_desc"),
             Self::Updates => cx.tr("settings.cat_updates_desc"),
             Self::About => cx.tr("settings.cat_about_desc"),
@@ -186,7 +178,6 @@ impl SettingsCategory {
             Self::Proton => "icons/cpu.svg",
             Self::LocalGame => "icons/layers.svg",
             Self::DolphinHud => "icons/monitor.svg",
-            Self::Prefixes => "icons/layers.svg",
             Self::Xxmi => "icons/sliders.svg",
             Self::Updates => "icons/refresh.svg",
             Self::About => "icons/globe.svg",
@@ -346,6 +337,12 @@ pub struct SettingsPanel {
     hud_preview_lightbox_open: bool,
     local_game_guide_lightbox_open: bool,
     system_info_copied: bool,
+    storage_active_tab: storage::StorageActiveTab,
+    pub(super) storage_summaries: Vec<dolphin_domain::InstallStorageSummary>,
+    pub(super) storage_is_refreshing: bool,
+    pub(super) storage_open_row_menu: Option<String>,
+    pub(super) storage_confirm_uninstall_id: Option<String>,
+    pub(super) on_open_game_settings: Option<Rc<dyn Fn(String, &mut App)>>,
 }
 
 impl SettingsPanel {
@@ -644,7 +641,18 @@ impl SettingsPanel {
             hud_preview_lightbox_open: false,
             local_game_guide_lightbox_open: false,
             system_info_copied: false,
+            storage_active_tab: storage::StorageActiveTab::Games,
+            storage_summaries: Vec::new(),
+            storage_is_refreshing: false,
+            storage_open_row_menu: None,
+            storage_confirm_uninstall_id: None,
+            on_open_game_settings: None,
         }
+    }
+
+    /// Sets the callback invoked when a Storage game row requests opening Game Settings.
+    pub fn set_on_open_game_settings(&mut self, callback: Rc<dyn Fn(String, &mut App)>) {
+        self.on_open_game_settings = Some(callback);
     }
 
     /// Returns the currently selected category in the left rail.
@@ -923,10 +931,26 @@ impl SettingsPanel {
                 SettingsRow::SpeedLimit,
                 SettingsRow::AllowWhilePlaying,
             ],
-            SettingsCategory::Storage => vec![
-                SettingsRow::DefaultInstallDir,
-                SettingsRow::DefaultPrefixDir,
-            ],
+            SettingsCategory::Storage => {
+                let mut rows = vec![
+                    SettingsRow::DefaultInstallDir,
+                    SettingsRow::DefaultPrefixDir,
+                ];
+                let prefixes = &self.session.read(cx).prefixes;
+                for pfx in prefixes {
+                    if !pfx.is_legacy {
+                        rows.push(SettingsRow::OpenGamePrefix(pfx.name.clone()));
+                        rows.push(SettingsRow::DeleteGamePrefix(pfx.name.clone()));
+                    }
+                }
+                for pfx in prefixes {
+                    if pfx.is_legacy {
+                        rows.push(SettingsRow::OpenLegacyPrefix(pfx.name.clone()));
+                        rows.push(SettingsRow::DeleteLegacyPrefix(pfx.name.clone()));
+                    }
+                }
+                rows
+            }
             SettingsCategory::Proton => {
                 let sess = self.session.read(cx);
                 let op_active = Self::proton_operation_active(&sess.native_proton);
@@ -962,23 +986,6 @@ impl SettingsPanel {
                     }
                     if Self::hud_show_delete(&sess.dolphin_hud) {
                         rows.push(SettingsRow::HudDelete);
-                    }
-                }
-                rows
-            }
-            SettingsCategory::Prefixes => {
-                let prefixes = &self.session.read(cx).prefixes;
-                let mut rows = Vec::new();
-                for pfx in prefixes {
-                    if !pfx.is_legacy {
-                        rows.push(SettingsRow::OpenGamePrefix(pfx.name.clone()));
-                        rows.push(SettingsRow::DeleteGamePrefix(pfx.name.clone()));
-                    }
-                }
-                for pfx in prefixes {
-                    if pfx.is_legacy {
-                        rows.push(SettingsRow::OpenLegacyPrefix(pfx.name.clone()));
-                        rows.push(SettingsRow::DeleteLegacyPrefix(pfx.name.clone()));
                     }
                 }
                 rows
@@ -1302,10 +1309,14 @@ impl SettingsPanel {
             self.text_edit.reset();
             self.state.clear_all_delete_prompts();
             self.local_game_uninstall_prompt = None;
+            self.storage_open_row_menu = None;
+            self.storage_confirm_uninstall_id = None;
             self.inline_prompt_choice = 0;
             self.reset_content_scroll();
             if category == SettingsCategory::LocalGame {
                 self.refresh_local_runtime_overview_async(cx);
+            } else if category == SettingsCategory::Storage {
+                self.refresh_storage_summary_async(cx);
             }
         }
         self.active_zone = SettingsFocusZone::Rail;
@@ -1332,10 +1343,14 @@ impl SettingsPanel {
             self.text_edit.reset();
             self.state.clear_all_delete_prompts();
             self.local_game_uninstall_prompt = None;
+            self.storage_open_row_menu = None;
+            self.storage_confirm_uninstall_id = None;
             self.inline_prompt_choice = 0;
             self.reset_content_scroll();
             if next_cat == SettingsCategory::LocalGame {
                 self.refresh_local_runtime_overview_async(cx);
+            } else if next_cat == SettingsCategory::Storage {
+                self.refresh_storage_summary_async(cx);
             }
             cx.notify();
         }
@@ -3458,41 +3473,73 @@ impl Render for SettingsPanel {
             .border_color(t.colors.border_divider)
             .flex()
             .items_center()
+            .justify_between()
             .gap(t.scale.space_sm())
             .child(
-                svg()
-                    .path(self.active_category.icon_path())
-                    .size(t.scale.icon_md())
-                    .text_color(t.colors.accent_primary),
-            )
-            .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
+                    .items_center()
+                    .gap(t.scale.space_sm())
                     .child(
-                        div()
-                            .text_size(t.typography.lg())
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(self.active_category.localized_label(cx)),
+                        svg()
+                            .path(self.active_category.icon_path())
+                            .size(t.scale.icon_md())
+                            .text_color(t.colors.accent_primary),
                     )
                     .child(
                         div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child(self.active_category.localized_description(cx)),
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.lg())
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child(self.active_category.localized_label(cx)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child(self.active_category.localized_description(cx)),
+                            ),
                     ),
-            );
+            )
+            .when(self.active_category == SettingsCategory::Storage, |el| {
+                let refreshing = self.storage_is_refreshing;
+                let label = if refreshing {
+                    cx.tr("settings.storage_refreshing")
+                } else {
+                    cx.tr("settings.storage_refresh")
+                };
+                el.child(
+                    Button::new(label)
+                        .id("gp_st_refresh_btn")
+                        .tone(ButtonTone::Secondary)
+                        .size(ButtonSize::Sm)
+                        .disabled(refreshing)
+                        .icon(
+                            svg()
+                                .path("icons/refresh.svg")
+                                .size(t.scale.icon_sm())
+                                .text_color(t.colors.text_primary),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_storage_summary_async(cx);
+                        })),
+                )
+            });
 
         let category_rows = match self.active_category {
             SettingsCategory::General => self.render_general_category(&t, cx),
             SettingsCategory::Downloads => self.render_downloads_category(&t, cx),
-            SettingsCategory::Storage => self.render_storage_category(cx),
+            SettingsCategory::Storage => self.render_storage_category(&t, cx),
             SettingsCategory::Proton => self.render_proton_category(&t, cx),
             SettingsCategory::LocalGame => self.render_local_game_category(&t, cx),
             SettingsCategory::DolphinHud => self.render_dolphin_hud_category(&t, cx),
-            SettingsCategory::Prefixes => self.render_prefixes_category(&t, cx),
             SettingsCategory::Xxmi => self.render_xxmi_category(&t, cx),
             SettingsCategory::Updates => self.render_updates_category(&t, cx),
             SettingsCategory::About => self.render_about_category(&t, cx),

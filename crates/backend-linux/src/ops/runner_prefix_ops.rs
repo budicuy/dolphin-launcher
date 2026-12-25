@@ -137,6 +137,64 @@ pub(crate) fn try_migrate_legacy_shader_cache(
 }
 
 impl LinuxBackend {
+    pub(crate) fn refresh_storage_summary_impl(
+        &self,
+    ) -> BackendFuture<Result<Vec<dolphin_domain::InstallStorageSummary>, BackendError>> {
+        self.bridge(move |inner| async move {
+            let installs = {
+                let guard = inner.schema.lock_unpoisoned();
+                guard.installs.clone()
+            };
+
+            let mut summaries = Vec::with_capacity(installs.len());
+            let mut size_updates = Vec::new();
+            for inst in installs {
+                let path = PathBuf::from(&inst.install_path);
+                let size_bytes = if !inst.install_path.trim().is_empty() && path.exists() {
+                    let path_for_size = path.clone();
+                    tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&path_for_size))
+                        .await
+                        .unwrap_or(inst.installed_size_bytes)
+                } else {
+                    0
+                };
+                if size_bytes != inst.installed_size_bytes {
+                    size_updates.push((inst.id.clone(), size_bytes));
+                }
+                summaries.push(dolphin_domain::InstallStorageSummary {
+                    install_id: inst.id,
+                    display_name: inst.display_name,
+                    install_path: inst.install_path,
+                    size_bytes,
+                    is_local_game: inst.is_local_game,
+                });
+            }
+
+            let dirs = inner.config.dirs.clone();
+            let schema_snapshot = {
+                let mut guard = inner.schema.lock_unpoisoned();
+                for (id, size_bytes) in size_updates {
+                    if let Some(target) = guard.installs.iter_mut().find(|i| i.id == id) {
+                        target.installed_size_bytes = size_bytes;
+                    }
+                }
+                guard.clone()
+            };
+            let prefixes =
+                tokio::task::spawn_blocking(move || list_prefixes_for_schema(&dirs, &schema_snapshot))
+                    .await
+                    .unwrap_or_default();
+            inner.emit(BackendEvent::PrefixesUpdated(prefixes));
+
+            summaries.sort_by(|a, b| {
+                b.size_bytes
+                    .cmp(&a.size_bytes)
+                    .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+            });
+            Ok(summaries)
+        })
+    }
+
     pub(crate) fn delete_prefix_impl(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>> {
         let prefix_name = prefix_name.trim().to_string();
         self.bridge(move |inner| async move {

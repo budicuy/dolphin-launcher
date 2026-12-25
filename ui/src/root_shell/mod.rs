@@ -257,6 +257,19 @@ impl RootShell {
                 cx,
             );
             hud.set_mode_layout(displayed_gamepad_mode, cx);
+            let nav_for_game_settings = navigation.clone();
+            hud.set_on_open_game_settings(
+                std::rc::Rc::new(move |install_id, cx| {
+                    NavigationEntity::update_and_notify(&nav_for_game_settings, cx, |nav| {
+                        nav.dismiss_top_layer();
+                        nav.open_popup(ActivePopup::GameSettings {
+                            install_id,
+                            initial_tab: dolphin_domain::GameSettingTab::Launch,
+                        });
+                    });
+                }),
+                cx,
+            );
             hud
         });
         cx.observe(&global_hud, |_, _, cx| cx.notify()).detach();
