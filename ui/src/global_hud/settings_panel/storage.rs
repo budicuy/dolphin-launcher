@@ -634,6 +634,9 @@ impl SettingsPanel {
                 })
             })
             .on_click(cx.listener(move |this, _, _, cx| {
+                if this.storage_active_tab != target_tab {
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Focus);
+                }
                 this.storage_active_tab = target_tab;
                 this.storage_open_row_menu = None;
                 this.storage_menu_index = 0;
@@ -876,10 +879,12 @@ impl SettingsPanel {
                 if this.storage_open_row_menu.as_deref() == Some(menu_key_toggle.as_str()) {
                     this.storage_open_row_menu = None;
                     this.storage_menu_index = 0;
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Back);
                 } else {
                     this.storage_open_row_menu = Some(menu_key_toggle.clone());
                     this.storage_menu_index = 0;
                     window.focus(&this.storage_menu_focus_handle, cx);
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::MenuOpen);
                 }
                 cx.notify();
             }));

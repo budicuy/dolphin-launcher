@@ -279,8 +279,15 @@ impl SetupScreen {
                 cx.notify();
                 true
             }
-            GamepadCommand::Back => self.exit_text_edit(window, cx),
+            GamepadCommand::Back => {
+                let exited = self.exit_text_edit(window, cx);
+                if exited {
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Back);
+                }
+                exited
+            }
             GamepadCommand::Submit => {
+                crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
                 self.submit_setup(cx);
                 true
             }
@@ -288,8 +295,12 @@ impl SetupScreen {
                 if self.is_editing_text(window, cx) {
                     return false;
                 }
-                self.focused_target_idx =
-                    Some(next_setup_focus_target(self.focused_target_idx, dir));
+                let prev = self.focused_target_idx;
+                let next = next_setup_focus_target(self.focused_target_idx, dir);
+                self.focused_target_idx = Some(next);
+                if prev != Some(next) {
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Focus);
+                }
                 cx.notify();
                 true
             }
@@ -300,12 +311,14 @@ impl SetupScreen {
                 let targets = setup_focus_targets();
                 let Some(idx) = self.focused_target_idx else {
                     self.focused_target_idx = Some(INITIAL_SETUP_FOCUS_IDX);
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Focus);
                     cx.notify();
                     return true;
                 };
                 let Some(target) = targets.get(idx).copied() else {
                     return false;
                 };
+                crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
                 match target {
                     SetupFocusTarget::InstallDirText => {
                         self.edit_state.enter();

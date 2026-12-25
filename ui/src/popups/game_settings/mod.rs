@@ -1334,7 +1334,9 @@ impl Render for GameSettingsModal {
                     t.colors.text_muted
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Move);
+                    if this.ctrl.active_tab != tab {
+                        crate::play_ui_sfx(cx, UiSfxKind::MenuOpen);
+                    }
                     this.flush_auto_save(cx);
                     this.ctrl.select_tab(tab);
                     this.gamepad_focus = Some(SettingsFocusTarget::Tab(tab));
@@ -1366,7 +1368,9 @@ impl Render for GameSettingsModal {
                 })
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "enter" || event.keystroke.key == "space" {
-                        crate::play_ui_sfx(cx, UiSfxKind::Move);
+                        if this.ctrl.active_tab != tab {
+                            crate::play_ui_sfx(cx, UiSfxKind::MenuOpen);
+                        }
                         this.ctrl.select_tab(tab);
                         if tab == GameSettingTab::Shader {
                             this.refresh_shader_cache_info(cx);
@@ -1374,7 +1378,7 @@ impl Render for GameSettingsModal {
                         cx.notify();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "right" {
-                        crate::play_ui_sfx(cx, UiSfxKind::Move);
+                        crate::play_ui_sfx(cx, UiSfxKind::Focus);
                         let is_local = this.is_active_local_game(cx);
                         let tabs = game_setting_tabs_for(is_local);
                         let next_tab = this.ctrl.step_tab_for(false, is_local);
@@ -1390,7 +1394,7 @@ impl Render for GameSettingsModal {
                         cx.notify();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "left" {
-                        crate::play_ui_sfx(cx, UiSfxKind::Move);
+                        crate::play_ui_sfx(cx, UiSfxKind::Focus);
                         let is_local = this.is_active_local_game(cx);
                         let tabs = game_setting_tabs_for(is_local);
                         let prev_tab = this.ctrl.step_tab_for(true, is_local);
