@@ -156,7 +156,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
                 .min(self.items.len().saturating_sub(1));
             self.scroll_handle
                 .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
-            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::MenuOpen);
+            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
         } else {
             self.menu_bounds.set(None);
             crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
@@ -176,7 +176,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
         self.scroll_handle
             .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
         if !was_open {
-            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::MenuOpen);
+            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
         }
         cx.notify();
     }

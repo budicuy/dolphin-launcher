@@ -1331,7 +1331,7 @@ impl Render for GameSettingsModal {
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.ctrl.active_tab != tab {
-                        crate::play_ui_sfx(cx, UiSfxKind::MenuOpen);
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     }
                     this.flush_auto_save(cx);
                     this.ctrl.select_tab(tab);
@@ -1365,7 +1365,7 @@ impl Render for GameSettingsModal {
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "enter" || event.keystroke.key == "space" {
                         if this.ctrl.active_tab != tab {
-                            crate::play_ui_sfx(cx, UiSfxKind::MenuOpen);
+                            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         }
                         this.ctrl.select_tab(tab);
                         if tab == GameSettingTab::Shader {

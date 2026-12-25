@@ -635,7 +635,7 @@ impl SettingsPanel {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.storage_active_tab != target_tab {
-                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Focus);
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
                 }
                 this.storage_active_tab = target_tab;
                 this.storage_open_row_menu = None;
@@ -884,7 +884,7 @@ impl SettingsPanel {
                     this.storage_open_row_menu = Some(menu_key_toggle.clone());
                     this.storage_menu_index = 0;
                     window.focus(&this.storage_menu_focus_handle, cx);
-                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::MenuOpen);
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
                 }
                 cx.notify();
             }));

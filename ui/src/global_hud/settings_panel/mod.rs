@@ -2006,9 +2006,6 @@ impl SettingsPanel {
                 self.refresh_storage_summary_async(cx);
             }
             SettingsRow::StorageGamesCard => {
-                if self.storage_active_tab != storage::StorageActiveTab::Games {
-                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Focus);
-                }
                 self.storage_active_tab = storage::StorageActiveTab::Games;
                 self.storage_open_row_menu = None;
                 self.storage_menu_index = 0;
@@ -2016,9 +2013,6 @@ impl SettingsPanel {
                 self.state.clear_all_delete_prompts();
             }
             SettingsRow::StoragePrefixesCard => {
-                if self.storage_active_tab != storage::StorageActiveTab::Prefixes {
-                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Focus);
-                }
                 self.storage_active_tab = storage::StorageActiveTab::Prefixes;
                 self.storage_open_row_menu = None;
                 self.storage_menu_index = 0;
@@ -2038,7 +2032,7 @@ impl SettingsPanel {
                     crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Back);
                 } else {
                     self.storage_open_row_menu = Some(key);
-                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::MenuOpen);
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
                 }
                 self.storage_menu_index = 0;
             }
@@ -2050,7 +2044,7 @@ impl SettingsPanel {
                     crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Back);
                 } else {
                     self.storage_open_row_menu = Some(key);
-                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::MenuOpen);
+                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
                 }
                 self.storage_menu_index = 0;
             }
@@ -3664,7 +3658,7 @@ impl Render for SettingsPanel {
             item = item
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.active_category != cat {
-                        crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::MenuOpen);
+                        crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
                     }
                     this.select_category(cat, cx);
                 }))

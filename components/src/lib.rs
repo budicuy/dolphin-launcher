@@ -357,13 +357,13 @@ mod tests {
                         assert_eq!(
                             take_events(),
                             vec![
-                                ComponentSfxEvent::MenuOpen,
+                                ComponentSfxEvent::Confirm,
                                 ComponentSfxEvent::Focus,
                                 ComponentSfxEvent::Confirm,
-                                ComponentSfxEvent::MenuOpen,
+                                ComponentSfxEvent::Confirm,
                                 ComponentSfxEvent::Back,
-                                ComponentSfxEvent::MenuOpen,
-                                ComponentSfxEvent::MenuOpen,
+                                ComponentSfxEvent::Confirm,
+                                ComponentSfxEvent::Confirm,
                                 ComponentSfxEvent::Back,
                             ]
                         );
