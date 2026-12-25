@@ -12,18 +12,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Automatic game compatibility rules:** Dolphin Launcher now checks for updated per-game compatibility rules and launch defaults in the background (with offline fallback), updating the **Launch** tab automatically while keeping your manual settings intact.
 - **Full support for 20 languages:** Expanded built-in translations across East Asia, Southeast Asia, South Asia, Europe, and Latin America — including English, Indonesian, Malay, Filipino, Vietnamese, Thai, Simplified & Traditional Chinese, Japanese, Korean, Hindi, Bengali, German, French, Spanish, Brazilian Portuguese, Italian, Polish, Russian, and Turkish — with automatic system language detection.
 - **Skip Official Launcher toggle for *Neverness to Everness*:** Added a **Skip Official Launcher** toggle in **Game Settings → Launch** (enabled by default). When enabled, the official launcher stays hidden in the background and automatically starts the game once ready. Turn it off whenever you want to open the official launcher directly, such as to change compatibility or account settings.
+- **Unified Storage screen:** Combined Storage and Prefix Management into a single **Settings → Storage** page with two summary cards for installed games and prefixes, default folder paths, game icons, full prefix paths, and a `⋯` action menu for every item.
+- **More consistent UI sound effects:** Added sound feedback across toggles, dropdowns, action menus, tabs, setup screens, and keyboard/controller controls, tuned to blend seamlessly with the existing launcher sounds.
+- **Install folder Change button:** Added a **Change** button for the game installation directory in **Game Settings → Manage** so you can update moved game folders easily.
+- **Full keyboard & controller navigation:** Added smooth keyboard and gamepad support inside **Storage** and **Game Settings**, including full access to per-game settings in Gamepad Mode.
 
 ### Changed
 - **Faster installations with live extraction progress:** Proton builds, Steam Linux Runtime, add-ons, and launcher updates now extract faster and display live extraction progress bars.
 - **Lighter release binary & daily diagnostic logs:** Reduced the release package size while keeping full performance and all built-in assets intact, and added automatic daily rotating launcher logs for easier troubleshooting.
 - **Smarter launch defaults:** Your manual **Graphics API** (including **Auto**), **Wayland**, and launch argument choices always take priority over updated remote rules.
 - **Simplified launch settings for *Neverness to Everness*:** Removed the **Graphics API** dropdown for *Neverness to Everness*, since DirectX compatibility is managed directly inside the game's official launcher settings.
+- **Consistent dropdowns & menus:** Unified all dropdowns and `⋯` menus so they behave the same way — pressing `Esc` or clicking outside always closes them cleanly, and menus near the bottom flip upward instead of getting cut off.
+- **Cleaner focus highlights & layout:** Updated keyboard/controller focus highlights so glows no longer bleed into card content, widened the **Graphics API** and **Shader Cache** dropdowns, and simplified prefix controls in **Game Settings → Manage** to **Open Folder** and **Change**.
 
 ### Fixed
 - **Proton-Wineland & runtime archive extraction:** Fixed installation failures on archives containing system symlinks (such as `/etc/drirc`) and resolved progress bars that stayed stalled while extracting.
 - **Neverness to Everness (`NTE`) launch reliability & language:** Fixed quest resource download errors (**Error Code: 1,000**) and startup instability caused by launching before resource checks finished, ensured relaunching works even when the official launcher stays idle in the background, and ensured the game defaults to English instead of falling back to Chinese on unsupported system locales.
 - **Dropdown scrolling & scrollbar:** Fixed scrolling inside dropdown menus from also scrolling the page behind them, added a visible scrollbar for long lists, and kept long option labels neatly truncated.
 - **Uninstall prompts & cache notices:** Removed the duplicate confirmation question when uninstalling local runtime components (SteamRT, Proton, add-ons) and removed the stale offline/rate-limit notice banner.
+- **GitHub rate-limit errors:** Fixed update check failures caused by rate limits in **XXMI Mods** and **Launcher Updates**.
 
 ## [0.17.0] - 2026-12-23
 

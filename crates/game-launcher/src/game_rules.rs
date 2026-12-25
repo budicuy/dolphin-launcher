@@ -1,4 +1,17 @@
 //! Unified catalog game compatibility rules (single source of truth for direct & XXMI launches).
+//!
+//! Intended flow & precedence contract:
+//! - Rules are fetched from the `budicuy/dolphin-proton` `rules-dist/bundle.json` feed
+//!   (falling back to `embedded_rules.json` offline) and supply compatibility defaults only.
+//! - User overrides always take precedence over remote/embedded rules (`User > Rule`).
+//! - Rules intentionally set or unset `STEAM_COMPAT_APP_ID`, `SteamAppId`, and `SteamGameId`
+//!   (for example, `wuwa` sets them while `nte` unsets them), so never block `STEAM_COMPAT_*`
+//!   as a wildcard.
+//! - Do not misread this design as forbidding rule overrides altogether; when hardening `env`
+//!   validation, restrict only malformed keys and launcher path/OS contract vars (`PATH`,
+//!   `LD_PRELOAD`, `LD_LIBRARY_PATH`, `WINEPREFIX`, `WINEARCH`, `WINEDLLPATH`,
+//!   `STEAM_COMPAT_DATA_PATH`, `STEAM_COMPAT_INSTALL_PATH`, `STEAM_COMPAT_TOOL_PATHS`,
+//!   `STEAM_COMPAT_SHADER_PATH`, `DOLPHIN_SESSION_ID`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
@@ -234,6 +247,10 @@ fn validate_and_convert_delta(
         }
     }
 
+    // Note: `env` is not yet validated here (unlike `unset_env` below). If adding validation,
+    // keep `STEAM_COMPAT_APP_ID`, `SteamAppId`, `SteamGameId`, `WINE_*`, `PROTON_*`, `DXVK_*`,
+    // `VKD3D_*`, `DOLPHIN_PROTON_*`, and locale vars allowed — only reject malformed keys
+    // (empty, `=`, `\0`) and launcher path/OS contract keys listed in the module header.
     for (idx, key) in unset_env.iter().enumerate() {
         let trimmed = key.trim();
         if trimmed.is_empty() || trimmed.contains('=') || trimmed.contains('\0') {
@@ -476,6 +493,10 @@ fn append_wine_dll_override(env_map: &mut BTreeMap<String, String>, entry: &str)
 
 /// Applies `eval` into `env_map` preserving `User > Rule` precedence and returns
 /// the effective `env_remove` list (skipping keys explicitly set by the user).
+///
+/// By design, remote/embedded `dolphin-proton` rules only fill gaps via `or_insert_with`;
+/// explicit user env vars (and either `DOLPHIN_PROTON_{FORCE,NO}_STEAM_SHIM` override)
+/// always win over rules.
 ///
 /// Always injects `DOLPHIN_PROTON_NO_RULES=1` if absent so older `dolphin-proton`
 /// builds (<= v0.2.4) do not re-apply legacy in-runner rules.
