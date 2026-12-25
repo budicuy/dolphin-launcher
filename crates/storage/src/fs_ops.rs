@@ -173,29 +173,78 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 /// to a user subdirectory, rather than root `/`, `$HOME`, system folders, symlinks,
 /// or shallow mount points.
 ///
-/// User-owned subtrees under `/home`, `/media`, `/mnt`, `/opt`, and `/tmp` remain allowed
-/// so valid game folders and temporary test directories are never blocked.
+/// Trailing slashes are trimmed before calling `symlink_metadata` so POSIX `lstat`
+/// cannot dereference symlinked targets. The deepest existing ancestor is also
+/// canonicalized so children beneath symlinked system roots (e.g.
+/// `/tmp/etc-link/subdir`) are rejected while legitimate user symlinks to user-owned
+/// directories (e.g. `/home/user/Games -> /mnt/hdd/Games`) remain allowed.
 pub fn is_safe_user_subdir_for_removal(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     if raw.trim().is_empty() {
         return false;
     }
 
+    // Strip trailing separators so POSIX lstat inspects the symlink itself instead
+    // of dereferencing it into its target directory.
+    let trimmed_raw = raw.trim_end_matches(std::path::is_separator);
+    let lstat_path = if trimmed_raw.is_empty() {
+        Path::new("/")
+    } else {
+        Path::new(trimmed_raw)
+    };
+
     // Reject an existing symlink at the target itself without blocking nonexistent paths.
-    if let Ok(meta) = fs::symlink_metadata(path)
+    if let Ok(meta) = fs::symlink_metadata(lstat_path)
         && meta.file_type().is_symlink()
     {
         return false;
     }
 
-    let normalized = normalize_path(path);
+    let normalized = normalize_path(lstat_path);
+    if is_blocked_removal_candidate(&normalized) {
+        return false;
+    }
+
+    // Also evaluate the deepest existing canonical ancestor so symlinked parent
+    // directories pointing into OS system roots cannot bypass SYSTEM_PREFIX_ROOTS.
+    let resolved = canonicalize_with_nonexistent_tail(&normalized);
+    !(resolved != normalized && is_blocked_removal_candidate(&resolved))
+}
+
+fn canonicalize_with_nonexistent_tail(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    let mut tail = Vec::new();
+    while !current.exists() {
+        let Some(name) = current.file_name() else {
+            return path.to_path_buf();
+        };
+        tail.push(name.to_os_string());
+        if !current.pop() {
+            return path.to_path_buf();
+        }
+    }
+    let Ok(mut resolved) = fs::canonicalize(&current) else {
+        return path.to_path_buf();
+    };
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    resolved
+}
+
+fn is_blocked_removal_candidate(normalized: &Path) -> bool {
     let norm_str = normalized.to_string_lossy();
 
-    // 1. Exact Home folder match
+    // 1. Exact Home folder match (both lexical and canonical forms).
     if let Ok(home) = std::env::var("HOME") {
         let norm_home = normalize_path(Path::new(&home));
         if normalized == norm_home {
-            return false;
+            return true;
+        }
+        if let Ok(canon_home) = fs::canonicalize(&norm_home)
+            && normalized == canon_home
+        {
+            return true;
         }
     }
 
@@ -206,7 +255,7 @@ pub fn is_safe_user_subdir_for_removal(path: &Path) -> bool {
     ];
     for root in SYSTEM_PREFIX_ROOTS {
         if normalized.starts_with(root) {
-            return false;
+            return true;
         }
     }
 
@@ -214,13 +263,12 @@ pub fn is_safe_user_subdir_for_removal(path: &Path) -> bool {
     const EXACT_ONLY_ROOTS: &[&str] = &["/", "/home", "/media", "/mnt", "/opt", "/tmp"];
     for root in EXACT_ONLY_ROOTS {
         if norm_str == *root {
-            return false;
+            return true;
         }
     }
 
     // 4. Must be at least 3 components deep (e.g. /home/user/games -> root, home, user, games = 4)
-    let component_count = normalized.components().count();
-    component_count > 2
+    normalized.components().count() <= 2
 }
 
 /// Recursively copies a directory tree from `src` to `dst`, preserving symlinks on Unix.

@@ -325,13 +325,17 @@ fn extract_release_sections(html: &str) -> Vec<&str> {
             break;
         };
         let open_tag = &from_sec[..tag_end];
-        let Some(close_rel) = from_sec.find("</section>") else {
-            break;
-        };
         if open_tag.contains("aria-labelledby=") && open_tag.contains("id=\"release-") {
+            let Some(close_rel) = from_sec.find("</section>") else {
+                break;
+            };
             sections.push(&from_sec[..close_rel]);
+            rest = &from_sec[close_rel + "</section>".len()..];
+        } else {
+            // Advance past only the opening tag so non-release wrapper <section>
+            // elements never skip nested release blocks.
+            rest = &from_sec[tag_end + 1..];
         }
-        rest = &from_sec[close_rel + "</section>".len()..];
     }
     sections
 }
@@ -632,6 +636,25 @@ mod tests {
             .await
             .expect_err("oversized HTML must fail");
         assert!(err.contains("exceeds max size"));
+    }
+
+    #[test]
+    fn parse_releases_from_web_html_finds_release_section_inside_outer_section() {
+        let html = r#"
+        <html><body>
+          <section class="releases-wrapper">
+            <section aria-labelledby="hd-1" id="release-1">
+              <a href="/budicuy/dolphin-launcher/releases/tag/v1.2.3">v1.2.3</a>
+              <relative-time datetime="2026-12-20T00:00:00Z">Dec 20, 2026</relative-time>
+              <div class="markdown-body"><p>Nested release note</p></div>
+            </section>
+          </section>
+        </body></html>
+        "#;
+        let entries = parse_releases_from_web_html(html, LAUNCHER_RELEASES_WEB).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].version, "v1.2.3");
+        assert!(entries[0].body.contains("Nested release note"));
     }
 
     #[tokio::test]

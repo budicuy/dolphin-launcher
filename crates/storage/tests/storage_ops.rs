@@ -93,6 +93,21 @@ fn test_is_safe_user_subdir_for_removal() {
         let link = tmp.path().join("etc-link");
         std::os::unix::fs::symlink("/etc", &link).expect("symlink");
         assert!(!is_safe_user_subdir_for_removal(&link));
+
+        // Trailing slash on symlink target must still be rejected.
+        let link_with_slash = Path::new(&format!("{}/", link.display())).to_path_buf();
+        assert!(!is_safe_user_subdir_for_removal(&link_with_slash));
+
+        // Child beneath a symlink pointing to a system root must be rejected.
+        assert!(!is_safe_user_subdir_for_removal(&link.join("systemd")));
+        assert!(!is_safe_user_subdir_for_removal(&link.join("nonexistent-subdir")));
+
+        // Legitimate user symlink to a user-owned data directory stays allowed for children.
+        let real_games = tmp.path().join("real-games");
+        fs::create_dir_all(&real_games).expect("create real games dir");
+        let games_link = tmp.path().join("games-link");
+        std::os::unix::fs::symlink(&real_games, &games_link).expect("symlink games");
+        assert!(is_safe_user_subdir_for_removal(&games_link.join("genshin")));
     }
 }
 
