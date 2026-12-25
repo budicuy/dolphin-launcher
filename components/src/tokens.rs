@@ -11,10 +11,10 @@ pub struct RootPalette;
 impl RootPalette {
     // Deep Obsidian Neutral Surfaces
     pub const SURFACE_950: Hsla = gpui::hsla(0.66, 0.24, 0.05, 1.0);
-    pub const SURFACE_900: Hsla = gpui::hsla(0.66, 0.20, 0.08, 0.94);
-    pub const SURFACE_850: Hsla = gpui::hsla(0.66, 0.18, 0.11, 0.88);
-    pub const SURFACE_800: Hsla = gpui::hsla(0.66, 0.16, 0.15, 0.92);
-    pub const SURFACE_750: Hsla = gpui::hsla(0.66, 0.14, 0.19, 0.96);
+    pub const SURFACE_900: Hsla = gpui::hsla(0.66, 0.20, 0.08, 1.0);
+    pub const SURFACE_850: Hsla = gpui::hsla(0.66, 0.18, 0.11, 1.0);
+    pub const SURFACE_800: Hsla = gpui::hsla(0.66, 0.16, 0.15, 1.0);
+    pub const SURFACE_750: Hsla = gpui::hsla(0.66, 0.14, 0.19, 1.0);
     pub const SURFACE_700: Hsla = gpui::hsla(0.66, 0.13, 0.25, 1.0);
 
     // Ink / Text Neutrals
@@ -244,8 +244,8 @@ impl ColorTokens {
             bg_surface_elevated: RootPalette::SURFACE_750,
             bg_modal: RootPalette::SURFACE_900,
             bg_tooltip: RootPalette::SURFACE_750,
-            bg_input: with_alpha(RootPalette::SURFACE_950, 0.85),
-            bg_input_disabled: with_alpha(RootPalette::SURFACE_900, 0.55),
+            bg_input: RootPalette::SURFACE_950,
+            bg_input_disabled: RootPalette::SURFACE_900,
             bg_overlay_dim: RootPalette::OVERLAY_DIM,
             bg_drawer_backdrop: RootPalette::OVERLAY_DRAWER_BACKDROP,
             bg_hero_scrim: RootPalette::OVERLAY_HERO_SCRIM,
@@ -1439,6 +1439,20 @@ mod tests {
         assert!(shadows[0].blur_radius > gpui::px(0.0));
         assert!(!shadows[0].inset);
         assert_eq!(t.colors.border_focus, RootPalette::INK_50);
+    }
+
+    #[test]
+    fn core_surface_and_input_tokens_are_opaque_for_focus_glow() {
+        let t = DesignTokens::default();
+        assert_eq!(t.colors.bg_canvas.alpha, 1.0);
+        assert_eq!(t.colors.bg_sidebar.alpha, 1.0);
+        assert_eq!(t.colors.bg_surface.alpha, 1.0);
+        assert_eq!(t.colors.bg_surface_hover.alpha, 1.0);
+        assert_eq!(t.colors.bg_surface_elevated.alpha, 1.0);
+        assert_eq!(t.colors.bg_modal.alpha, 1.0);
+        assert_eq!(t.colors.bg_tooltip.alpha, 1.0);
+        assert_eq!(t.colors.bg_input.alpha, 1.0);
+        assert_eq!(t.colors.bg_input_disabled.alpha, 1.0);
     }
 
     #[test]

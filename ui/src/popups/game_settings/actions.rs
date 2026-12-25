@@ -633,7 +633,10 @@ impl GameSettingsModal {
             } else {
                 t.colors.transparent
             })
-            .when(focused, |d| d.shadow(crate::gamepad::focus_glow_shadow(t)))
+            .when(focused, |d| {
+                d.bg(t.colors.bg_surface)
+                    .shadow(crate::gamepad::focus_glow_shadow(t))
+            })
             .on_prepaint(move |info, _window, _cx| {
                 record_focus_bounds(&bounds_map, target, info.bounds);
             })

@@ -668,6 +668,8 @@ pub fn render_detail_view(
                             .rounded(t.radius.full)
                             .bg(if is_active {
                                 t.colors.bg_surface_elevated
+                            } else if is_tab_focused {
+                                t.colors.bg_surface
                             } else {
                                 t.colors.transparent
                             })

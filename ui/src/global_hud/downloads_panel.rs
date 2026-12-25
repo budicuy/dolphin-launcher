@@ -279,7 +279,7 @@ impl DownloadsPanel {
                 t.colors.transparent
             });
         if focused {
-            wrap = wrap.shadow(focus_glow_shadow(t));
+            wrap = wrap.bg(t.colors.bg_surface).shadow(focus_glow_shadow(t));
         }
         wrap.on_prepaint(move |info, _, _| {
             record_focus_bounds(&map, target.clone(), info.bounds);

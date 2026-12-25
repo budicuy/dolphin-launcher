@@ -538,7 +538,9 @@ impl Render for SetupScreen {
                             } else {
                                 t.colors.transparent
                             })
-                            .when(continue_focused, |s| s.shadow(focus_glow_shadow(&t)))
+                            .when(continue_focused, |s| {
+                                s.bg(t.colors.bg_surface).shadow(focus_glow_shadow(&t))
+                            })
                             .child(
                                 Button::primary(if self.submitting {
                                     cx.tr("setup.starting_ellipsis")

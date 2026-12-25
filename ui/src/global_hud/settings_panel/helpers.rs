@@ -670,7 +670,7 @@ impl SettingsPanel {
                 t.colors.transparent
             });
         if focused {
-            wrap = wrap.shadow(focus_glow_shadow(t));
+            wrap = wrap.bg(t.colors.bg_surface).shadow(focus_glow_shadow(t));
         }
         wrap
     }

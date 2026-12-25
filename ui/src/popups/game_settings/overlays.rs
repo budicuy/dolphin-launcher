@@ -66,7 +66,10 @@ fn focus_ring_button(btn: impl IntoElement, focused: bool, t: &DesignTokens) -> 
         } else {
             t.colors.transparent
         })
-        .when(focused, |d| d.shadow(crate::gamepad::focus_glow_shadow(t)))
+        .when(focused, |d| {
+            d.bg(t.colors.bg_surface)
+                .shadow(crate::gamepad::focus_glow_shadow(t))
+        })
         .child(btn)
 }
 

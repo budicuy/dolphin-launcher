@@ -1357,7 +1357,8 @@ impl Render for GameSettingsModal {
                     t.colors.transparent
                 })
                 .when(is_tab_focused, |d| {
-                    d.shadow(crate::gamepad::focus_glow_shadow(&t))
+                    d.bg(t.colors.bg_surface)
+                        .shadow(crate::gamepad::focus_glow_shadow(&t))
                 })
                 .on_prepaint(move |info, _window, _cx| {
                     record_focus_bounds(&tab_bounds_map, SettingsFocusTarget::Tab(tab), info.bounds);
@@ -1476,7 +1477,8 @@ impl Render for GameSettingsModal {
                             t.colors.transparent
                         })
                         .when(close_gp_focused, |d| {
-                            d.shadow(crate::gamepad::focus_glow_shadow(&t))
+                            d.bg(t.colors.bg_surface)
+                                .shadow(crate::gamepad::focus_glow_shadow(&t))
                         })
                         .on_prepaint(move |info, _window, _cx| {
                             record_focus_bounds(

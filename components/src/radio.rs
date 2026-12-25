@@ -99,7 +99,7 @@ impl RenderOnce for RadioItem {
         let row_bg = if selected {
             t.colors.bg_surface_elevated
         } else {
-            t.colors.transparent
+            t.colors.bg_surface
         };
         let circle_border = if selected {
             t.colors.accent_primary

@@ -1260,6 +1260,7 @@ impl Render for LibraryView {
 
             if focused {
                 pill = pill
+                    .bg(t.colors.bg_surface)
                     .border_2()
                     .border_color(t.colors.border_focus)
                     .shadow(focus_glow_shadow(&t));
@@ -1314,7 +1315,9 @@ impl Render for LibraryView {
             })
             .child(add_local_btn);
         if add_local_focused {
-            add_local_wrap = add_local_wrap.shadow(focus_glow_shadow(&t));
+            add_local_wrap = add_local_wrap
+                .bg(t.colors.bg_surface)
+                .shadow(focus_glow_shadow(&t));
         }
 
         let search_focused =
@@ -1336,7 +1339,9 @@ impl Render for LibraryView {
             })
             .child(self.search_input.clone());
         if search_focused {
-            search_wrap = search_wrap.shadow(focus_glow_shadow(&t));
+            search_wrap = search_wrap
+                .bg(t.colors.bg_surface)
+                .shadow(focus_glow_shadow(&t));
         }
 
         let mut layout_switcher = div()
@@ -1393,6 +1398,7 @@ impl Render for LibraryView {
 
             if focused {
                 btn = btn
+                    .bg(t.colors.bg_surface)
                     .border_2()
                     .border_color(t.colors.border_focus)
                     .shadow(focus_glow_shadow(&t));
@@ -1493,7 +1499,9 @@ impl Render for LibraryView {
                             }),
                     );
                 if clear_focused {
-                    clear_wrap = clear_wrap.shadow(focus_glow_shadow(&t));
+                    clear_wrap = clear_wrap
+                        .bg(t.colors.bg_surface)
+                        .shadow(focus_glow_shadow(&t));
                 }
 
                 empty_box = empty_box

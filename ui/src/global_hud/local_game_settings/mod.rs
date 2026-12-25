@@ -1022,7 +1022,7 @@ impl SettingsPanel {
                 t.colors.transparent
             });
         if focused {
-            el = el.shadow(focus_glow_shadow(t));
+            el = el.bg(t.colors.bg_surface).shadow(focus_glow_shadow(t));
         }
         el.on_prepaint(move |info, _, _| {
             record_focus_bounds(&bounds_map, row.clone(), info.bounds);
@@ -1063,6 +1063,8 @@ impl SettingsPanel {
             })
             .bg(if active {
                 t.colors.bg_surface_elevated
+            } else if focused {
+                t.colors.bg_surface
             } else {
                 t.colors.transparent
             })

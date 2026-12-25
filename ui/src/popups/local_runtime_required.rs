@@ -1236,7 +1236,7 @@ impl LocalRuntimeRequiredModal {
             t.colors.transparent
         });
         if focused {
-            wrap = wrap.shadow(focus_glow_shadow(t));
+            wrap = wrap.bg(t.colors.bg_surface).shadow(focus_glow_shadow(t));
         }
         wrap.child(el).into_any_element()
     }
@@ -1608,6 +1608,8 @@ impl LocalRuntimeRequiredModal {
                 .cursor_pointer()
                 .bg(if active {
                     t.colors.bg_surface_elevated
+                } else if focused {
+                    t.colors.bg_surface
                 } else {
                     t.colors.transparent
                 })
@@ -2035,14 +2037,7 @@ impl Render for LocalRuntimeRequiredModal {
             let step_focused = self.is_item_focused(&WizardFocusItem::StepTab(step), show_ring);
 
             let (bg, border) = if step_focused {
-                (
-                    if is_active {
-                        t.colors.accent_soft
-                    } else {
-                        t.colors.bg_surface_elevated
-                    },
-                    t.colors.border_focus,
-                )
+                (t.colors.bg_surface_elevated, t.colors.border_focus)
             } else if is_active {
                 (t.colors.accent_soft, t.colors.accent_primary)
             } else if is_done {

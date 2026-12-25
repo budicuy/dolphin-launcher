@@ -236,7 +236,9 @@ impl Render for PathInput {
                     } else {
                         t.colors.transparent
                     })
-                    .when(text_ring, |d| d.shadow(focus_glow_shadow(t)))
+                    .when(text_ring, |d| {
+                        d.bg(t.colors.bg_surface).shadow(focus_glow_shadow(t))
+                    })
                     .when_some(on_text_bounds, |d, cb| {
                         d.on_prepaint(move |info, _window, _cx| {
                             cb(info.bounds);
@@ -256,7 +258,9 @@ impl Render for PathInput {
                     } else {
                         t.colors.transparent
                     })
-                    .when(browse_ring, |d| d.shadow(focus_glow_shadow(t)))
+                    .when(browse_ring, |d| {
+                        d.bg(t.colors.bg_surface).shadow(focus_glow_shadow(t))
+                    })
                     .when_some(on_browse_bounds, |d, cb| {
                         d.on_prepaint(move |info, _window, _cx| {
                             cb(info.bounds);
