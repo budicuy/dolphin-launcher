@@ -152,13 +152,42 @@ fn write_json_file<T: Serialize>(path: &Path, value: &T) {
     }
 }
 
+/// Upper bound on persisted rate-limit cooldowns from untrusted `Retry-After` or
+/// `x-ratelimit-reset` headers (24 hours).
+const MAX_RATE_LIMIT_BACKOFF_SECS: u64 = 24 * 60 * 60;
+/// Short persisted cooldown after non-rate-limit request failures (5 minutes) so UI
+/// refreshes do not repeatedly hammer an unreachable or failing upstream API.
+const FAILURE_BACKOFF_SECS: u64 = 5 * 60;
+/// Maximum accepted release metadata JSON response size (4 MiB).
+const MAX_RELEASE_JSON_BYTES: usize = 4 * 1024 * 1024;
+
+/// Parses delta-seconds from an HTTP `Retry-After` header, capping huge values to
+/// [`MAX_RATE_LIMIT_BACKOFF_SECS`].
+fn parse_retry_after_secs(header_val: &str) -> Option<u64> {
+    header_val
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|secs| secs.min(MAX_RATE_LIMIT_BACKOFF_SECS))
+}
+
+/// Computes the next allowed retry epoch timestamp from `Retry-After` or `x-ratelimit-reset`,
+/// capped to [`MAX_RATE_LIMIT_BACKOFF_SECS`] beyond `now`.
 fn parse_rate_limit_reset(headers: &reqwest::header::HeaderMap, now: u64) -> u64 {
+    if let Some(secs) = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_retry_after_secs)
+    {
+        return now.saturating_add(secs);
+    }
     headers
         .get("x-ratelimit-reset")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
         .filter(|&ts| ts > now)
-        .unwrap_or(now + RELEASE_CACHE_TTL_SECS)
+        .map(|ts| ts.min(now.saturating_add(MAX_RATE_LIMIT_BACKOFF_SECS)))
+        .unwrap_or(now.saturating_add(RELEASE_CACHE_TTL_SECS))
 }
 
 fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
@@ -329,16 +358,7 @@ pub async fn fetch_proton_releases_cached(
     } else {
         None
     };
-    let outcome = match fetch_raw_releases(http, url).await {
-        FetchOutcome::Ok(dtos) => FetchOutcome::Ok(dtos),
-        primary_err => match fallback_url {
-            Some(fb) => match fetch_raw_releases(http, fb).await {
-                FetchOutcome::Ok(dtos) => FetchOutcome::Ok(dtos),
-                _ => primary_err,
-            },
-            None => primary_err,
-        },
-    };
+    let outcome = fetch_primary_with_optional_fallback(http, url, fallback_url).await;
     match outcome {
         FetchOutcome::Ok(dtos) => {
             let prefix = variant.tag_prefix();
@@ -406,10 +426,18 @@ pub async fn fetch_proton_releases_cached(
         }
         FetchOutcome::Failed(notice) => {
             let stale = cached.unwrap_or_default();
+            let backoff_until = now.saturating_add(FAILURE_BACKOFF_SECS);
+            let file_payload = CachedProtonCatalogFile {
+                fetched_at_unix: stale.fetched_at_unix,
+                rate_limited_until_unix: backoff_until,
+                entries: stale.entries.clone(),
+                last_error: Some(notice.clone()),
+            };
+            write_json_file(&path, &file_payload);
             ReleaseCatalogState {
                 entries: stale.entries.into_iter().map(Into::into).collect(),
                 fetched_at_unix: stale.fetched_at_unix,
-                next_refresh_in_secs: 0,
+                next_refresh_in_secs: FAILURE_BACKOFF_SECS,
                 is_stale: true,
                 error_notice: Some(notice),
             }
@@ -534,11 +562,20 @@ pub async fn fetch_latest_release_cached(
         }
         FetchOutcome::Failed(notice) => {
             let stale = cached.unwrap_or_default();
+            let backoff_until = now.saturating_add(FAILURE_BACKOFF_SECS);
+            let file_payload = CachedLatestReleaseFile {
+                fetched_at_unix: stale.fetched_at_unix,
+                rate_limited_until_unix: backoff_until,
+                tag: stale.tag.clone(),
+                assets: stale.assets.clone(),
+                last_error: Some(notice.clone()),
+            };
+            write_json_file(&path, &file_payload);
             LatestReleaseCacheState {
                 tag: stale.tag,
                 assets: stale.assets,
                 fetched_at_unix: stale.fetched_at_unix,
-                next_refresh_in_secs: 0,
+                next_refresh_in_secs: FAILURE_BACKOFF_SECS,
                 is_stale: true,
                 error_notice: Some(notice),
             }
@@ -662,8 +699,28 @@ enum FetchOutcome {
     Failed(String),
 }
 
+/// Fetches `url` and falls back to `fallback_url` only for non-rate-limit failures;
+/// a `RateLimited` primary immediately returns so shared IP quotas are not wasted.
+async fn fetch_primary_with_optional_fallback(
+    http: &reqwest::Client,
+    url: &str,
+    fallback_url: Option<&str>,
+) -> FetchOutcome {
+    match fetch_raw_releases(http, url).await {
+        FetchOutcome::Ok(dtos) => FetchOutcome::Ok(dtos),
+        rl @ FetchOutcome::RateLimited { .. } => rl,
+        primary_err => match fallback_url {
+            Some(fb) => match fetch_raw_releases(http, fb).await {
+                FetchOutcome::Ok(dtos) => FetchOutcome::Ok(dtos),
+                _ => primary_err,
+            },
+            None => primary_err,
+        },
+    }
+}
+
 async fn fetch_raw_releases(http: &reqwest::Client, url: &str) -> FetchOutcome {
-    let resp = match build_no_auth_request(http, url).send().await {
+    let mut resp = match build_no_auth_request(http, url).send().await {
         Ok(r) => r,
         Err(e) => return FetchOutcome::Failed(format!("Release check failed: {e}")),
     };
@@ -680,16 +737,27 @@ async fn fetch_raw_releases(http: &reqwest::Client, url: &str) -> FetchOutcome {
     if !status.is_success() {
         return FetchOutcome::Failed(format!("Release server returned HTTP {status}."));
     }
+    if let Some(len) = resp.content_length()
+        && len as usize > MAX_RELEASE_JSON_BYTES
+    {
+        return FetchOutcome::Failed("Release metadata response exceeded max size.".to_string());
+    }
 
-    let body = match resp.text().await {
-        Ok(b) => b,
+    let mut bytes = Vec::new();
+    while let Some(chunk) = match resp.chunk().await {
+        Ok(c) => c,
         Err(e) => return FetchOutcome::Failed(format!("Failed reading release response: {e}")),
-    };
+    } {
+        if bytes.len().saturating_add(chunk.len()) > MAX_RELEASE_JSON_BYTES {
+            return FetchOutcome::Failed("Release metadata response exceeded max size.".to_string());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
-    if let Ok(list) = serde_json::from_str::<Vec<ReleaseDto>>(&body) {
+    if let Ok(list) = serde_json::from_slice::<Vec<ReleaseDto>>(&bytes) {
         return FetchOutcome::Ok(list);
     }
-    if let Ok(single) = serde_json::from_str::<ReleaseDto>(&body) {
+    if let Ok(single) = serde_json::from_slice::<ReleaseDto>(&bytes) {
         return FetchOutcome::Ok(vec![single]);
     }
 
@@ -1082,5 +1150,62 @@ mod tests {
             select_umu_zipapp_asset(&state.assets).map(|(_, u, _)| u),
             Some("https://example.invalid/144.tar")
         );
+    }
+
+    #[test]
+    fn parse_retry_after_secs_caps_large_values_and_handles_invalid() {
+        assert_eq!(parse_retry_after_secs("120"), Some(120));
+        assert_eq!(parse_retry_after_secs("9999999"), Some(MAX_RATE_LIMIT_BACKOFF_SECS));
+        assert_eq!(parse_retry_after_secs("garbage"), None);
+        assert_eq!(parse_retry_after_secs(""), None);
+    }
+
+    #[test]
+    fn parse_rate_limit_reset_is_capped_to_max_backoff() {
+        let now = 1_700_000_000u64;
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            "x-ratelimit-reset",
+            (now + 10 * MAX_RATE_LIMIT_BACKOFF_SECS)
+                .to_string()
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            parse_rate_limit_reset(&headers, now),
+            now + MAX_RATE_LIMIT_BACKOFF_SECS
+        );
+
+        let mut retry_headers = reqwest::header::HeaderMap::new();
+        retry_headers.insert(reqwest::header::RETRY_AFTER, "45".parse().unwrap());
+        assert_eq!(parse_rate_limit_reset(&retry_headers, now), now + 45);
+    }
+
+    #[tokio::test]
+    async fn fetch_skips_fallback_when_primary_is_rate_limited() {
+        let (primary_url, primary_hits, _) = spawn_mock_server(429, vec![], "slow down".into()).await;
+        let (fb_url, fb_hits, _) = spawn_mock_server(200, vec![], "[]".into()).await;
+        let http = reqwest::Client::new();
+        let outcome = fetch_primary_with_optional_fallback(&http, &primary_url, Some(&fb_url)).await;
+        assert!(matches!(outcome, FetchOutcome::RateLimited { .. }));
+        assert_eq!(primary_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(fb_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn fetch_persists_failure_backoff_on_server_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let http = reqwest::Client::new();
+        let (err_url, hits, _) = spawn_mock_server(500, vec![], "boom".into()).await;
+
+        let first = fetch_latest_release_cached(&http, tmp.path(), "umu-fail", &err_url).await;
+        assert!(first.is_stale);
+        assert!(first.next_refresh_in_secs > 0);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Second call within the persisted failure backoff must not hit the server again.
+        let second = fetch_latest_release_cached(&http, tmp.path(), "umu-fail", &err_url).await;
+        assert!(second.is_stale);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }
