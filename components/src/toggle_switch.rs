@@ -49,6 +49,14 @@ impl ToggleSwitch {
             return;
         }
         self.checked = !self.checked;
+        crate::emit_component_sfx(
+            cx,
+            if self.checked {
+                crate::ComponentSfxEvent::ToggleOn
+            } else {
+                crate::ComponentSfxEvent::ToggleOff
+            },
+        );
         if let Some(ref handler) = self.on_toggle.clone() {
             handler(self.checked, window, cx);
         }

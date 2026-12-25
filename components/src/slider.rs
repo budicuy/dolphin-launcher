@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Bounds, ColorExt, Context, DispatchPhase, FontWeight, InteractiveElement, IntoElement,
@@ -8,7 +9,9 @@ use gpui::{
     div, relative,
 };
 
-use crate::{Button, ButtonSize, ButtonTone, LocaleExt, ThemeExt};
+use crate::{Button, ButtonSize, ButtonTone, ComponentSfxEvent, LocaleExt, ThemeExt};
+
+const SLIDER_STEP_SFX_COOLDOWN: Duration = Duration::from_millis(65);
 
 type SliderChangeHandler = Rc<dyn Fn(u16, &mut Context<SteppedSlider>)>;
 
@@ -23,6 +26,7 @@ pub struct SteppedSlider {
     value: u16,
     preview_value: Option<u16>,
     dragging: bool,
+    last_step_sfx_at: Option<Instant>,
     track_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub on_change: Option<SliderChangeHandler>,
 }
@@ -50,8 +54,27 @@ impl SteppedSlider {
             value: snapped_initial,
             preview_value: None,
             dragging: false,
+            last_step_sfx_at: None,
             track_bounds: Rc::new(Cell::new(None)),
             on_change: None,
+        }
+    }
+
+    /// Returns `true` and records `now` if at least `65ms` passed since the last slider step SFX.
+    pub fn can_emit_step_sfx(&mut self, now: Instant) -> bool {
+        if self
+            .last_step_sfx_at
+            .is_some_and(|prev| now.saturating_duration_since(prev) < SLIDER_STEP_SFX_COOLDOWN)
+        {
+            return false;
+        }
+        self.last_step_sfx_at = Some(now);
+        true
+    }
+
+    fn emit_step_sfx_throttled(&mut self, cx: &gpui::App) {
+        if self.can_emit_step_sfx(Instant::now()) {
+            crate::emit_component_sfx(cx, ComponentSfxEvent::Focus);
         }
     }
 
@@ -191,7 +214,11 @@ impl SteppedSlider {
                 self.track_bounds.set(Some(bounds));
                 self.dragging = true;
                 if let Some(v) = self.value_at_position(event.position.x) {
+                    let changed = self.display_value() != v;
                     self.preview_value = Some(v);
+                    if changed {
+                        self.emit_step_sfx_throttled(cx);
+                    }
                 }
                 cx.notify();
             }
@@ -204,6 +231,7 @@ impl SteppedSlider {
                     && self.preview_value != Some(v)
                 {
                     self.preview_value = Some(v);
+                    self.emit_step_sfx_throttled(cx);
                     cx.notify();
                 }
             }
@@ -280,7 +308,11 @@ impl Render for SteppedSlider {
                 cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                     this.dragging = true;
                     if let Some(v) = this.value_at_position(event.position.x) {
+                        let changed = this.display_value() != v;
                         this.preview_value = Some(v);
+                        if changed {
+                            this.emit_step_sfx_throttled(cx);
+                        }
                     }
                     cx.notify();
                 }),
@@ -297,6 +329,7 @@ impl Render for SteppedSlider {
                     && this.preview_value != Some(v)
                 {
                     this.preview_value = Some(v);
+                    this.emit_step_sfx_throttled(cx);
                     cx.notify();
                 }
             }))
@@ -373,6 +406,7 @@ impl Render for SteppedSlider {
                     .tone(ButtonTone::Secondary)
                     .size(ButtonSize::Sm)
                     .disabled(!can_dec)
+                    .sfx(Some(ComponentSfxEvent::Focus))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.step_by(-1, cx);
                     })),
@@ -384,6 +418,7 @@ impl Render for SteppedSlider {
                     .tone(ButtonTone::Secondary)
                     .size(ButtonSize::Sm)
                     .disabled(!can_inc)
+                    .sfx(Some(ComponentSfxEvent::Focus))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.step_by(1, cx);
                     })),

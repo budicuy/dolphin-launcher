@@ -156,14 +156,17 @@ impl<T: Clone + 'static> SelectDropdown<T> {
                 .min(self.items.len().saturating_sub(1));
             self.scroll_handle
                 .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::MenuOpen);
         } else {
             self.menu_bounds.set(None);
+            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
         }
         cx.notify();
     }
 
     /// Opens the dropdown menu, resets any filter query, and highlights the selected item.
     pub fn open_menu(&mut self, cx: &mut Context<Self>) {
+        let was_open = self.open;
         self.open = true;
         self.filter_query.clear();
         self.highlighted_index = self
@@ -172,6 +175,9 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             .min(self.items.len().saturating_sub(1));
         self.scroll_handle
             .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+        if !was_open {
+            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::MenuOpen);
+        }
         cx.notify();
     }
 
@@ -192,6 +198,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             self.highlighted_index = next;
             self.scroll_handle
                 .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Focus);
             cx.notify();
         }
         true
@@ -209,6 +216,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             Some(item)
         } else {
             self.close(cx);
+            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
             self.fire_on_close(window, cx);
             None
         }
@@ -249,6 +257,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             self.selected_index = Some(original_idx);
             self.open = false;
             self.menu_bounds.set(None);
+            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
             let item = self.items[original_idx].clone();
             if let Some(ref handler) = self.on_select.clone() {
                 handler(&item, window, cx);
@@ -273,26 +282,36 @@ impl<T: Clone + 'static> SelectDropdown<T> {
         match event.keystroke.key.as_str() {
             "escape" => {
                 self.close(cx);
+                crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
                 self.fire_on_close(window, cx);
                 cx.stop_propagation();
             }
             "tab" => {
                 // Close cleanly and let Tab continue/bubble for focus traversal.
                 self.close(cx);
+                crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
                 self.fire_on_close(window, cx);
             }
             "up" => {
+                let prev = self.highlighted_index;
                 self.highlighted_index = self.highlighted_index.saturating_sub(1);
-                self.scroll_handle
-                    .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+                if self.highlighted_index != prev {
+                    self.scroll_handle
+                        .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+                    crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Focus);
+                }
                 cx.notify();
                 cx.stop_propagation();
             }
             "down" => {
+                let prev = self.highlighted_index;
                 if count > 0 && self.highlighted_index + 1 < count {
                     self.highlighted_index += 1;
+                }
+                if self.highlighted_index != prev {
                     self.scroll_handle
                         .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+                    crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Focus);
                 }
                 cx.notify();
                 cx.stop_propagation();
@@ -302,6 +321,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
                     self.select_filtered(self.highlighted_index, window, cx);
                 } else {
                     self.close(cx);
+                    crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
                     self.fire_on_close(window, cx);
                 }
                 cx.stop_propagation();
@@ -628,6 +648,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                 if this.open {
                                     this.open = false;
                                     this.menu_bounds.set(None);
+                                    crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
                                     this.fire_on_close(window, cx);
                                     cx.notify();
                                 }

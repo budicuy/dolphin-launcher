@@ -264,6 +264,7 @@ impl RenderOnce for ActionMenuPanel {
                     return;
                 }
                 if let Some(ref dismiss) = on_dismiss {
+                    crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
                     dismiss(window, cx);
                 }
             })
@@ -271,33 +272,39 @@ impl RenderOnce for ActionMenuPanel {
                 match event.keystroke.key.as_str() {
                     "escape" => {
                         if let Some(ref dismiss) = on_dismiss_key {
+                            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
                             dismiss(window, cx);
                         }
                         cx.stop_propagation();
                     }
                     "tab" => {
                         if let Some(ref dismiss) = on_dismiss_key {
+                            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
                             dismiss(window, cx);
                         }
                     }
                     "up" => {
                         if let Some(ref nav) = on_navigate {
+                            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Focus);
                             nav(-1, window, cx);
                         }
                         cx.stop_propagation();
                     }
                     "down" => {
                         if let Some(ref nav) = on_navigate {
+                            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Focus);
                             nav(1, window, cx);
                         }
                         cx.stop_propagation();
                     }
                     "enter" | "space" => {
                         if let Some(ref confirm) = on_confirm {
+                            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
                             confirm(window, cx);
                         } else if let Some(idx) = highlighted_index
                             && let Some(cb) = item_callbacks.get(idx)
                         {
+                            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
                             cb(window, cx);
                         }
                         cx.stop_propagation();
@@ -388,6 +395,7 @@ impl RenderOnce for ActionMenuPanel {
                     })
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
+                        crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
                         on_select(window, cx);
                     })
                     .when_some(item.icon_path, |el, path| {
@@ -710,6 +718,21 @@ mod tests {
                 init_design_system(cx);
                 cx.spawn(async move |cx| {
                     cx.update(|cx| {
+                        let sfx_events = std::sync::Arc::new(std::sync::Mutex::new(
+                            Vec::<crate::ComponentSfxEvent>::new(),
+                        ));
+                        let sink_events = std::sync::Arc::clone(&sfx_events);
+                        crate::register_component_sfx(
+                            cx,
+                            std::sync::Arc::new(move |ev| {
+                                sink_events.lock().unwrap().push(ev);
+                            }),
+                        );
+                        let take_sfx = || {
+                            let mut guard = sfx_events.lock().unwrap();
+                            std::mem::take(&mut *guard)
+                        };
+
                         let s = DesignTokens::default().scale;
                         let options = WindowOptions {
                             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::centered(
@@ -780,6 +803,7 @@ mod tests {
                             .expect("dispatch mouse down");
                         let is_open = window.read(cx).expect("read host").open;
                         assert!(!is_open, "outside click must dismiss ActionMenu");
+                        assert_eq!(take_sfx(), vec![crate::ComponentSfxEvent::Back]);
 
                         // Reopen and press Escape -> closes menu.
                         let _ = window.update(cx, |host, window, cx| {
@@ -791,6 +815,7 @@ mod tests {
                         dispatch_key(cx, "escape");
                         let is_open = window.read(cx).expect("read host").open;
                         assert!(!is_open, "Escape must dismiss ActionMenu");
+                        assert_eq!(take_sfx(), vec![crate::ComponentSfxEvent::Back]);
 
                         // Reopen, Down -> Second, Enter -> executes Second and closes menu.
                         let _ = window.update(cx, |host, window, cx| {
@@ -805,6 +830,13 @@ mod tests {
                         let host = window.read(cx).expect("read host");
                         assert!(!host.open);
                         assert_eq!(host.executed, Some("second"));
+                        assert_eq!(
+                            take_sfx(),
+                            vec![
+                                crate::ComponentSfxEvent::Focus,
+                                crate::ComponentSfxEvent::Confirm,
+                            ]
+                        );
 
                         cx.quit();
                     });

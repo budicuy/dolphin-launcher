@@ -178,7 +178,12 @@ impl RenderOnce for RadioItem {
         if !disabled
             && let Some(handler) = self.on_click
         {
-            row = row.on_click(move |ev, window, cx| handler(ev, window, cx));
+            row = row.on_click(move |ev, window, cx| {
+                if !selected {
+                    crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
+                }
+                handler(ev, window, cx);
+            });
         }
 
         row

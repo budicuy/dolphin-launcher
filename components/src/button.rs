@@ -29,6 +29,7 @@ pub struct Button {
     disabled: bool,
     full_width: bool,
     icon: Option<AnyElement>,
+    sfx: Option<crate::ComponentSfxEvent>,
     on_click: Option<ButtonClickHandler>,
 }
 
@@ -43,6 +44,7 @@ impl Button {
             disabled: false,
             full_width: false,
             icon: None,
+            sfx: Some(crate::ComponentSfxEvent::Confirm),
             on_click: None,
         }
     }
@@ -90,6 +92,18 @@ impl Button {
     /// Adds leading icon.
     pub fn icon(mut self, icon: impl IntoElement) -> Self {
         self.icon = Some(icon.into_any_element());
+        self
+    }
+
+    /// Overrides the click sound cue emitted by this button.
+    pub fn sfx(mut self, sfx: Option<crate::ComponentSfxEvent>) -> Self {
+        self.sfx = sfx;
+        self
+    }
+
+    /// Disables automatic click sound playback for this button.
+    pub fn silent(mut self) -> Self {
+        self.sfx = None;
         self
     }
 
@@ -233,7 +247,11 @@ impl RenderOnce for Button {
             }
 
             if let Some(on_click) = self.on_click {
+                let sfx = self.sfx;
                 el = el.on_click(move |ev, window, cx| {
+                    if let Some(event) = sfx {
+                        crate::emit_component_sfx(cx, event);
+                    }
                     on_click(ev, window, cx);
                 });
             }
