@@ -39,6 +39,13 @@ impl PosterCache {
         self.handles.get(key).cloned()
     }
 
+    /// Returns `true` when `key` is already cached, currently decoding, or previously failed.
+    pub fn is_known(&self, key: &str) -> bool {
+        self.handles.contains_key(key)
+            || self.in_flight.contains(key)
+            || self.failed.contains(key)
+    }
+
     /// Marks `key` as in-flight if not already cached, failed, or loading.
     /// Returns `true` when the caller should spawn a background decode task.
     pub fn begin_load(&mut self, key: &str) -> bool {
@@ -87,23 +94,90 @@ impl PosterCache {
     }
 }
 
-/// Builds a poster cache key that includes file length and modification timestamp so
-/// in-place background image replacements (e.g. live CDN artwork refresh) invalidate stale posters.
-pub fn build_poster_cache_key(game_id: &str, path: Option<&str>) -> String {
+/// Precomputed poster lookup entry for a single carousel card, built outside `render()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedPosterEntry {
+    pub cache_key: String,
+    pub image_path: Option<String>,
+}
+
+/// Cached mapping from `(is_installed, card_id)` to poster cache key and resolved image path.
+///
+/// Refreshed only when `LibraryEntity` changes so `GamepadShell::render()` performs zero
+/// `std::fs::metadata()` syscalls on every frame.
+#[derive(Debug, Default, Clone)]
+pub struct PosterKeyCache {
+    by_card: HashMap<(bool, String), CachedPosterEntry>,
+}
+
+impl PosterKeyCache {
+    /// Rebuilds the cache from `(is_installed, card_id, game_id, image_path)` tuples using
+    /// real filesystem metadata lookups.
+    pub fn rebuild_from_items<'a>(
+        &mut self,
+        items: impl IntoIterator<Item = (bool, &'a str, &'a str, Option<&'a str>)>,
+    ) {
+        self.rebuild_with_stat(items, stat_file_meta);
+    }
+
+    /// Rebuilds the cache using an injectable metadata lookup so unit tests can assert that
+    /// subsequent reads never re-stat files.
+    pub fn rebuild_with_stat<'a, F>(
+        &mut self,
+        items: impl IntoIterator<Item = (bool, &'a str, &'a str, Option<&'a str>)>,
+        mut stat_fn: F,
+    ) where
+        F: FnMut(&str) -> Option<(u64, u128)>,
+    {
+        self.by_card.clear();
+        for (is_installed, card_id, game_id, image_path) in items {
+            let cache_key = format_poster_cache_key_with_stat(game_id, image_path, &mut stat_fn);
+            self.by_card.insert(
+                (is_installed, card_id.to_string()),
+                CachedPosterEntry {
+                    cache_key,
+                    image_path: image_path.map(str::to_string),
+                },
+            );
+        }
+    }
+
+    /// Returns the precomputed poster entry without touching the filesystem.
+    pub fn get(&self, is_installed: bool, card_id: &str) -> Option<&CachedPosterEntry> {
+        self.by_card.get(&(is_installed, card_id.to_string()))
+    }
+}
+
+fn stat_file_meta(path: &str) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), mtime_ns))
+}
+
+fn format_poster_cache_key_with_stat(
+    game_id: &str,
+    path: Option<&str>,
+    stat_fn: &mut impl FnMut(&str) -> Option<(u64, u128)>,
+) -> String {
     let Some(raw) = path.map(str::trim).filter(|p| !p.is_empty()) else {
         return format!("{game_id}|");
     };
-    if let Ok(meta) = std::fs::metadata(raw) {
-        let mtime_ns = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        format!("{game_id}|{raw}|{}:{mtime_ns}", meta.len())
+    if let Some((len, mtime_ns)) = stat_fn(raw) {
+        format!("{game_id}|{raw}|{len}:{mtime_ns}")
     } else {
         format!("{game_id}|{raw}")
     }
+}
+
+/// Builds a poster cache key that includes file length and modification timestamp so
+/// in-place background image replacements (e.g. live CDN artwork refresh) invalidate stale posters.
+pub fn build_poster_cache_key(game_id: &str, path: Option<&str>) -> String {
+    format_poster_cache_key_with_stat(game_id, path, &mut stat_file_meta)
 }
 
 /// Computes a 16:10 upper-center focal crop `(x, y, crop_w, crop_h)` for wide card artwork
@@ -237,5 +311,52 @@ mod tests {
                 assert!(cache.get(&k).is_some(), "{k} must remain cached");
             }
         }
+    }
+
+    #[test]
+    fn poster_key_cache_updates_on_refresh_and_skips_stat_on_read() {
+        use std::cell::Cell;
+
+        let stat_calls = Cell::new(0usize);
+        let mut cache = PosterKeyCache::default();
+        let initial_items = vec![
+            (true, "inst-1", "genshin", Some("/tmp/a.png")),
+            (false, "hsr", "hsr", Some("/tmp/b.png")),
+        ];
+        cache.rebuild_with_stat(initial_items, |path| {
+            stat_calls.set(stat_calls.get() + 1);
+            if path == "/tmp/a.png" {
+                Some((100, 1))
+            } else {
+                Some((200, 2))
+            }
+        });
+        assert_eq!(stat_calls.get(), 2);
+
+        // Repeated reads mimicking GamepadShell::render() must not invoke stat again.
+        for _ in 0..5 {
+            assert_eq!(
+                cache.get(true, "inst-1").map(|e| e.cache_key.as_str()),
+                Some("genshin|/tmp/a.png|100:1")
+            );
+            assert_eq!(
+                cache.get(false, "hsr").map(|e| e.cache_key.as_str()),
+                Some("hsr|/tmp/b.png|200:2")
+            );
+        }
+        assert_eq!(stat_calls.get(), 2);
+
+        // Refreshing after a library change recomputes keys and drops removed entries.
+        let updated_items = vec![(true, "inst-1", "genshin", Some("/tmp/a.png"))];
+        cache.rebuild_with_stat(updated_items, |_| {
+            stat_calls.set(stat_calls.get() + 1);
+            Some((150, 9))
+        });
+        assert_eq!(stat_calls.get(), 3);
+        assert_eq!(
+            cache.get(true, "inst-1").map(|e| e.cache_key.as_str()),
+            Some("genshin|/tmp/a.png|150:9")
+        );
+        assert!(cache.get(false, "hsr").is_none());
     }
 }

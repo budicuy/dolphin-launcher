@@ -401,4 +401,36 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn all_clips_match_pre_oncelock_bit_exact_checksum() {
+        let cases = [
+            (UiSfxKind::Move, 0),
+            (UiSfxKind::Move, 1),
+            (UiSfxKind::Move, 2),
+            (UiSfxKind::Focus, 0),
+            (UiSfxKind::Focus, 1),
+            (UiSfxKind::Focus, 2),
+            (UiSfxKind::Confirm, 0),
+            (UiSfxKind::Back, 0),
+            (UiSfxKind::Play, 0),
+            (UiSfxKind::ToggleOn, 0),
+            (UiSfxKind::ToggleOff, 0),
+            (UiSfxKind::MenuOpen, 0),
+        ];
+
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for (kind, variant) in cases {
+            for sample in synthesize_clip(kind, variant) {
+                for b in sample.to_bits().to_le_bytes() {
+                    hash ^= u64::from(b);
+                    hash = hash.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+        assert_eq!(
+            hash, 5_932_982_844_506_474_736,
+            "synthesized clips changed relative to pre-OnceLock baseline"
+        );
+    }
 }

@@ -63,7 +63,7 @@ use self::home_carousel::{
     render_home_carousel,
 };
 use self::overview_tab::OverviewViewModel;
-use self::poster_cache::{PosterCache, build_poster_cache_key, load_poster_blocking};
+use self::poster_cache::{PosterCache, PosterKeyCache, load_poster_blocking};
 use self::top_bar::render_brand_logo;
 
 fn catalog_synthetic_card(game: &GameEntry) -> InstallCard {
@@ -239,6 +239,52 @@ pub(crate) fn resolve_carousel_drop_index(
     (focused_index as isize + steps).clamp(0, card_count.saturating_sub(1) as isize) as usize
 }
 
+/// Rebuilds the ordered carousel card list and precomputes poster cache keys outside `render()`
+/// so frame rendering avoids `std::fs::metadata()` calls and quadratic linear scans.
+fn rebuild_poster_projection(
+    lib: &dolphin_app_state::LibraryState,
+    poster_key_cache: &mut PosterKeyCache,
+) -> Vec<GamepadCardRef> {
+    let card_refs = build_card_refs(lib);
+    let install_by_id: std::collections::HashMap<&str, &InstallCard> = lib
+        .installs
+        .iter()
+        .map(|inst| (inst.id.as_str(), inst))
+        .collect();
+    let catalog_by_id: std::collections::HashMap<&str, &GameEntry> = lib
+        .catalog
+        .iter()
+        .map(|game| (game.id.as_str(), game))
+        .collect();
+
+    let items: Vec<(bool, &str, &str, Option<&str>)> = card_refs
+        .iter()
+        .filter_map(|card| match card {
+            GamepadCardRef::Installed(install_id) => {
+                let install = install_by_id.get(install_id.as_str())?;
+                let game = catalog_by_id.get(install.game_id.as_str()).copied();
+                let image = install
+                    .background_image_path
+                    .as_deref()
+                    .or_else(|| game.and_then(|g| g.background_image_path.as_deref()));
+                Some((true, install.id.as_str(), install.game_id.as_str(), image))
+            }
+            GamepadCardRef::Catalog(game_id) => {
+                let game = catalog_by_id.get(game_id.as_str())?;
+                Some((
+                    false,
+                    game.id.as_str(),
+                    game.id.as_str(),
+                    game.background_image_path.as_deref(),
+                ))
+            }
+        })
+        .collect();
+
+    poster_key_cache.rebuild_from_items(items);
+    card_refs
+}
+
 pub struct GamepadShell {
     backend: Arc<dyn LauncherBackend>,
     navigation: Entity<NavigationEntity>,
@@ -251,6 +297,8 @@ pub struct GamepadShell {
     settings_panel: Entity<SettingsPanel>,
     controller: GamepadUiController,
     poster_cache: PosterCache,
+    cached_card_refs: Vec<GamepadCardRef>,
+    poster_key_cache: PosterKeyCache,
     opened_target: Option<GamepadCardRef>,
     preflighted_catalog_games: std::collections::HashSet<String>,
     detail_focus: DetailFocusZone,
@@ -505,6 +553,8 @@ impl GamepadShell {
             }
             this.controller.sync_game_count(game_count, opened_exists);
             let lib_snapshot = library.read(cx).0.clone();
+            this.cached_card_refs =
+                rebuild_poster_projection(&lib_snapshot, &mut this.poster_key_cache);
             this.sync_focused_index_from_library(&lib_snapshot);
             if !opened_exists {
                 this.opened_target = None;
@@ -533,16 +583,18 @@ impl GamepadShell {
             .detach();
 
         let mut controller = GamepadUiController::new();
-        {
+        let mut poster_key_cache = PosterKeyCache::default();
+        let cached_card_refs = {
             let initial_lib = library.read(cx);
-            let initial_cards = build_card_refs(initial_lib);
+            let initial_cards = rebuild_poster_projection(initial_lib, &mut poster_key_cache);
             if !initial_cards.is_empty() {
                 controller.sync_game_count(initial_cards.len(), false);
                 if let Some(idx) = resolve_focused_index_for_library(&initial_cards, initial_lib) {
                     controller.set_focused_index(idx, initial_cards.len());
                 }
             }
-        }
+            initial_cards
+        };
         let initial_focused_index = controller.focused_index();
 
         Self {
@@ -557,6 +609,8 @@ impl GamepadShell {
             settings_panel,
             controller,
             poster_cache: PosterCache::new(64),
+            cached_card_refs,
+            poster_key_cache,
             opened_target: None,
             preflighted_catalog_games: std::collections::HashSet::new(),
             detail_focus: DetailFocusZone::Tab(GamepadDetailTab::Overview),
@@ -2300,40 +2354,26 @@ impl Render for GamepadShell {
         let viewport_w = f32::from(viewport.width).max(t.scale.window_min_width_px);
         let viewport_h = f32::from(viewport.height).max(t.scale.window_min_height_px);
 
-        // Kick off lazy background poster decoding for every card (installed + catalog)
-        let card_refs = build_card_refs(self.library.read(cx));
-        let poster_requests: Vec<(String, Option<String>)> = {
-            let lib = self.library.read(cx);
-            card_refs
-                .iter()
-                .map(|card| match card {
-                    GamepadCardRef::Installed(install_id) => {
-                        if let Some(install) = lib.installs.iter().find(|i| &i.id == install_id) {
-                            let game = lib.catalog.iter().find(|g| g.id == install.game_id);
-                            let image = install
-                                .background_image_path
-                                .clone()
-                                .or_else(|| game.and_then(|g| g.background_image_path.clone()));
-                            let key = build_poster_cache_key(&install.game_id, image.as_deref());
-                            (key, image)
-                        } else {
-                            (String::new(), None)
-                        }
-                    }
-                    GamepadCardRef::Catalog(game_id) => {
-                        if let Some(game) = lib.catalog.iter().find(|g| &g.id == game_id) {
-                            let image = game.background_image_path.clone();
-                            let key = build_poster_cache_key(&game.id, image.as_deref());
-                            (key, image)
-                        } else {
-                            (String::new(), None)
-                        }
-                    }
-                })
-                .collect()
-        };
+        // Kick off lazy background poster decoding using precomputed metadata keys so
+        // render() never performs std::fs::metadata() syscalls or O(N^2) scans.
+        let missing_posters: Vec<(String, Option<String>)> = self
+            .cached_card_refs
+            .iter()
+            .filter_map(|card| {
+                let (is_installed, id) = match card {
+                    GamepadCardRef::Installed(install_id) => (true, install_id.as_str()),
+                    GamepadCardRef::Catalog(game_id) => (false, game_id.as_str()),
+                };
+                let entry = self.poster_key_cache.get(is_installed, id)?;
+                if self.poster_cache.is_known(&entry.cache_key) {
+                    None
+                } else {
+                    Some((entry.cache_key.clone(), entry.image_path.clone()))
+                }
+            })
+            .collect();
 
-        for (key, image) in &poster_requests {
+        for (key, image) in &missing_posters {
             self.ensure_poster_loaded(key, image.as_deref(), cx);
         }
 
@@ -2343,29 +2383,48 @@ impl Render for GamepadShell {
         let global_running_state = sess.running_state;
         let after_launch = sess.global_settings.after_launch;
 
-        let cards: Vec<CarouselCardItem> = card_refs
+        let install_by_id: std::collections::HashMap<&str, &InstallCard> = lib
+            .installs
             .iter()
-            .zip(poster_requests.iter())
-            .filter_map(|(card, (key, _))| match card {
+            .map(|inst| (inst.id.as_str(), inst))
+            .collect();
+        let catalog_by_id: std::collections::HashMap<&str, &GameEntry> = lib
+            .catalog
+            .iter()
+            .map(|game| (game.id.as_str(), game))
+            .collect();
+
+        let cards: Vec<CarouselCardItem> = self
+            .cached_card_refs
+            .iter()
+            .filter_map(|card| match card {
                 GamepadCardRef::Installed(install_id) => {
-                    let install = lib.installs.iter().find(|i| &i.id == install_id)?;
-                    let game = lib.catalog.iter().find(|g| g.id == install.game_id);
+                    let install = install_by_id.get(install_id.as_str()).copied()?;
+                    let game = catalog_by_id.get(install.game_id.as_str()).copied();
+                    let poster_image = self
+                        .poster_key_cache
+                        .get(true, install_id)
+                        .and_then(|e| self.poster_cache.get(&e.cache_key));
                     Some(CarouselCardItem {
                         title: install.display_name.clone(),
                         description: game.map(|g| g.description.clone()).unwrap_or_default(),
                         icon_path: install.icon_path.clone(),
-                        poster_image: self.poster_cache.get(key),
+                        poster_image,
                         is_installed: install.is_local_game || install.installed_version != "0.0.0",
                         is_local_game: install.is_local_game,
                     })
                 }
                 GamepadCardRef::Catalog(game_id) => {
-                    let game = lib.catalog.iter().find(|g| &g.id == game_id)?;
+                    let game = catalog_by_id.get(game_id.as_str()).copied()?;
+                    let poster_image = self
+                        .poster_key_cache
+                        .get(false, game_id)
+                        .and_then(|e| self.poster_cache.get(&e.cache_key));
                     Some(CarouselCardItem {
                         title: game.title.clone(),
                         description: game.description.clone(),
                         icon_path: game.icon_url.clone(),
-                        poster_image: self.poster_cache.get(key),
+                        poster_image,
                         is_installed: false,
                         is_local_game: false,
                     })
@@ -2457,15 +2516,14 @@ impl Render for GamepadShell {
             ));
 
         if detail_active && let Some(target) = &self.opened_target {
-            let idx = card_refs.iter().position(|c| c == target).unwrap_or(focused_index);
             let origin_rect =
                 carousel_card_rect_in_viewport(focused_index, focused_index, viewport_h, &t);
-            let poster_image = poster_requests
-                .get(idx)
-                .and_then(|(key, _)| self.poster_cache.get(key));
-            let expected_path = poster_requests
-                .get(idx)
-                .and_then(|(_, path)| path.as_deref());
+            let cached_entry = match target {
+                GamepadCardRef::Installed(id) => self.poster_key_cache.get(true, id),
+                GamepadCardRef::Catalog(id) => self.poster_key_cache.get(false, id),
+            };
+            let poster_image = cached_entry.and_then(|e| self.poster_cache.get(&e.cache_key));
+            let expected_path = cached_entry.and_then(|e| e.image_path.as_deref());
             let hero_image = expected_path.and_then(|path| {
                 self.background_stage
                     .as_ref()
@@ -2480,8 +2538,8 @@ impl Render for GamepadShell {
 
             match target {
                 GamepadCardRef::Installed(install_id) => {
-                    if let Some(install) = lib.installs.iter().find(|i| &i.id == install_id) {
-                        let game = lib.catalog.iter().find(|g| g.id == install.game_id);
+                    if let Some(install) = install_by_id.get(install_id.as_str()).copied() {
+                        let game = catalog_by_id.get(install.game_id.as_str()).copied();
                         let action_state = resolve_active_action_state(install, None, None, queue);
                         let btn_type = action_state.button_type;
                         let game_running_state = sess.running_state_for(&install.id);

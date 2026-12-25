@@ -155,30 +155,7 @@ pub(crate) fn probe_local_runtime_with_path(
         None
     };
 
-    let mut installed_protons = Vec::new();
-    if let Ok(entries) = fs::read_dir(&paths.compat_dir) {
-        for entry in entries.flatten() {
-            let name_os = entry.file_name();
-            let Some(folder_name) = name_os.to_str() else {
-                continue;
-            };
-            if folder_name.starts_with('.') {
-                continue;
-            }
-            let dir = entry.path();
-            if !dir.is_dir() || !is_valid_proton_dir(&dir) {
-                continue;
-            }
-            installed_protons.push(InstalledProtonInfo {
-                variant: ProtonVariant::detect_from_folder_name(folder_name),
-                version: read_trimmed_first_line(&dir.join("version")),
-                path: dir.to_string_lossy().to_string(),
-                size_bytes: calculate_dir_size_bytes(&dir),
-                folder_name: folder_name.to_string(),
-            });
-        }
-    }
-    installed_protons.sort_by(|a, b| a.folder_name.cmp(&b.folder_name));
+    let (installed_protons, total_size_bytes) = walk_compat_and_total_size(paths);
 
     let anticheat_installed = is_non_empty_dir(&paths.be_dir) && is_non_empty_dir(&paths.eac_dir);
     let anticheat_version = if anticheat_installed {
@@ -188,12 +165,6 @@ pub(crate) fn probe_local_runtime_with_path(
     };
     let voices_installed = is_non_empty_file(&paths.voices_dir.join(VOICE_ONNX_FILE))
         && is_non_empty_file(&paths.voices_dir.join(VOICE_JSON_FILE));
-
-    let total_size_bytes = if paths.root.exists() {
-        calculate_dir_size_bytes(&paths.root)
-    } else {
-        0
-    };
 
     let mut status = LocalRuntimeStatus {
         runtime_dir: paths.root.to_string_lossy().to_string(),
@@ -218,6 +189,108 @@ pub(crate) fn probe_local_runtime_with_path(
     };
     status.recompute_readiness();
     status
+}
+
+/// Collects installed Proton builds and computes `paths.root`'s total byte size in a single pass.
+///
+/// Reuses each Proton directory's computed `size_bytes` when summing `paths.root` instead of
+/// walking `compatibilitytools.d` twice, and skips symlinks to match `calculate_dir_size_bytes`.
+pub(crate) fn walk_compat_and_total_size(
+    paths: &LocalRuntimePaths,
+) -> (Vec<InstalledProtonInfo>, u64) {
+    let mut installed_protons = Vec::new();
+    let mut total_size_bytes = 0u64;
+    let mut visited_compat = false;
+    let steam_dir = paths.compat_dir.parent();
+    let compat_under_root_steam = steam_dir
+        .and_then(Path::parent)
+        .is_some_and(|parent| parent == paths.root);
+
+    let Ok(root_entries) = fs::read_dir(&paths.root) else {
+        return (installed_protons, 0);
+    };
+
+    for entry in root_entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let entry_path = entry.path();
+        if ft.is_file() {
+            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            total_size_bytes = total_size_bytes.saturating_add(len);
+        } else if ft.is_dir() {
+            if compat_under_root_steam && steam_dir == Some(entry_path.as_path()) {
+                if let Ok(steam_entries) = fs::read_dir(&entry_path) {
+                    for sub in steam_entries.flatten() {
+                        let Ok(sub_ft) = sub.file_type() else {
+                            continue;
+                        };
+                        let sub_path = sub.path();
+                        if sub_ft.is_file() {
+                            let len = sub.metadata().map(|m| m.len()).unwrap_or(0);
+                            total_size_bytes = total_size_bytes.saturating_add(len);
+                        } else if sub_ft.is_dir() {
+                            if sub_path == paths.compat_dir {
+                                visited_compat = true;
+                                total_size_bytes = total_size_bytes.saturating_add(
+                                    walk_compat_dir(&paths.compat_dir, &mut installed_protons),
+                                );
+                            } else {
+                                total_size_bytes = total_size_bytes
+                                    .saturating_add(calculate_dir_size_bytes(&sub_path));
+                            }
+                        }
+                    }
+                }
+            } else {
+                total_size_bytes =
+                    total_size_bytes.saturating_add(calculate_dir_size_bytes(&entry_path));
+            }
+        }
+    }
+
+    if !compat_under_root_steam && !visited_compat {
+        let _ = walk_compat_dir(&paths.compat_dir, &mut installed_protons);
+        total_size_bytes = calculate_dir_size_bytes(&paths.root);
+    }
+
+    installed_protons.sort_by(|a, b| a.folder_name.cmp(&b.folder_name));
+    (installed_protons, total_size_bytes)
+}
+
+fn walk_compat_dir(compat_dir: &Path, installed_protons: &mut Vec<InstalledProtonInfo>) -> u64 {
+    let mut compat_total = 0u64;
+    let Ok(entries) = fs::read_dir(compat_dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if ft.is_file() {
+            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            compat_total = compat_total.saturating_add(len);
+        } else if ft.is_dir() {
+            let dir_size = calculate_dir_size_bytes(&path);
+            compat_total = compat_total.saturating_add(dir_size);
+            let name_os = entry.file_name();
+            let Some(folder_name) = name_os.to_str() else {
+                continue;
+            };
+            if folder_name.starts_with('.') || !is_valid_proton_dir(&path) {
+                continue;
+            }
+            installed_protons.push(InstalledProtonInfo {
+                variant: ProtonVariant::detect_from_folder_name(folder_name),
+                version: read_trimmed_first_line(&path.join("version")),
+                path: path.to_string_lossy().to_string(),
+                size_bytes: dir_size,
+                folder_name: folder_name.to_string(),
+            });
+        }
+    }
+    compat_total
 }
 
 fn read_trimmed_first_line(path: &Path) -> Option<String> {
@@ -331,5 +404,51 @@ mod tests {
 
         fs::create_dir_all(rt3.join("sniper_platform_3.0")).unwrap();
         assert!(is_steamrt_healthy(&umu, SteamRtVariant::SteamRt3));
+    }
+
+    #[test]
+    fn probe_local_runtime_total_size_matches_root_walk_in_single_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside.bin");
+        fs::write(&outside, vec![b'z'; 4096]).unwrap();
+
+        let paths = LocalRuntimePaths::from_roots(
+            tmp.path().join("data/local-runtime"),
+            tmp.path().join("cache/local-runtime"),
+        );
+        paths.ensure_base_dirs().unwrap();
+        make_exec(&paths.umu_bin);
+        fs::write(&paths.umu_version_file, b"1.4.4-patch\n").unwrap();
+        create_healthy_steamrt(&paths.umu_dir, SteamRtVariant::SteamRt4);
+        create_proton(&paths.compat_dir, "GE-Proton9-25");
+        create_proton(&paths.compat_dir, "EM-Proton10-1");
+
+        // Extra files in Steam/, hidden/invalid dir in compat_dir, anticheat, and voices.
+        fs::write(paths.root.join("Steam/extra.txt"), vec![b's'; 321]).unwrap();
+        fs::create_dir_all(paths.compat_dir.join(".staging")).unwrap();
+        fs::write(paths.compat_dir.join(".staging/partial.bin"), vec![b'p'; 777]).unwrap();
+        fs::write(paths.compat_dir.join("notes.txt"), vec![b'n'; 55]).unwrap();
+        fs::create_dir_all(&paths.be_dir).unwrap();
+        fs::write(paths.be_dir.join("be.so"), vec![b'b'; 123]).unwrap();
+        fs::create_dir_all(&paths.eac_dir).unwrap();
+        fs::write(paths.eac_dir.join("eac.so"), vec![b'e'; 234]).unwrap();
+        fs::create_dir_all(&paths.voices_dir).unwrap();
+        fs::write(paths.voices_dir.join(VOICE_ONNX_FILE), vec![b'v'; 345]).unwrap();
+        fs::write(paths.voices_dir.join(VOICE_JSON_FILE), b"{}").unwrap();
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, paths.root.join("outside_link")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, paths.compat_dir.join("proton_link")).unwrap();
+
+        let (protons, single_pass_total) = walk_compat_and_total_size(&paths);
+        let expected_total = calculate_dir_size_bytes(&paths.root);
+        assert_eq!(protons.len(), 2);
+        assert_eq!(single_pass_total, expected_total);
+
+        let fake_bin = tmp.path().join("bin");
+        make_exec(&fake_bin.join("python3"));
+        let status = probe_local_runtime_with_path(&paths, Some(fake_bin.as_os_str()));
+        assert_eq!(status.total_size_bytes, expected_total);
     }
 }

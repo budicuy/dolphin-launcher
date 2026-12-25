@@ -24,7 +24,7 @@ use dolphin_local_runtime::archive::extract_umu_run_from_zipapp_tar;
 use dolphin_local_runtime::cache::select_umu_zipapp_asset;
 use dolphin_local_runtime::{
     LocalLaunchPlan, LocalLaunchRequest, LocalRuntimePaths, RELEASE_CACHE_TTL_SECS,
-    build_local_launch_plan, download_file_with_progress, download_single_file_atomic,
+    build_local_launch_plan_with_status, download_file_with_progress, download_single_file_atomic,
     extract_component_archive_atomic, extract_proton_archive_atomic, fetch_latest_release_cached,
     fetch_proton_releases_cached, fetch_steamrt_download_size_cached,
     find_steamrt_parts_downloaded_bytes_for, install_or_update_steamrt, load_cached_proton_releases,
@@ -841,20 +841,23 @@ pub(crate) async fn launch_local_game(
     let debug_log = is_debug_log_enabled();
     let resolved_steamrt = game_lr.steamrt.unwrap_or(global_lr.default_steamrt);
 
-    let plan = build_local_launch_plan(LocalLaunchRequest {
-        paths: &paths,
-        prefixes_base: &prefixes_base,
-        install_id: &inst.id,
-        executable: &raw_executable,
-        global: &global_lr,
-        game: &game_lr,
-        user_args,
-        base_env_pairs,
-        user_env_pairs,
-        enable_gamescope: inst.settings.gamescope,
-        gamescope_args,
-        debug_log,
-    })?;
+    let plan = build_local_launch_plan_with_status(
+        LocalLaunchRequest {
+            paths: &paths,
+            prefixes_base: &prefixes_base,
+            install_id: &inst.id,
+            executable: &raw_executable,
+            global: &global_lr,
+            game: &game_lr,
+            user_args,
+            base_env_pairs,
+            user_env_pairs,
+            enable_gamescope: inst.settings.gamescope,
+            gamescope_args,
+            debug_log,
+        },
+        &status,
+    )?;
 
     std::fs::create_dir_all(&plan.wineprefix).map_err(|e| {
         BackendError::Io(format!(

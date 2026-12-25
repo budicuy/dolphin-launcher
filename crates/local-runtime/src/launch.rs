@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use dolphin_domain::{BackendError, LocalGameRuntimeSettings, LocalRuntimeSettings};
+use dolphin_domain::{
+    BackendError, LocalGameRuntimeSettings, LocalRuntimeSettings, LocalRuntimeStatus,
+};
 use sha2::{Digest, Sha256};
 
 use crate::paths::LocalRuntimePaths;
@@ -44,10 +46,23 @@ pub fn generate_umu_game_id(install_id: &str) -> String {
 }
 
 /// Validates readiness, pinned versions, and prefix isolation, then builds a [`LocalLaunchPlan`].
+///
+/// Probes `req.paths` synchronously; callers that already hold a fresh
+/// [`LocalRuntimeStatus`] should prefer [`build_local_launch_plan_with_status`] to avoid
+/// walking the runtime directory twice.
 pub fn build_local_launch_plan(
     req: LocalLaunchRequest<'_>,
 ) -> Result<LocalLaunchPlan, BackendError> {
     let status = probe_local_runtime(req.paths);
+    build_local_launch_plan_with_status(req, &status)
+}
+
+/// Validates readiness, pinned versions, and prefix isolation using a pre-probed
+/// [`LocalRuntimeStatus`], then builds a [`LocalLaunchPlan`] without re-walking `req.paths`.
+pub fn build_local_launch_plan_with_status(
+    req: LocalLaunchRequest<'_>,
+    status: &LocalRuntimeStatus,
+) -> Result<LocalLaunchPlan, BackendError> {
     if !status.is_ready {
         return Err(BackendError::Validation(format!(
             "Local game runtime is not ready (missing: {}). Open Settings -> Setup Local Game.",
@@ -652,5 +667,46 @@ mod tests {
             env_map(&plan_override).get("PROTON_ENABLE_WAYLAND"),
             Some(&"0".to_string())
         );
+    }
+
+    #[test]
+    fn build_local_launch_plan_with_status_reuses_precomputed_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (paths, prefixes, exe) = setup_ready_env(tmp.path());
+        let precomputed = probe_local_runtime(&paths);
+        let plan_with_status = build_local_launch_plan_with_status(
+            LocalLaunchRequest {
+                paths: &paths,
+                prefixes_base: &prefixes,
+                install_id: "g1",
+                executable: &exe,
+                global: &LocalRuntimeSettings::default(),
+                game: &LocalGameRuntimeSettings::default(),
+                user_args: vec![],
+                base_env_pairs: vec![],
+                user_env_pairs: vec![],
+                enable_gamescope: false,
+                gamescope_args: vec![],
+                debug_log: false,
+            },
+            &precomputed,
+        )
+        .unwrap();
+        let plan_default = build_local_launch_plan(LocalLaunchRequest {
+            paths: &paths,
+            prefixes_base: &prefixes,
+            install_id: "g1",
+            executable: &exe,
+            global: &LocalRuntimeSettings::default(),
+            game: &LocalGameRuntimeSettings::default(),
+            user_args: vec![],
+            base_env_pairs: vec![],
+            user_env_pairs: vec![],
+            enable_gamescope: false,
+            gamescope_args: vec![],
+            debug_log: false,
+        })
+        .unwrap();
+        assert_eq!(plan_with_status, plan_default);
     }
 }

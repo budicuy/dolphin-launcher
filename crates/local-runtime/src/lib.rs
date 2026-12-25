@@ -23,7 +23,8 @@ pub use cache::{
     select_umu_run_asset,
 };
 pub use launch::{
-    LocalLaunchPlan, LocalLaunchRequest, build_local_launch_plan, generate_umu_game_id,
+    LocalLaunchPlan, LocalLaunchRequest, build_local_launch_plan,
+    build_local_launch_plan_with_status, generate_umu_game_id,
 };
 pub use paths::LocalRuntimePaths;
 pub use probe::{find_python3_in_path, is_steamrt_healthy, probe_local_runtime};

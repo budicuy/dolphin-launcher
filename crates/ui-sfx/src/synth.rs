@@ -1,4 +1,5 @@
 use std::f32::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 use crate::UiSfxKind;
 
@@ -577,6 +578,15 @@ fn apply_master_chain(dry_l: &mut [f32], dry_r: &mut [f32], rev_l: &[f32], rev_r
     out
 }
 
+/// Returns the lazily initialized DSP noise and reverb impulse-response buffers.
+///
+/// Memoized via [`OnceLock`] so startup synthesizes all 12 clips by reusing one
+/// immutable buffer set instead of regenerating it 12 times.
+fn shared_buffers() -> &'static SharedBuffers {
+    static SHARED_BUFFERS: OnceLock<SharedBuffers> = OnceLock::new();
+    SHARED_BUFFERS.get_or_init(SharedBuffers::generate)
+}
+
 /// Synthesizes a 48 kHz stereo interleaved `f32` clip for the given SFX kind
 /// and move/focus variant (`0..3`), matching Profile A (PS5 / Deep Acoustic Glass)
 /// and Cinematic `Play`. Option D keeps `Focus` bit-identical to `Move`, scales
@@ -584,7 +594,7 @@ fn apply_master_chain(dry_l: &mut [f32], dry_r: &mut [f32], rev_l: &[f32], rev_r
 /// `MenuOpen`, and preserves natural `apply_master_chain` dynamics with no forced
 /// RMS normalization.
 pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
-    let bufs = SharedBuffers::generate();
+    let bufs = shared_buffers();
 
     let total_sec = match kind {
         UiSfxKind::Move | UiSfxKind::Focus => 0.45,
