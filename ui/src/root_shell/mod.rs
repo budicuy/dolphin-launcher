@@ -15,7 +15,7 @@ use gpui::{
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::tokens::{DesignTokens, ThemeExt, csd};
-use dolphin_components::{ActiveLocale, register_active_locale};
+use dolphin_components::{ActiveLocale, ComponentSfxEvent, register_active_locale};
 use dolphin_domain::{ActivePopup, MainView, RunningState};
 use dolphin_ui_controllers::game_focus::GameFocusController;
 use dolphin_gamepad::{
@@ -23,14 +23,12 @@ use dolphin_gamepad::{
 };
 use dolphin_ui_controllers::gamepad_ui::GamepadSurface;
 use dolphin_i18n::AppLocale;
-use dolphin_ui_sfx::{UiSfxEngine, UiSfxKind};
+use dolphin_ui_sfx::UiSfxEngine;
 use dolphin_video_player::VideoOverlayPhase;
 
 use crate::UiSfxGlobal;
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
-use crate::gamepad::{
-    GamepadInputMode, current_input_mode, set_directional_focus_visible, set_input_mode,
-};
+use crate::gamepad::{current_input_mode, set_directional_focus_visible, set_input_mode};
 use crate::gamepad_mode::GamepadShell;
 use crate::gamepad_mode::guide_bar::{
     render_classic_home_guide_bar, render_controller_guide_bar, render_setup_guide_bar,
@@ -69,11 +67,11 @@ fn is_gamepad_top_modal(nav: &NavigationEntity) -> bool {
 }
 
 /// Returns the SFX cue for the `L` / `OpenContextMenu` shortcut opening or returning to Library.
-fn library_open_shortcut_sfx(already_open: bool) -> UiSfxKind {
+fn library_open_shortcut_sfx(already_open: bool) -> ComponentSfxEvent {
     if already_open {
-        UiSfxKind::Back
+        ComponentSfxEvent::Back
     } else {
-        UiSfxKind::Confirm
+        ComponentSfxEvent::Confirm
     }
 }
 
@@ -225,23 +223,7 @@ impl RootShell {
             UiSfxEngine::new(initial_ui_sfx)
         });
         cx.set_global(UiSfxGlobal(Arc::clone(&sfx)));
-        let sfx_for_components = Arc::clone(&sfx);
-        dolphin_components::register_component_sfx(
-            cx,
-            Arc::new(move |ev| {
-                let kind = match ev {
-                    dolphin_components::ComponentSfxEvent::Move => UiSfxKind::Move,
-                    dolphin_components::ComponentSfxEvent::Focus => UiSfxKind::Focus,
-                    dolphin_components::ComponentSfxEvent::Confirm => UiSfxKind::Confirm,
-                    dolphin_components::ComponentSfxEvent::Back => UiSfxKind::Back,
-                    dolphin_components::ComponentSfxEvent::Play => UiSfxKind::Play,
-                    dolphin_components::ComponentSfxEvent::ToggleOn => UiSfxKind::ToggleOn,
-                    dolphin_components::ComponentSfxEvent::ToggleOff => UiSfxKind::ToggleOff,
-                    dolphin_components::ComponentSfxEvent::MenuOpen => UiSfxKind::MenuOpen,
-                };
-                sfx_for_components.play(kind);
-            }),
-        );
+        crate::register_ui_sfx_sink(cx, Arc::clone(&sfx));
 
         let (
             displayed_gamepad_mode,
@@ -452,8 +434,6 @@ impl RootShell {
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<ActiveLocale>(|_, cx| cx.notify())
-            .detach();
-        cx.observe_global::<GamepadInputMode>(|_, cx| cx.notify())
             .detach();
 
         // 1. Initialize BackgroundStage from current library/session state (important when window
@@ -1338,7 +1318,7 @@ impl RootShell {
                                 cx.notify();
                             });
                         }
-                        crate::play_ui_sfx(cx, library_open_shortcut_sfx(already_open));
+                        dolphin_components::emit_component_sfx(cx, library_open_shortcut_sfx(already_open));
                         return true;
                     }
                     _ => {}
@@ -1389,7 +1369,7 @@ impl RootShell {
                             nav.show_game_stage();
                             cx.notify();
                         });
-                        crate::play_ui_sfx(cx, UiSfxKind::Back);
+                        dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
                         return true;
                     }
                     GamepadCommand::Submit => {
@@ -1446,7 +1426,7 @@ impl RootShell {
                     nav.open_library();
                     cx.notify();
                 });
-                crate::play_ui_sfx(cx, library_open_shortcut_sfx(false));
+                dolphin_components::emit_component_sfx(cx, library_open_shortcut_sfx(false));
                 true
             }
             GamepadCommand::Navigate(_)
@@ -2076,7 +2056,7 @@ impl Render for RootShell {
                                 }
                             });
                             if closed_library {
-                                crate::play_ui_sfx(cx, UiSfxKind::Back);
+                                dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
                             }
                         }
                     }
@@ -2444,8 +2424,8 @@ mod tests {
 
     #[test]
     fn library_open_shortcut_sfx_uses_confirm_when_opening_and_back_when_returning() {
-        assert_eq!(library_open_shortcut_sfx(false), UiSfxKind::Confirm);
-        assert_eq!(library_open_shortcut_sfx(true), UiSfxKind::Back);
+        assert_eq!(library_open_shortcut_sfx(false), ComponentSfxEvent::Confirm);
+        assert_eq!(library_open_shortcut_sfx(true), ComponentSfxEvent::Back);
     }
 
     #[test]

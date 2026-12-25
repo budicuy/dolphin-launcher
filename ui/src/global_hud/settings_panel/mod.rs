@@ -45,9 +45,7 @@ use dolphin_ui_controllers::launcher_settings::{
 };
 
 use crate::entities::{LibraryEntity, SessionEntity};
-use crate::gamepad::{
-    TwoStageEditState, focus_glow_shadow, should_show_focus_ring,
-};
+use crate::gamepad::{focus_glow_shadow, should_show_focus_ring};
 
 use super::top_bar::{
     app_update_badge_count, hud_update_badge_count, proton_update_badge_count,
@@ -221,7 +219,7 @@ pub struct SettingsPanel {
     nrmm_auto_launch_toggle: Entity<ToggleSwitch>,
 
     scroll_handle: ScrollHandle,
-    pub(super) text_edit: TwoStageEditState,
+    pub(super) editing_text: bool,
     expanded_proton_changelog: Option<String>,
     expanded_hud_changelog: Option<String>,
     expanded_launcher_changelog: Option<String>,
@@ -547,7 +545,7 @@ impl SettingsPanel {
             xxmi_game_toggles,
             nrmm_auto_launch_toggle,
             scroll_handle: ScrollHandle::new(),
-            text_edit: TwoStageEditState::default(),
+            editing_text: false,
             expanded_proton_changelog: None,
             expanded_hud_changelog: None,
             expanded_launcher_changelog: None,
@@ -612,12 +610,12 @@ impl SettingsPanel {
 
     /// Returns `true` while a settings text input is in two-stage edit mode.
     pub fn is_editing_text(&self) -> bool {
-        self.text_edit.is_editing()
+        self.editing_text
     }
 
     /// Exits two-stage text editing mode if active and blurs the input.
     pub fn exit_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let was_editing = self.text_edit.exit();
+        let was_editing = std::mem::take(&mut self.editing_text);
         let was_focused = self
             .steamgriddb_api_key_input
             .focus_handle(cx)
@@ -737,7 +735,7 @@ impl SettingsPanel {
             cx.notify();
             return true;
         }
-        if self.text_edit.exit() {
+        if std::mem::take(&mut self.editing_text) {
             cx.notify();
             return true;
         }
@@ -754,7 +752,7 @@ impl SettingsPanel {
             .update(cx, |dd, cx| dd.close(cx));
         self.local_game_default_steamrt_dropdown
             .update(cx, |dd, cx| dd.close(cx));
-        self.text_edit.reset();
+        self.editing_text = false;
         self.state.clear_all_delete_prompts();
         self.local_game_uninstall_prompt = None;
         self.storage_open_row_menu = None;
@@ -773,7 +771,7 @@ impl SettingsPanel {
         self.active_category = SettingsCategory::General;
         self.pending_focus_node = Some(FocusNodeId::from("gp_set_sgdb_api_key_input"));
         self.inline_prompt_choice = 0;
-        self.text_edit.reset();
+        self.editing_text = false;
         self.state.clear_all_delete_prompts();
         self.local_game_uninstall_prompt = None;
         cx.notify();
@@ -784,7 +782,7 @@ impl SettingsPanel {
         self.active_category = SettingsCategory::DolphinHud;
         self.pending_focus_node = Some(FocusNodeId::from("gp_set_hud_preview_thumb"));
         self.inline_prompt_choice = 0;
-        self.text_edit.reset();
+        self.editing_text = false;
         self.state.clear_all_delete_prompts();
         self.local_game_uninstall_prompt = None;
         cx.notify();
@@ -801,7 +799,7 @@ impl SettingsPanel {
             .update(cx, |dd, cx| dd.close(cx));
         self.local_game_default_steamrt_dropdown
             .update(cx, |dd, cx| dd.close(cx));
-        self.text_edit.reset();
+        self.editing_text = false;
         self.state.clear_all_delete_prompts();
         self.local_game_uninstall_prompt = None;
         self.reset_content_scroll();
@@ -821,7 +819,7 @@ impl SettingsPanel {
                 .update(cx, |dd, cx| dd.close(cx));
             self.local_game_default_steamrt_dropdown
                 .update(cx, |dd, cx| dd.close(cx));
-            self.text_edit.reset();
+            self.editing_text = false;
             self.state.clear_all_delete_prompts();
             self.local_game_uninstall_prompt = None;
             self.storage_open_row_menu = None;
@@ -853,7 +851,7 @@ impl SettingsPanel {
                 .update(cx, |dd, cx| dd.close(cx));
             self.local_game_default_steamrt_dropdown
                 .update(cx, |dd, cx| dd.close(cx));
-            self.text_edit.reset();
+            self.editing_text = false;
             self.state.clear_all_delete_prompts();
             self.local_game_uninstall_prompt = None;
             self.storage_open_row_menu = None;
@@ -1128,7 +1126,7 @@ impl SettingsPanel {
             if let Some(sfx) = cx.try_global::<crate::UiSfxGlobal>() {
                 sfx.0.set_enabled(true);
             }
-            crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::ToggleOn);
+            dolphin_components::emit_component_sfx(cx, dolphin_components::ComponentSfxEvent::ToggleOn);
         } else if let Some(sfx) = cx.try_global::<crate::UiSfxGlobal>() {
             // ToggleOff was already emitted before disabling the engine.
             sfx.0.set_enabled(false);
@@ -2330,11 +2328,7 @@ impl Render for SettingsPanel {
                 .steamgriddb_api_key_input
                 .focus_handle(cx)
                 .is_focused(window);
-        if input_focused {
-            self.text_edit.enter();
-        } else {
-            self.text_edit.exit();
-        }
+        self.editing_text = input_focused;
         if let Some(target_node) = self.pending_focus_node.take() {
             window.defer(cx, move |_window, cx| {
                 if let Some(_engine) = cx.try_global::<dolphin_components::focus::FocusEngine>() {

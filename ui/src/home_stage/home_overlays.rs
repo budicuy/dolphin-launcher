@@ -15,7 +15,9 @@ pub use dolphin_app_state::{
     pick_game_icon_path,
 };
 use dolphin_backend_api::LauncherBackend;
-use dolphin_components::{ActiveLocale, LocaleExt, ThemeExt, TooltipPlacement, TooltipWrapper};
+use dolphin_components::{
+    ActiveLocale, ComponentSfxEvent, LocaleExt, ThemeExt, TooltipPlacement, TooltipWrapper,
+};
 use dolphin_domain::{
     ActivePopup, AfterLaunchAction, BackendError, ButtonType, ConnectivityStatus, GameAction,
     GameEntry, GameSettingTab, InstallCard, InstallDetails, InstallId, InstallSettings,
@@ -27,7 +29,6 @@ pub use dolphin_home_stage::overlays::{
     format_install_version_badge, map_button_tone, primary_button_presentation,
     resolve_active_action_state, should_show_hide_to_tray_button,
 };
-use dolphin_ui_sfx::UiSfxKind;
 
 use dolphin_components::button::ButtonTone;
 use dolphin_components::focus::{
@@ -35,7 +36,6 @@ use dolphin_components::focus::{
     is_node_visually_focused,
 };
 use dolphin_components::tokens::{DesignTokens, focus_glow_shadow};
-use dolphin_components::ComponentSfxEvent;
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use crate::render_game_icon_badge;
 use crate::shared_actions::{
@@ -941,7 +941,7 @@ impl HomeOverlaysView {
             return false;
         }
         if emit_sfx {
-            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+            dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
         }
         self.check_update.begin(target_id.clone());
         self.check_update_tooltip.update(cx, |_, cx| cx.notify());
@@ -975,7 +975,7 @@ impl HomeOverlaysView {
         match (action, job_id_opt) {
             (GameAction::Download, _) => {
                 if emit_sfx {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
                 }
                 let lib = self.library.read(cx);
                 let game_id = lib
@@ -994,7 +994,7 @@ impl HomeOverlaysView {
                     return;
                 }
                 if emit_sfx {
-                    crate::play_ui_sfx(cx, UiSfxKind::Play);
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Play);
                 }
                 self.pending_launches.insert(install_id.clone());
                 self.check_update.clear_up_to_date();
@@ -1023,14 +1023,14 @@ impl HomeOverlaysView {
             }
             (GameAction::Pause, Some(job_id)) => {
                 if emit_sfx {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
                 }
                 let fut = self.backend.queue_command(QueueCommand::Pause(job_id));
                 self.dispatch_backend_future(cx, fut);
             }
             (GameAction::Resume, Some(job_id)) => {
                 if emit_sfx {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
                 }
                 let fut = self.backend.queue_command(QueueCommand::Resume(job_id));
                 self.dispatch_backend_future(cx, fut);
@@ -1038,10 +1038,10 @@ impl HomeOverlaysView {
             _ => {
                 if emit_sfx {
                     let sfx = match action {
-                        GameAction::Cancel => UiSfxKind::Back,
-                        _ => UiSfxKind::Confirm,
+                        GameAction::Cancel => ComponentSfxEvent::Back,
+                        _ => ComponentSfxEvent::Confirm,
                     };
-                    crate::play_ui_sfx(cx, sfx);
+                    dolphin_components::emit_component_sfx(cx, sfx);
                 }
                 let fut = self.backend.trigger_game_action(install_id, action);
                 self.dispatch_backend_future(cx, fut);
@@ -1106,7 +1106,7 @@ impl HomeOverlaysView {
                 );
                 return true;
             }
-            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+            dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
             self.update_navigation(cx, |nav| {
                 nav.open_popup(ActivePopup::DownloadGame {
                     game_id: cat_entry.id,
@@ -1160,7 +1160,7 @@ impl HomeOverlaysView {
         let Some(install_id) = self.library.read(cx).active_install_id.clone() else {
             return false;
         };
-        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+        dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
         self.update_navigation(cx, |nav| {
             nav.open_popup(ActivePopup::GameSettings {
                 install_id,

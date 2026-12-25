@@ -20,36 +20,36 @@ pub use dolphin_components as ui_kit;
 pub struct UiSfxGlobal(pub std::sync::Arc<dolphin_ui_sfx::UiSfxEngine>);
 impl gpui::Global for UiSfxGlobal {}
 
-/// Plays a UI sound effect if `UiSfxGlobal` is mounted and enabled.
-/// Safely no-ops in isolated unit tests without `RootShell`.
-pub fn play_ui_sfx(cx: &gpui::App, kind: dolphin_ui_sfx::UiSfxKind) {
-    if let Some(global) = cx.try_global::<UiSfxGlobal>() {
-        global.0.play(kind);
-    }
-}
-
-/// Outcome of routing a gamepad/keyboard command to a panel, distinguishing
-/// boundary/no-op consumption from actions that should play a UI sound effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PanelNavOutcome {
-    Ignored,
-    ConsumedSilent,
-    Consumed(dolphin_ui_sfx::UiSfxKind),
-}
-
-impl PanelNavOutcome {
-    /// Returns `true` when the command was handled (even if silent at a boundary).
-    pub const fn is_handled(self) -> bool {
-        !matches!(self, Self::Ignored)
-    }
-
-    /// Returns the sound effect to emit for this outcome, if any.
-    pub const fn sfx(self) -> Option<dolphin_ui_sfx::UiSfxKind> {
-        match self {
-            Self::Consumed(kind) => Some(kind),
-            Self::Ignored | Self::ConsumedSilent => None,
-        }
-    }
+/// Registers `sfx` as the single global `ComponentSfxSink` mapping all 8
+/// `ComponentSfxEvent` variants 1-to-1 to `dolphin_ui_sfx::UiSfxKind`.
+pub(crate) fn register_ui_sfx_sink(
+    cx: &mut gpui::App,
+    sfx: std::sync::Arc<dolphin_ui_sfx::UiSfxEngine>,
+) {
+    dolphin_components::register_component_sfx(
+        cx,
+        std::sync::Arc::new(move |ev| {
+            let kind = match ev {
+                dolphin_components::ComponentSfxEvent::Move => dolphin_ui_sfx::UiSfxKind::Move,
+                dolphin_components::ComponentSfxEvent::Focus => dolphin_ui_sfx::UiSfxKind::Focus,
+                dolphin_components::ComponentSfxEvent::Confirm => {
+                    dolphin_ui_sfx::UiSfxKind::Confirm
+                }
+                dolphin_components::ComponentSfxEvent::Back => dolphin_ui_sfx::UiSfxKind::Back,
+                dolphin_components::ComponentSfxEvent::Play => dolphin_ui_sfx::UiSfxKind::Play,
+                dolphin_components::ComponentSfxEvent::ToggleOn => {
+                    dolphin_ui_sfx::UiSfxKind::ToggleOn
+                }
+                dolphin_components::ComponentSfxEvent::ToggleOff => {
+                    dolphin_ui_sfx::UiSfxKind::ToggleOff
+                }
+                dolphin_components::ComponentSfxEvent::MenuOpen => {
+                    dolphin_ui_sfx::UiSfxKind::MenuOpen
+                }
+            };
+            sfx.play(kind);
+        }),
+    );
 }
 
 use gpui::{

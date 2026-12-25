@@ -111,7 +111,7 @@ fn root_shell_syncs_replaced_focus_gate_and_dispatches_z_stack() {
         .with_quit_mode(gpui::QuitMode::Explicit)
         .run(move |cx| {
             dolphin_components::tokens::init_design_system(cx);
-            dolphin_ui::gamepad::init_gamepad_input_mode(cx);
+            dolphin_components::focus::init_focus_engine(cx);
 
             let backend: Arc<dyn LauncherBackend> =
                 Arc::new(dolphin_backend_linux::LinuxBackend::new().expect("linux backend"));

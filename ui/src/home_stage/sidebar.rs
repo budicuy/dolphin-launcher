@@ -22,7 +22,6 @@ use dolphin_components::{ActiveLocale, ComponentSfxEvent, LocaleExt, ThemeExt};
 
 use dolphin_app_state::pick_game_icon_path;
 use dolphin_home_stage::compute_reordered_ids;
-use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{LibraryEntity, NavigationEntity};
 use crate::home_stage::install_context_menu::InstallContextMenu;
@@ -392,7 +391,10 @@ impl Sidebar {
                             MouseButton::Right,
                             move |event: &MouseDownEvent, _win, cx| {
                                 cx.stop_propagation();
-                                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                                dolphin_components::emit_component_sfx(
+                                    cx,
+                                    ComponentSfxEvent::Confirm,
+                                );
                                 let id = id_rmb.clone();
                                 let anchor_y: Pixels = event.position.y;
                                 menu_rmb.update(cx, |menu, cx| {

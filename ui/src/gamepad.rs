@@ -1,9 +1,9 @@
-//! Shared UI gamepad primitives: input mode state, pointer jitter threshold,
-//! two-stage text edit state, scroll/index helpers, and contextual hint builder.
+//! Shared UI gamepad helpers: command translation, global shortcut gating,
+//! FocusEngine input-mode adapters, scroll helpers, and contextual hint builder.
 
-use gpui::{App, Bounds, Global, Pixels, Point, ScrollHandle};
+use gpui::{App, Bounds, Pixels, Point, ScrollHandle};
 use dolphin_components::focus::{
-    FocusCommand, FocusDirection, FocusEngine, ScopeLayer, init_focus_engine,
+    FocusCommand, FocusDirection, FocusEngine, FocusInputMode, ScopeLayer, init_focus_engine,
 };
 use dolphin_components::{GamepadGlyph, GamepadHint};
 use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
@@ -50,96 +50,58 @@ pub fn allow_global_shortcuts(cx: &App) -> bool {
         .is_none_or(|layer| layer < ScopeLayer::Modal)
 }
 
-/// Forwards pointer motion to both [`FocusEngine`] and legacy [`GamepadInputMode`] during the
-/// incremental migration phases so focus rings hide consistently after moving `>= threshold_px`.
+/// Forwards pointer motion to [`FocusEngine`] so directional focus rings hide consistently
+/// once movement meets or exceeds `threshold_px`.
 pub fn note_unified_pointer_move(pos: Point<Pixels>, threshold_px: f32, cx: &mut App) -> bool {
     init_focus_engine(cx);
-    let engine_changed = cx
-        .global_mut::<FocusEngine>()
-        .note_pointer_move(pos, threshold_px);
-
-    let mut legacy_changed = false;
-    if current_input_mode(cx) == InputMode::Gamepad {
-        let last_pos = cx
-            .try_global::<GamepadInputMode>()
-            .and_then(|s| s.last_gamepad_pointer_pos);
-        if last_pos.is_none() {
-            set_input_mode(InputMode::Gamepad, Some(pos), cx);
-        } else if should_switch_to_pointer(last_pos, pos, threshold_px) {
-            legacy_changed = set_input_mode(InputMode::Pointer, None, cx);
-        }
-    }
-    engine_changed || legacy_changed
+    cx.global_mut::<FocusEngine>()
+        .note_pointer_move(pos, threshold_px)
 }
 
-/// Global input mode state tracking whether the user is navigating via pointer or gamepad.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GamepadInputMode {
-    pub mode: InputMode,
-    pub last_gamepad_pointer_pos: Option<Point<Pixels>>,
-    pub directional_focus_visible: bool,
-}
-
-impl Default for GamepadInputMode {
-    fn default() -> Self {
-        Self {
-            mode: InputMode::Pointer,
-            last_gamepad_pointer_pos: None,
-            directional_focus_visible: false,
-        }
-    }
-}
-
-impl Global for GamepadInputMode {}
-
-/// Registers `GamepadInputMode` as a GPUI global if not already present.
-pub fn init_gamepad_input_mode(cx: &mut App) {
-    if cx.try_global::<GamepadInputMode>().is_none() {
-        cx.set_global(GamepadInputMode::default());
-    }
-}
-
-/// Returns the active `InputMode`, defaulting to `InputMode::Pointer` when the global is absent.
+/// Returns the active [`InputMode`] derived from [`FocusEngine`], defaulting to [`InputMode::Pointer`].
 pub fn current_input_mode(cx: &App) -> InputMode {
-    cx.try_global::<GamepadInputMode>()
-        .map(|state| state.mode)
-        .unwrap_or(InputMode::Pointer)
+    match cx.try_global::<FocusEngine>().map(FocusEngine::input_mode) {
+        Some(FocusInputMode::Gamepad) => InputMode::Gamepad,
+        Some(FocusInputMode::Pointer | FocusInputMode::Keyboard) | None => InputMode::Pointer,
+    }
 }
 
-/// Updates the global `InputMode` and optional pointer position, auto-initializing if needed.
-/// Returns `true` if `mode` changed.
+/// Updates [`FocusEngine`]'s active input mode without clearing the active focus node.
+/// Returns `true` if the modality changed.
 pub fn set_input_mode(
     mode: InputMode,
-    pointer_pos: Option<Point<Pixels>>,
+    _pointer_pos: Option<Point<Pixels>>,
     cx: &mut App,
 ) -> bool {
-    init_gamepad_input_mode(cx);
-    let state = cx.global_mut::<GamepadInputMode>();
-    let changed = state.mode != mode;
-    state.mode = mode;
-    state.last_gamepad_pointer_pos = pointer_pos;
-    match mode {
-        InputMode::Gamepad => state.directional_focus_visible = true,
-        InputMode::Pointer => state.directional_focus_visible = false,
-    }
-    changed
+    init_focus_engine(cx);
+    let next = match mode {
+        InputMode::Gamepad => FocusInputMode::Gamepad,
+        InputMode::Pointer => FocusInputMode::Pointer,
+    };
+    cx.global_mut::<FocusEngine>().set_input_mode(next)
 }
 
-/// Explicitly toggles directional focus ring visibility (e.g. for keyboard navigation).
-/// Returns `true` if the visibility flag changed.
+/// Explicitly toggles directional focus ring visibility via [`FocusEngine`].
+/// Preserves [`FocusInputMode::Gamepad`] when enabling rings in gamepad mode.
+/// Returns `true` if visibility changed.
 pub fn set_directional_focus_visible(visible: bool, cx: &mut App) -> bool {
-    init_gamepad_input_mode(cx);
-    let state = cx.global_mut::<GamepadInputMode>();
-    let changed = state.directional_focus_visible != visible;
-    state.directional_focus_visible = visible;
-    changed
+    init_focus_engine(cx);
+    let engine = cx.global_mut::<FocusEngine>();
+    let was_visible = engine.should_show_focus_ring();
+    if visible {
+        if engine.input_mode() == FocusInputMode::Pointer {
+            engine.set_input_mode(FocusInputMode::Keyboard);
+        }
+    } else if was_visible {
+        engine.set_input_mode(FocusInputMode::Pointer);
+    }
+    engine.should_show_focus_ring() != was_visible
 }
 
-/// Returns `true` when focus rings should be rendered (gamepad mode or directional focus active).
+/// Returns `true` when [`FocusEngine`] indicates directional focus rings should be rendered.
 pub fn should_show_focus_ring(cx: &App) -> bool {
-    cx.try_global::<GamepadInputMode>()
-        .map(|state| state.mode == InputMode::Gamepad || state.directional_focus_visible)
-        .unwrap_or(false)
+    cx.try_global::<FocusEngine>()
+        .is_some_and(FocusEngine::should_show_focus_ring)
 }
 
 /// Returns `true` when pointer movement from `last_pos` to `next_pos` meets or exceeds `threshold_px`.
@@ -155,36 +117,6 @@ pub fn should_switch_to_pointer(
     let dx = f32::from(next_pos.x) - f32::from(last.x);
     let dy = f32::from(next_pos.y) - f32::from(last.y);
     (dx * dx + dy * dy) >= (threshold_px * threshold_px)
-}
-
-/// Tracks whether a focused text input is currently capturing B-button / Back to exit editing
-/// before closing the enclosing modal or panel.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TwoStageEditState {
-    editing: bool,
-}
-
-impl TwoStageEditState {
-    pub fn is_editing(&self) -> bool {
-        self.editing
-    }
-
-    pub fn enter(&mut self) {
-        self.editing = true;
-    }
-
-    pub fn exit(&mut self) -> bool {
-        if self.editing {
-            self.editing = false;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.editing = false;
-    }
 }
 
 /// Scrolls a GPUI `ScrollHandle` vertically by `delta_y * step_px`, clamping within `[-max_offset.height, 0]`.
@@ -460,170 +392,6 @@ impl FocusRect {
     }
 }
 
-pub type FocusBoundsMap<K> = std::rc::Rc<std::cell::RefCell<std::collections::HashMap<K, FocusRect>>>;
-
-pub fn new_focus_bounds_map<K>() -> FocusBoundsMap<K> {
-    std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()))
-}
-
-pub fn record_focus_bounds<K: Eq + std::hash::Hash>(
-    map: &FocusBoundsMap<K>,
-    key: K,
-    bounds: Bounds<Pixels>,
-) {
-    map.borrow_mut().insert(key, FocusRect::from_bounds(bounds));
-}
-
-/// Synthesizes fallback 2D rectangles from logical rows (`y = r * 100`, `h = 60`, `w = 1000 / cols`).
-pub fn synthesize_grid_rects<K: Eq + std::hash::Hash + Clone>(
-    rows: &[Vec<K>],
-) -> std::collections::HashMap<K, FocusRect> {
-    let mut rects = std::collections::HashMap::new();
-    for (r, row) in rows.iter().enumerate() {
-        let n = row.len();
-        if n == 0 {
-            continue;
-        }
-        let col_w = 1000.0 / n as f32;
-        let y = r as f32 * 100.0;
-        for (c, key) in row.iter().enumerate() {
-            rects.insert(
-                key.clone(),
-                FocusRect {
-                    x: c as f32 * col_w,
-                    y,
-                    w: col_w,
-                    h: 60.0,
-                },
-            );
-        }
-    }
-    rects
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SpatialNavResult<K> {
-    Moved(K),
-    Stayed,
-    Boundary(Direction),
-}
-
-fn interval_distance(a_start: f32, a_end: f32, b_start: f32, b_end: f32) -> f32 {
-    if a_end < b_start {
-        b_start - a_end
-    } else if b_end < a_start {
-        a_start - b_end
-    } else {
-        0.0
-    }
-}
-
-/// Console/W3C-style 2D spatial focus navigation across logical rows and optional live bounds.
-pub fn navigate_spatial_2d<K: Eq + std::hash::Hash + Clone>(
-    current: Option<&K>,
-    rows: &[Vec<K>],
-    live_bounds: &std::collections::HashMap<K, FocusRect>,
-    dir: Direction,
-) -> SpatialNavResult<K> {
-    let valid_targets: Vec<K> = rows.iter().flat_map(|row| row.iter().cloned()).collect();
-    if valid_targets.is_empty() {
-        return SpatialNavResult::Stayed;
-    }
-
-    let Some(cur_key) = current.filter(|k| valid_targets.contains(k)) else {
-        let initial = match dir {
-            Direction::Up | Direction::Left => valid_targets.last().expect("non-empty"),
-            Direction::Down | Direction::Right => valid_targets.first().expect("non-empty"),
-        };
-        return SpatialNavResult::Moved(initial.clone());
-    };
-
-    let use_live = live_bounds.contains_key(cur_key)
-        && valid_targets
-            .iter()
-            .filter(|k| live_bounds.contains_key(*k))
-            .count()
-            >= 2;
-
-    let synthesized;
-    let rects = if use_live {
-        live_bounds
-    } else {
-        synthesized = synthesize_grid_rects(rows);
-        &synthesized
-    };
-
-    let Some(cur) = rects.get(cur_key) else {
-        return SpatialNavResult::Stayed;
-    };
-
-    let mut best: Option<(f32, &K)> = None;
-    for cand_key in &valid_targets {
-        if cand_key == cur_key {
-            continue;
-        }
-        let Some(cand) = rects.get(cand_key) else {
-            continue;
-        };
-
-        let score = match dir {
-            Direction::Up => {
-                if cand.center_y() >= cur.center_y() - 2.0 {
-                    continue;
-                }
-                let primary = (cur.y - cand.bottom()).max(0.0)
-                    + (cur.center_y() - cand.center_y()) * 0.01;
-                let ortho = interval_distance(cur.x, cur.right(), cand.x, cand.right());
-                let center_tie = (cand.center_x() - cur.center_x()).abs();
-                primary + ortho * 2.5 + center_tie * 0.05
-            }
-            Direction::Down => {
-                if cand.center_y() <= cur.center_y() + 2.0 {
-                    continue;
-                }
-                let primary = (cand.y - cur.bottom()).max(0.0)
-                    + (cand.center_y() - cur.center_y()) * 0.01;
-                let ortho = interval_distance(cur.x, cur.right(), cand.x, cand.right());
-                let center_tie = (cand.center_x() - cur.center_x()).abs();
-                primary + ortho * 2.5 + center_tie * 0.05
-            }
-            Direction::Left => {
-                let vertical_overlap =
-                    cand.y < cur.bottom() - 2.0 && cand.bottom() > cur.y + 2.0;
-                if !vertical_overlap || cand.center_x() >= cur.center_x() - 2.0 {
-                    continue;
-                }
-                let primary = (cur.x - cand.right()).max(0.0)
-                    + (cur.center_x() - cand.center_x()) * 0.01;
-                let ortho = interval_distance(cur.y, cur.bottom(), cand.y, cand.bottom());
-                let center_tie = (cand.center_y() - cur.center_y()).abs();
-                primary + ortho * 2.5 + center_tie * 0.05
-            }
-            Direction::Right => {
-                let vertical_overlap =
-                    cand.y < cur.bottom() - 2.0 && cand.bottom() > cur.y + 2.0;
-                if !vertical_overlap || cand.center_x() <= cur.center_x() + 2.0 {
-                    continue;
-                }
-                let primary = (cand.x - cur.right()).max(0.0)
-                    + (cand.center_x() - cur.center_x()) * 0.01;
-                let ortho = interval_distance(cur.y, cur.bottom(), cand.y, cand.bottom());
-                let center_tie = (cand.center_y() - cur.center_y()).abs();
-                primary + ortho * 2.5 + center_tie * 0.05
-            }
-        };
-
-        if best.is_none_or(|(best_score, _)| score < best_score) {
-            best = Some((score, cand_key));
-        }
-    }
-
-    match best {
-        Some((_, next_key)) => SpatialNavResult::Moved(next_key.clone()),
-        None => SpatialNavResult::Boundary(dir),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,23 +416,6 @@ mod tests {
             point(Pixels::from(106.0), Pixels::from(206.0)),
             8.0
         ));
-    }
-
-    #[test]
-    fn two_stage_edit_state_exits_editing_before_closing() {
-        let mut state = TwoStageEditState::default();
-        assert!(!state.is_editing());
-        assert!(!state.exit());
-
-        state.enter();
-        assert!(state.is_editing());
-        assert!(state.exit());
-        assert!(!state.is_editing());
-        assert!(!state.exit());
-
-        state.enter();
-        state.reset();
-        assert!(!state.is_editing());
     }
 
     #[test]
@@ -786,23 +537,23 @@ mod tests {
         gpui_platform::headless().run(|cx: &mut App| {
             cx.spawn(async move |cx| {
                 cx.update(|cx| {
-                    init_gamepad_input_mode(cx);
+                    init_focus_engine(cx);
                     assert!(!should_show_focus_ring(cx));
 
-                    // Switching to Gamepad enables directional_focus_visible and shows focus ring
+                    // Switching to Gamepad enables focus rings
                     assert!(set_input_mode(InputMode::Gamepad, None, cx));
                     assert!(should_show_focus_ring(cx));
 
-                    // Switching to Pointer clears directional_focus_visible and hides focus ring
+                    // Switching to Pointer clears focus rings
                     assert!(set_input_mode(InputMode::Pointer, None, cx));
                     assert!(!should_show_focus_ring(cx));
 
-                    // Keyboard directional navigation can show focus ring even in Pointer mode
+                    // Keyboard directional navigation shows focus ring via FocusInputMode::Keyboard
                     assert!(set_directional_focus_visible(true, cx));
                     assert!(!set_directional_focus_visible(true, cx));
                     assert!(should_show_focus_ring(cx));
 
-                    // Pointer activity resets directional_focus_visible
+                    // Pointer activity resets focus rings
                     set_input_mode(InputMode::Pointer, None, cx);
                     assert!(!should_show_focus_ring(cx));
 
@@ -811,110 +562,6 @@ mod tests {
             })
             .detach();
         });
-    }
-
-    #[test]
-    fn spatial_2d_multi_column_row_and_horizontal_boundaries() {
-        // Row 0: [Swatch0, Swatch1, Swatch2, Swatch3]
-        // Row 1: [Save]
-        let rows = vec![vec![0, 1, 2, 3], vec![4]];
-        let empty_bounds = std::collections::HashMap::new();
-
-        // Entry from None
-        assert_eq!(
-            navigate_spatial_2d(None, &rows, &empty_bounds, Direction::Down),
-            SpatialNavResult::Moved(0)
-        );
-        assert_eq!(
-            navigate_spatial_2d(None, &rows, &empty_bounds, Direction::Up),
-            SpatialNavResult::Moved(4)
-        );
-
-        // Move right across swatches, then hit Boundary(Right) without wrapping/jumping rows
-        assert_eq!(
-            navigate_spatial_2d(Some(&0), &rows, &empty_bounds, Direction::Right),
-            SpatialNavResult::Moved(1)
-        );
-        assert_eq!(
-            navigate_spatial_2d(Some(&3), &rows, &empty_bounds, Direction::Right),
-            SpatialNavResult::Boundary(Direction::Right)
-        );
-        assert_eq!(
-            navigate_spatial_2d(Some(&0), &rows, &empty_bounds, Direction::Left),
-            SpatialNavResult::Boundary(Direction::Left)
-        );
-
-        // Single item on row 1 hits Left/Right boundaries instead of jumping to row 0
-        assert_eq!(
-            navigate_spatial_2d(Some(&4), &rows, &empty_bounds, Direction::Left),
-            SpatialNavResult::Boundary(Direction::Left)
-        );
-        assert_eq!(
-            navigate_spatial_2d(Some(&4), &rows, &empty_bounds, Direction::Right),
-            SpatialNavResult::Boundary(Direction::Right)
-        );
-
-        // Up/Down boundaries at top and bottom edges
-        assert_eq!(
-            navigate_spatial_2d(Some(&1), &rows, &empty_bounds, Direction::Up),
-            SpatialNavResult::Boundary(Direction::Up)
-        );
-        assert_eq!(
-            navigate_spatial_2d(Some(&4), &rows, &empty_bounds, Direction::Down),
-            SpatialNavResult::Boundary(Direction::Down)
-        );
-    }
-
-    #[test]
-    fn spatial_2d_wide_button_above_two_narrow_buttons() {
-        // Row 0: [Wide]
-        // Row 1: [LeftBtn, RightBtn]
-        let rows = vec![vec!["wide"], vec!["left", "right"]];
-        let empty_bounds = std::collections::HashMap::new();
-
-        // Both LeftBtn and RightBtn go Up to Wide
-        assert_eq!(
-            navigate_spatial_2d(Some(&"left"), &rows, &empty_bounds, Direction::Up),
-            SpatialNavResult::Moved("wide")
-        );
-        assert_eq!(
-            navigate_spatial_2d(Some(&"right"), &rows, &empty_bounds, Direction::Up),
-            SpatialNavResult::Moved("wide")
-        );
-
-        // Live bounds override grid: Wide positioned on the right side prefers RightBtn
-        let mut live = std::collections::HashMap::new();
-        live.insert(
-            "wide",
-            FocusRect {
-                x: 600.0,
-                y: 0.0,
-                w: 300.0,
-                h: 50.0,
-            },
-        );
-        live.insert(
-            "left",
-            FocusRect {
-                x: 0.0,
-                y: 100.0,
-                w: 400.0,
-                h: 50.0,
-            },
-        );
-        live.insert(
-            "right",
-            FocusRect {
-                x: 500.0,
-                y: 100.0,
-                w: 400.0,
-                h: 50.0,
-            },
-        );
-        assert_eq!(
-            navigate_spatial_2d(Some(&"wide"), &rows, &live, Direction::Down),
-            SpatialNavResult::Moved("right")
-        );
     }
 
     #[test]
@@ -1191,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn pointer_move_syncs_focus_engine_and_legacy_input_mode_together() {
+    fn pointer_move_updates_focus_engine_input_mode() {
         use dolphin_components::focus::{FocusEngine, FocusInputMode, init_focus_engine};
         use gpui::QuitMode;
 
@@ -1200,13 +847,11 @@ mod tests {
             .run(|cx| {
                 cx.spawn(async move |cx| {
                     cx.update(|cx| {
-                        init_gamepad_input_mode(cx);
                         init_focus_engine(cx);
-                        set_input_mode(InputMode::Gamepad, None, cx);
                         cx.global_mut::<FocusEngine>()
                             .set_input_mode(FocusInputMode::Gamepad);
 
-                        // Anchor move + jitter under 8px keeps both modes visible.
+                        // Anchor move + jitter under 8px keeps rings visible.
                         assert!(!note_unified_pointer_move(
                             point(Pixels::from(100.0), Pixels::from(100.0)),
                             8.0,
@@ -1220,7 +865,7 @@ mod tests {
                         assert!(should_show_focus_ring(cx));
                         assert!(cx.global::<FocusEngine>().should_show_focus_ring());
 
-                        // Move >= 8px hides focus rings in both systems.
+                        // Move >= 8px hides focus rings in FocusEngine.
                         assert!(note_unified_pointer_move(
                             point(Pixels::from(110.0), Pixels::from(100.0)),
                             8.0,

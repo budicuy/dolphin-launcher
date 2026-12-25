@@ -45,8 +45,8 @@ use dolphin_ui_sfx::{UiSfxEngine, UiSfxKind};
 
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use crate::gamepad::{
-    GamepadInputMode, current_input_mode, scroll_handle_by_gamepad, set_directional_focus_visible,
-    set_input_mode, should_show_focus_ring,
+    current_input_mode, scroll_handle_by_gamepad, set_directional_focus_visible, set_input_mode,
+    should_show_focus_ring,
 };
 use crate::global_hud::{GlobalDrawer, GlobalHud, SettingsPanel};
 use crate::home_stage::BackgroundStage;
@@ -296,7 +296,6 @@ pub struct GamepadShell {
     library: Entity<LibraryEntity>,
     queue: Entity<QueueUiEntity>,
     session: Entity<SessionEntity>,
-    sfx: Arc<UiSfxEngine>,
     global_hud: Entity<GlobalHud>,
     owns_local_hud: bool,
     settings_panel: Entity<SettingsPanel>,
@@ -408,6 +407,9 @@ impl GamepadShell {
         owns_local_hud: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        if cx.try_global::<dolphin_components::ComponentSfxSink>().is_none() {
+            crate::register_ui_sfx_sink(cx, sfx);
+        }
         let focus_handle = cx.focus_handle();
         let settings_panel = global_hud.read(cx).settings_panel().clone();
         let overview_scroll = ScrollHandle::new();
@@ -599,8 +601,6 @@ impl GamepadShell {
         .detach();
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
-        cx.observe_global::<GamepadInputMode>(|_, cx| cx.notify())
-            .detach();
 
         let mut controller = GamepadUiController::new();
         let mut poster_key_cache = PosterKeyCache::default();
@@ -623,7 +623,6 @@ impl GamepadShell {
             library,
             queue,
             session,
-            sfx,
             global_hud,
             owns_local_hud,
             settings_panel,
@@ -912,12 +911,12 @@ impl GamepadShell {
         let res = self.controller.toggle_library_overlay(open);
         match res.effect {
             GamepadUiEffect::OpenLibraryOverlay => {
-                self.play_sfx(res.sfx);
+                Self::emit_sfx(res.sfx, cx);
                 self.open_library_overlay_visual(cx);
                 true
             }
             GamepadUiEffect::CloseLibraryOverlay => {
-                self.play_sfx(res.sfx);
+                Self::emit_sfx(res.sfx, cx);
                 self.close_library_overlay_visual(cx);
                 self.focus_handle.focus(window, cx);
                 true
@@ -1112,7 +1111,7 @@ impl GamepadShell {
                 self.sync_selected_card(card, cx);
             }
             if emit_sfx {
-                self.play_sfx(Some(sfx));
+                Self::emit_sfx(Some(sfx), cx);
             }
             return true;
         }
@@ -1306,7 +1305,7 @@ impl GamepadShell {
                         .game_settings_modal
                         .update(cx, |m, cx| m.dismiss_back_capture(cx))
                 {
-                    self.play_sfx(Some(UiSfxKind::Back));
+                    Self::emit_sfx(Some(UiSfxKind::Back), cx);
                     cx.notify();
                     return true;
                 }
@@ -1346,7 +1345,7 @@ impl GamepadShell {
                 if was_capturing || !handled {
                     if !handled {
                         let res = self.controller.toggle_library_overlay(false);
-                        self.play_sfx(res.sfx.or(Some(UiSfxKind::Back)));
+                        Self::emit_sfx(res.sfx.or(Some(UiSfxKind::Back)), cx);
                         self.close_library_overlay_visual(cx);
                     }
                     self.focus_handle.focus(window, cx);
@@ -1450,7 +1449,7 @@ impl GamepadShell {
         let card = GamepadCardRef::Installed(install_id.to_string());
         if self.controller.surface() != GamepadSurface::Detail {
             let res = self.controller.enter_detail_for(cards.len(), is_installed);
-            self.play_sfx(res.sfx);
+            Self::emit_sfx(res.sfx, cx);
             self.open_detail_for_card(&card, cx);
         } else {
             self.opened_target = Some(card.clone());
@@ -1555,12 +1554,12 @@ impl GamepadShell {
         self.focus_handle.focus(window, cx);
 
         let Some(idx) = target_idx else {
-            self.play_sfx(close_res.sfx);
+            Self::emit_sfx(close_res.sfx, cx);
             cx.notify();
             return;
         };
         let Some(card) = cards.get(idx).cloned() else {
-            self.play_sfx(close_res.sfx);
+            Self::emit_sfx(close_res.sfx, cx);
             cx.notify();
             return;
         };
@@ -1568,7 +1567,7 @@ impl GamepadShell {
         if self.controller.surface() == GamepadSurface::Detail
             && idx == self.controller.focused_index()
         {
-            self.play_sfx(close_res.sfx);
+            Self::emit_sfx(close_res.sfx, cx);
             cx.notify();
             return;
         }
@@ -1721,9 +1720,19 @@ impl GamepadShell {
         .detach();
     }
 
-    fn play_sfx(&self, sfx: Option<UiSfxKind>) {
+    fn emit_sfx(sfx: Option<UiSfxKind>, cx: &App) {
         if let Some(kind) = sfx {
-            self.sfx.play(kind);
+            let ev = match kind {
+                UiSfxKind::Move => ComponentSfxEvent::Move,
+                UiSfxKind::Focus => ComponentSfxEvent::Focus,
+                UiSfxKind::Confirm => ComponentSfxEvent::Confirm,
+                UiSfxKind::Back => ComponentSfxEvent::Back,
+                UiSfxKind::Play => ComponentSfxEvent::Play,
+                UiSfxKind::ToggleOn => ComponentSfxEvent::ToggleOn,
+                UiSfxKind::ToggleOff => ComponentSfxEvent::ToggleOff,
+                UiSfxKind::MenuOpen => ComponentSfxEvent::MenuOpen,
+            };
+            dolphin_components::emit_component_sfx(cx, ev);
         }
     }
 
@@ -1771,14 +1780,14 @@ impl GamepadShell {
                         match cta_presentation.action {
                             Some(GameAction::Resume) => {
                                 if emit_sfx {
-                                    self.sfx.play(UiSfxKind::Confirm);
+                                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
                                 }
                                 let fut = self.backend.queue_command(QueueCommand::Resume(job_id));
                                 self.dispatch_backend_error_toast(fut, cx);
                             }
                             Some(GameAction::Pause) => {
                                 if emit_sfx {
-                                    self.sfx.play(UiSfxKind::Confirm);
+                                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
                                 }
                                 let fut = self.backend.queue_command(QueueCommand::Pause(job_id));
                                 self.dispatch_backend_error_toast(fut, cx);
@@ -1789,7 +1798,7 @@ impl GamepadShell {
                     }
                 }
                 if emit_sfx {
-                    self.sfx.play(UiSfxKind::Confirm);
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
                 }
                 self.open_download_modal(game_id, false, cx);
             }
@@ -1830,7 +1839,7 @@ impl GamepadShell {
                         self.pending_launches.insert(install.id.clone());
                         self.check_update.clear_up_to_date();
                         if emit_sfx {
-                            self.sfx.play(UiSfxKind::Play);
+                            dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Play);
                         }
                         let launched_id = install.id.clone();
                         let fut = self
@@ -1856,7 +1865,7 @@ impl GamepadShell {
                     }
                     Some(GameAction::Cancel) => {
                         if emit_sfx {
-                            self.sfx.play(UiSfxKind::Back);
+                            dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
                         }
                         let fut = self
                             .backend
@@ -1865,7 +1874,7 @@ impl GamepadShell {
                     }
                     Some(GameAction::Update) => {
                         if emit_sfx {
-                            self.sfx.play(UiSfxKind::Confirm);
+                            dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
                         }
                         let fut = self
                             .backend
@@ -1874,14 +1883,14 @@ impl GamepadShell {
                     }
                     Some(GameAction::Download) => {
                         if emit_sfx {
-                            self.sfx.play(UiSfxKind::Confirm);
+                            dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
                         }
                         self.open_download_modal(install.game_id.clone(), false, cx);
                     }
                     Some(GameAction::Resume) => {
                         if let Some(job_id) = action_state.active_job_id {
                             if emit_sfx {
-                                self.sfx.play(UiSfxKind::Confirm);
+                                dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
                             }
                             let fut = self.backend.queue_command(QueueCommand::Resume(job_id));
                             self.dispatch_backend_error_toast(fut, cx);
@@ -1890,7 +1899,7 @@ impl GamepadShell {
                     Some(GameAction::Pause) => {
                         if let Some(job_id) = action_state.active_job_id {
                             if emit_sfx {
-                                self.sfx.play(UiSfxKind::Confirm);
+                                dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
                             }
                             let fut = self.backend.queue_command(QueueCommand::Pause(job_id));
                             self.dispatch_backend_error_toast(fut, cx);
@@ -1932,7 +1941,7 @@ impl GamepadShell {
 
         self.check_update.begin(install_id.clone());
         if emit_sfx {
-            self.play_sfx(Some(UiSfxKind::Confirm));
+            Self::emit_sfx(Some(UiSfxKind::Confirm), cx);
         }
         cx.notify();
 
@@ -2318,7 +2327,7 @@ impl Render for GamepadShell {
                         if prev == idx {
                             let active_id = FocusNodeId::from("gamepad.carousel.active");
                             if !FocusEngine::activate_from_pointer(active_id, window, cx) {
-                                this.play_sfx(Some(UiSfxKind::Confirm));
+                                Self::emit_sfx(Some(UiSfxKind::Confirm), cx);
                                 this.open_focused_card_detail_silent(cx);
                             }
                         } else {

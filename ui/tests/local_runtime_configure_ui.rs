@@ -22,7 +22,6 @@ use dolphin_domain::{
 };
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{LibraryEntity, SessionEntity};
-use dolphin_ui::gamepad::GamepadInputMode;
 use dolphin_ui::global_hud::local_game_settings::{
     LocalGameTab, LocalGameUninstallPrompt, MAX_PROTON_RELEASES_UI,
 };
@@ -410,7 +409,6 @@ fn umu_up_to_date_hides_update_and_outdated_shows_update() {
             cx.spawn(async move |cx| {
                 cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     let lib = cx.new(|_| LibraryEntity::new());
                     let sess = cx.new(|_| {
                         let mut s = SessionEntity::new();
@@ -482,7 +480,6 @@ fn copy_path_open_folder_tabs_and_max_eight_releases() {
             cx.spawn(async move |cx| {
                 let (win, panel) = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     init_focus_engine(cx);
                     let lib = cx.new(|_| LibraryEntity::new());
                     let sess = cx.new(|_| {
@@ -641,7 +638,6 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
             cx.spawn(async move |cx| {
                 let (win, panel_entity, sess) = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     let lib = cx.new(|_| LibraryEntity::new());
                     let sess = cx.new(|_| {
                         let mut s = SessionEntity::new();
@@ -930,7 +926,6 @@ fn default_proton_and_steamrt_dropdown_with_download_and_2d_left_right_nav() {
             cx.spawn(async move |cx| {
                 let win = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     let lib = cx.new(|_| LibraryEntity::new());
                     let sess = cx.new(|_| {
                         let mut s = SessionEntity::new();

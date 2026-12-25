@@ -14,9 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dolphin_backend_api::LauncherBackend;
-use dolphin_components::{ActiveLocale, DesignTokens, LocaleExt, ThemeExt};
+use dolphin_components::{ActiveLocale, ComponentSfxEvent, DesignTokens, LocaleExt, ThemeExt};
 use dolphin_domain::RunningState;
-use dolphin_ui_sfx::UiSfxKind;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -24,7 +23,6 @@ use gpui::{
 };
 
 use crate::entities::{LibraryEntity, QueueUiEntity, SessionEntity};
-use crate::gamepad::GamepadInputMode;
 
 pub use self::downloads_panel::DownloadsPanel;
 pub use self::notifications_panel::NotificationsPanel;
@@ -132,8 +130,6 @@ impl GlobalHud {
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<ActiveLocale>(|_, cx| cx.notify())
-            .detach();
-        cx.observe_global::<GamepadInputMode>(|_, cx| cx.notify())
             .detach();
 
         let clock_session = session.clone();
@@ -246,7 +242,7 @@ impl GlobalHud {
         self.closing_drawer = None;
         self.drawer_timer_task = None;
         self.drawer_anim_gen = self.drawer_anim_gen.wrapping_add(1);
-        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+        dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
         cx.notify();
     }
 
@@ -390,7 +386,7 @@ impl GlobalHud {
             });
         }));
         if emit_sfx {
-            crate::play_ui_sfx(cx, UiSfxKind::Back);
+            dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
         }
         cx.notify();
     }
@@ -841,7 +837,6 @@ mod tests {
             cx.spawn(async move |cx| {
                 let win = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     let backend = settings_panel::test_mock_backend();
                     let library = cx.new(|_| LibraryEntity(LibraryState::default()));
                     let queue = cx.new(|_| QueueUiEntity(QueueState::default()));
@@ -894,7 +889,6 @@ mod tests {
             cx.spawn(async move |cx| {
                 let win = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     let backend = settings_panel::test_mock_backend();
                     let library = cx.new(|_| LibraryEntity(LibraryState::default()));
                     let queue = cx.new(|_| QueueUiEntity(QueueState::default()));
@@ -935,7 +929,6 @@ mod tests {
             cx.spawn(async move |cx| {
                 let win = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     let backend = settings_panel::test_mock_backend();
                     let library = cx.new(|_| LibraryEntity(LibraryState::default()));
                     let queue = cx.new(|_| QueueUiEntity(QueueState::default()));

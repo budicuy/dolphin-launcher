@@ -155,7 +155,7 @@ impl SettingsPanel {
         self.active_category = SettingsCategory::LocalGame;
         self.pending_focus_node = Some(FocusNodeId::from("gp_set_local_game_guide_thumb"));
         self.inline_prompt_choice = 0;
-        self.text_edit.reset();
+        self.editing_text = false;
         self.state.clear_all_delete_prompts();
         self.local_game_uninstall_prompt = None;
         self.local_game_default_proton_dropdown

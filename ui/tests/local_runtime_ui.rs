@@ -15,7 +15,6 @@ use dolphin_ui::entities::{
     DispatchTarget, LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity,
     dispatch_backend_event_sync,
 };
-use dolphin_ui::gamepad::GamepadInputMode;
 use dolphin_ui::global_hud::{GlobalDrawer, GlobalHud, SettingsCategory};
 use dolphin_ui::popups::local_runtime_required::{
     LOCAL_RUNTIME_REQUIRED_SCOPE_ID, WIZARD_MAX_PROTON_RELEASES, WizardStep, can_advance_from,
@@ -463,7 +462,6 @@ fn settings_category_local_game_renders_and_handles_redirect() {
             cx.spawn(async move |cx| {
                 cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     let backend = Arc::new(common::StubBackend::new());
                     let library = cx.new(|_| LibraryEntity(LibraryState::default()));
                     let queue = cx.new(|_| QueueUiEntity(QueueState::default()));
@@ -518,7 +516,6 @@ fn settings_category_local_game_gamepad_navigation_works() {
             cx.spawn(async move |cx| {
                 cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     let backend = Arc::new(common::StubBackend::new());
                     let library = cx.new(|_| LibraryEntity(LibraryState::default()));
                     let queue = cx.new(|_| QueueUiEntity(QueueState::default()));
@@ -578,7 +575,6 @@ fn game_settings_local_runtime_controls_only_appear_for_local_games() {
             cx.spawn(async move |cx| {
                 cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     let backend = Arc::new(common::StubBackend::new());
                     let nav = cx.new(|_| NavigationEntity::new());
                     let session = cx.new(|_| {
@@ -663,7 +659,6 @@ fn wizard_step_proton_is_single_column_scrollable_with_keyboard_nav() {
             cx.spawn(async move |cx| {
                 let window = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
-                    cx.set_global(GamepadInputMode::default());
                     dolphin_components::focus::init_focus_engine(cx);
                     let backend = Arc::new(common::StubBackend::new());
                     let nav = cx.new(|_| {

@@ -17,7 +17,6 @@ use dolphin_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, resolve_log_dir,
     spawn_event_dispatcher,
 };
-use dolphin_ui::gamepad::init_gamepad_input_mode;
 
 struct GamepadServiceGlobal(#[allow(dead_code)] GamepadServiceHandle);
 
@@ -99,7 +98,7 @@ fn main() {
 fn launch_application(cx: &mut App) {
     register_embedded_fonts(cx);
     init_design_system(cx);
-    init_gamepad_input_mode(cx);
+    dolphin_components::focus::init_focus_engine(cx);
 
     let (gamepad_handle, gamepad_rx, gamepad_gate) = GamepadService::start(GamepadConfig::default());
     cx.set_global(GamepadServiceGlobal(gamepad_handle));
