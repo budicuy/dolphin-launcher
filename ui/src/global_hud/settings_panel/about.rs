@@ -111,112 +111,104 @@ impl SettingsPanel {
                 t,
                 cx,
             ),
-            self.row_container(
-                "gp_set_row_about_copy_sys",
-                SettingsRow::AboutCopySystemInfo,
-                cx,
-                t,
-            )
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(cx.tr("settings.about_copy_sys")),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child(cx.tr("settings.about_copy_sys_desc")),
-                    ),
-            )
-            .child(
-                Button::new(copy_label)
-                    .id("gp_set_btn_about_copy_sys")
-                    .tone(if self.system_info_copied {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Secondary
-                    })
-                    .size(ButtonSize::Sm)
-                    .icon(
-                        svg()
-                            .path(if self.system_info_copied {
-                                "icons/check.svg"
-                            } else {
-                                "icons/copy.svg"
-                            })
-                            .size(t.scale.icon_sm())
-                            .text_color(if self.system_info_copied {
-                                t.colors.text_on_accent
-                            } else {
-                                t.colors.text_primary
-                            }),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.copy_system_info(cx);
-                    })),
-            )
-            .into_any_element(),
-            self.row_container(
-                "gp_set_row_about_logs",
-                SettingsRow::AboutOpenLogs,
-                cx,
-                t,
-            )
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(cx.tr("settings.about_session_logs")),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child(cx.tr("settings.about_session_logs_desc")),
-                    ),
-            )
-            .child(
-                Button::new(cx.tr("common.open_folder"))
-                    .id("gp_set_btn_about_logs")
-                    .tone(ButtonTone::Secondary)
-                    .size(ButtonSize::Sm)
-                    .icon(
-                        svg()
-                            .path("icons/folder.svg")
-                            .size(t.scale.icon_sm())
-                            .text_color(t.colors.text_primary),
-                    )
-                    .on_click(|_, _, _| {
-                        open_launcher_logs_dir();
-                    }),
-            )
-            .into_any_element(),
+            self.passive_card("gp_set_row_about_copy_sys", t)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_md())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .text_size(t.typography.sm())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(cx.tr("settings.about_copy_sys")),
+                        )
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_muted)
+                                .child(cx.tr("settings.about_copy_sys_desc")),
+                        ),
+                )
+                .child(
+                    Button::new(copy_label)
+                        .id("gp_set_btn_about_copy_sys")
+                        .focus_id("gp_set_btn_about_copy_sys")
+                        .tone(if self.system_info_copied {
+                            ButtonTone::Primary
+                        } else {
+                            ButtonTone::Secondary
+                        })
+                        .size(ButtonSize::Sm)
+                        .icon(
+                            svg()
+                                .path(if self.system_info_copied {
+                                    "icons/check.svg"
+                                } else {
+                                    "icons/copy.svg"
+                                })
+                                .size(t.scale.icon_sm())
+                                .text_color(if self.system_info_copied {
+                                    t.colors.text_on_accent
+                                } else {
+                                    t.colors.text_primary
+                                }),
+                        )
+                        .on_activate(Self::bind_action(cx, |this, _, cx| {
+                            this.copy_system_info(cx);
+                        })),
+                )
+                .into_any_element(),
+            self.passive_card("gp_set_row_about_logs", t)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_md())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .text_size(t.typography.sm())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(cx.tr("settings.about_session_logs")),
+                        )
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_muted)
+                                .child(cx.tr("settings.about_session_logs_desc")),
+                        ),
+                )
+                .child(
+                    Button::new(cx.tr("common.open_folder"))
+                        .id("gp_set_btn_about_logs")
+                        .focus_id("gp_set_btn_about_logs")
+                        .tone(ButtonTone::Secondary)
+                        .size(ButtonSize::Sm)
+                        .icon(
+                            svg()
+                                .path("icons/folder.svg")
+                                .size(t.scale.icon_sm())
+                                .text_color(t.colors.text_primary),
+                        )
+                        .on_activate(|_, _| {
+                            open_launcher_logs_dir();
+                        }),
+                )
+                .into_any_element(),
             links_header,
             self.render_about_link_row(
                 "gp_set_row_about_website",
@@ -283,7 +275,8 @@ impl SettingsPanel {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.row_container(row_id, row, cx, t)
+        let _ = row;
+        self.passive_card(row_id, t)
             .flex()
             .items_center()
             .justify_between()
@@ -313,6 +306,7 @@ impl SettingsPanel {
             .child(
                 Button::new(button_label)
                     .id(btn_id)
+                    .focus_id(btn_id)
                     .tone(ButtonTone::Secondary)
                     .size(ButtonSize::Sm)
                     .icon(
@@ -321,7 +315,7 @@ impl SettingsPanel {
                             .size(t.scale.icon_sm())
                             .text_color(t.colors.text_primary),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_activate(Self::bind_action(cx, move |this, _, cx| {
                         if url == ABOUT_HUD_REPO_URL {
                             this.open_external_url_via_backend(url, cx);
                         } else {

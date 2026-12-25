@@ -3354,13 +3354,500 @@ fn check_update_rows_stay_visible_and_show_optimistic_checking_state() {
 }
 
 #[test]
-fn settings_rail_click_sfx_uses_focus_when_switching_category() {
-    assert_eq!(
-        SettingsPanel::rail_click_sfx(SettingsCategory::General, SettingsCategory::Storage),
-        Some(dolphin_ui_sfx::UiSfxKind::Focus)
-    );
-    assert_eq!(
-        SettingsPanel::rail_click_sfx(SettingsCategory::Storage, SettingsCategory::Storage),
-        None
-    );
+fn settings_two_step_escape_returns_to_rail_then_closes_drawer() {
+    use std::sync::{Arc, Mutex};
+
+    use dolphin_components::ComponentSfxEvent;
+    use dolphin_components::focus::{
+        FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+        init_focus_engine,
+    };
+    use dolphin_components::{init_design_system, register_component_sfx};
+    use gpui::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx| {
+            cx.spawn(async move |cx| {
+                let events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+                let dismissed = Arc::new(Mutex::new(false));
+                let (window, events, dismissed) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let sink = Arc::clone(&events);
+                    register_component_sfx(cx, Arc::new(move |ev| sink.lock().unwrap().push(ev)));
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| SessionEntity::default());
+                    let d = Arc::clone(&dismissed);
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1000.0), s.pixels(700.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                cx.new(|cx| {
+                                    let mut p = SettingsPanel::new(backend, library, session, cx);
+                                    p.set_on_request_close(move |_, _| *d.lock().unwrap() = true);
+                                    p
+                                })
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw");
+                    (window, events, dismissed)
+                });
+
+                cx.update(|cx| {
+                    assert_eq!(
+                        cx.global::<FocusEngine>()
+                            .active_node(&FocusScopeId::from("settings_panel")),
+                        Some(&FocusNodeId::from("settings_rail_general"))
+                    );
+                    window
+                        .update(cx, |_, window, cx| {
+                            // Right enters settings.content; Back #1 returns to rail; Back #2 closes.
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Back,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("enter and back 1");
+                });
+                cx.update(|cx| {
+                    assert!(!*dismissed.lock().unwrap());
+                    assert_eq!(
+                        cx.global::<FocusEngine>()
+                            .active_node(&FocusScopeId::from("settings_panel")),
+                        Some(&FocusNodeId::from("settings_rail_general"))
+                    );
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Back,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("back 2");
+                });
+                cx.update(|cx| {
+                    assert!(*dismissed.lock().unwrap());
+                    assert_eq!(
+                        std::mem::take(&mut *events.lock().unwrap()),
+                        vec![
+                            ComponentSfxEvent::Focus,
+                            ComponentSfxEvent::Back,
+                            ComponentSfxEvent::Back,
+                        ]
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn settings_rail_navigation_and_click_emit_focus_sfx_and_enter_jumps_to_content() {
+    use std::sync::{Arc, Mutex};
+
+    use dolphin_components::ComponentSfxEvent;
+    use dolphin_components::focus::{
+        FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+        init_focus_engine,
+    };
+    use dolphin_components::{init_design_system, register_component_sfx};
+    use gpui::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx| {
+            cx.spawn(async move |cx| {
+                let events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+                let (window, events) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let sink = Arc::clone(&events);
+                    register_component_sfx(cx, Arc::new(move |ev| sink.lock().unwrap().push(ev)));
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| SessionEntity::default());
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1000.0), s.pixels(700.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| cx.new(|cx| SettingsPanel::new(backend, library, session, cx)),
+                        )
+                        .expect("open window")
+                        .into();
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw");
+                    (window, events)
+                });
+
+                cx.update(|cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            // Down switches rail category immediately to Downloads with Focus SFX.
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("down");
+                });
+                cx.update(|cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                            // Activate on active rail category jumps into content pane with Focus SFX.
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("enter content");
+                    let active = cx
+                        .global::<FocusEngine>()
+                        .active_node(&FocusScopeId::from("settings_panel"))
+                        .cloned();
+                    assert_ne!(active, Some(FocusNodeId::from("settings_rail_downloads")));
+                    assert_eq!(
+                        std::mem::take(&mut *events.lock().unwrap()),
+                        vec![ComponentSfxEvent::Focus, ComponentSfxEvent::Focus]
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn storage_hero_cards_navigate_2d_without_overlap_and_action_menu_traps_escape() {
+    use std::sync::{Arc, Mutex};
+
+    use dolphin_components::ComponentSfxEvent;
+    use dolphin_components::focus::{
+        FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+        ScopeLayer, init_focus_engine,
+    };
+    use dolphin_components::{init_design_system, register_component_sfx};
+    use gpui::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx| {
+            cx.spawn(async move |cx| {
+                let events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+                let dismissed = Arc::new(Mutex::new(false));
+                let (window, events, dismissed) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let sink = Arc::clone(&events);
+                    register_component_sfx(cx, Arc::new(move |ev| sink.lock().unwrap().push(ev)));
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| {
+                        let mut lib = LibraryEntity::default();
+                        lib.0.installs = vec![InstallCard {
+                            id: "genshin".into(),
+                            game_id: "genshin".into(),
+                            display_name: "Genshin Impact".into(),
+                            icon_path: None,
+                            background_image_path: None,
+                            installed_version: "5.0.0".into(),
+                            latest_version: "5.0.0".into(),
+                            sort_order: 0,
+                            is_local_game: false,
+                            has_custom_background: false,
+                            last_played_at: None,
+                        }];
+                        lib
+                    });
+                    let session = cx.new(|_| SessionEntity::default());
+                    let d = Arc::clone(&dismissed);
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1000.0), s.pixels(700.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                cx.new(|cx| {
+                                    let mut p = SettingsPanel::new(backend, library, session, cx);
+                                    p.select_category(SettingsCategory::Storage, cx);
+                                    p.set_on_request_close(move |_, _| *d.lock().unwrap() = true);
+                                    p
+                                })
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw");
+                    (window, events, dismissed)
+                });
+
+                cx.update(|cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            cx.global_mut::<FocusEngine>().focus_group(
+                                &FocusScopeId::from("settings_panel"),
+                                &dolphin_components::focus::FocusGroupId::from("settings.content"),
+                            );
+                            let _ = window.draw(cx);
+                            // Jump directly onto left hero card summary.
+                            let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                &FocusNodeId::from("gp_st_card_games"),
+                            );
+                            // Right jumps directly to right hero card summary.
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>()
+                                    .active_node(&FocusScopeId::from("settings_panel")),
+                                Some(&FocusNodeId::from("gp_st_card_prefixes"))
+                            );
+                            // Left back to games card, then Down lands on Change button.
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Left),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>()
+                                    .active_node(&FocusScopeId::from("settings_panel")),
+                                Some(&FocusNodeId::from("gp_st_change_install_dir"))
+                            );
+                            // Down from Change lands on first row's `⋯` ActionMenu trigger.
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("navigate storage");
+                });
+                cx.update(|cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                            assert_eq!(
+                                cx.global::<FocusEngine>().top_scope_layer(),
+                                Some(ScopeLayer::Popup)
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Back,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("close menu");
+                });
+                cx.update(|cx| {
+                    assert!(!*dismissed.lock().unwrap());
+                    assert_eq!(
+                        std::mem::take(&mut *events.lock().unwrap()).last(),
+                        Some(&ComponentSfxEvent::Back)
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn general_tab_sliders_use_option_b_grab_and_ui_sfx_mute_preserves_toggle_off() {
+    use std::sync::{Arc, Mutex};
+
+    use dolphin_components::ComponentSfxEvent;
+    use dolphin_components::focus::{
+        FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+        init_focus_engine,
+    };
+    use dolphin_components::{init_design_system, register_component_sfx};
+    use gpui::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx| {
+            cx.spawn(async move |cx| {
+                let events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+                let (window, events) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let sink = Arc::clone(&events);
+                    register_component_sfx(cx, Arc::new(move |ev| sink.lock().unwrap().push(ev)));
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| SessionEntity::default());
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1000.0), s.pixels(700.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| cx.new(|cx| SettingsPanel::new(backend, library, session, cx)),
+                        )
+                        .expect("open window")
+                        .into();
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw");
+                    (window, events)
+                });
+
+                cx.update(|cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = cx
+                                .global_mut::<FocusEngine>()
+                                .sync_pointer_focus(&FocusNodeId::from("gp_set_ui_scale_track"));
+                            // Ungrabbed Left spills back to settings.rail.
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Left),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>()
+                                    .active_node(&FocusScopeId::from("settings_panel")),
+                                Some(&FocusNodeId::from("settings_rail_general"))
+                            );
+                            // Jump back to slider, grab, step right, release keeping value.
+                            let _ = cx
+                                .global_mut::<FocusEngine>()
+                                .sync_pointer_focus(&FocusNodeId::from("gp_set_ui_scale_track"));
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert!(
+                                cx.global::<FocusEngine>()
+                                    .is_grabbed(&FocusNodeId::from("gp_set_ui_scale_track"))
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Back,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert!(
+                                !cx.global::<FocusEngine>()
+                                    .is_grabbed(&FocusNodeId::from("gp_set_ui_scale_track"))
+                            );
+                        })
+                        .expect("slider flow");
+                    assert_eq!(
+                        std::mem::take(&mut *events.lock().unwrap()),
+                        vec![
+                            ComponentSfxEvent::Focus,
+                            ComponentSfxEvent::Confirm,
+                            ComponentSfxEvent::Focus,
+                            ComponentSfxEvent::Back,
+                        ]
+                    );
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = cx
+                                .global_mut::<FocusEngine>()
+                                .sync_pointer_focus(&FocusNodeId::from("gp_set_toggle_ui_sfx"));
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("mute ui sfx");
+                });
+                cx.update(|cx| {
+                    assert_eq!(
+                        std::mem::take(&mut *events.lock().unwrap()),
+                        vec![ComponentSfxEvent::ToggleOff]
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
 }

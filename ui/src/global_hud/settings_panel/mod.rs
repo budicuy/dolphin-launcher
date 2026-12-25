@@ -21,12 +21,17 @@ use gpui::{
 };
 use dolphin_app_state::format_bytes_compact;
 use dolphin_backend_api::LauncherBackend;
+use dolphin_components::focus::{
+    FocusDirection, FocusGroup, FocusNodeId, FocusScope, ScopeLayer, SpilloverPolicy,
+    TabActivationMode, is_node_visually_focused,
+};
 use dolphin_components::select_dropdown::SelectDropdown;
 use dolphin_components::text_input::TextInput;
 use dolphin_components::tooltip::{TooltipPlacement, TooltipWrapper};
 use dolphin_components::{
-    ActiveLocale, AppLocale, Button, ButtonSize, ButtonTone, DesignTokens, LocaleExt,
-    SteppedSlider, ThemeExt, ToggleSwitch,
+    ActionCard, ActiveLocale, AppLocale, Button, ButtonSize, ButtonTone, ComponentSfxEvent,
+    DesignTokens, LocaleExt, SteppedSlider, SurfaceBorder, SurfacePadding, SurfaceRadius,
+    SurfaceTone, TabItem, ThemeExt, ToggleSwitch,
 };
 use dolphin_domain::{
     AfterLaunchAction, AppUpdateOperationState, AppUpdateStatus, DolphinHudHealth,
@@ -280,6 +285,7 @@ impl SettingsRow {
 }
 
 type OpenGameSettingsCallback = Rc<dyn Fn(String, &mut App)>;
+type RequestCloseCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Dedicated 2-zone split-pane Settings panel shared across Classic Mode and Gamepad Mode.
 type MenuBoundsCell = Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>;
@@ -347,6 +353,7 @@ pub struct SettingsPanel {
     pub(super) storage_menu_bounds: std::cell::RefCell<std::collections::HashMap<String, MenuBoundsCell>>,
     pub(super) storage_confirm_uninstall_id: Option<String>,
     pub(super) on_open_game_settings: Option<OpenGameSettingsCallback>,
+    on_request_close: Option<RequestCloseCallback>,
 }
 
 impl SettingsPanel {
@@ -366,7 +373,8 @@ impl SettingsPanel {
                 AppLocale::ALL.to_vec(),
                 |loc: &AppLocale| SharedString::from(loc.native_label()),
                 cx,
-            );
+            )
+            .focus_id("gp_set_language_dropdown");
             let idx = AppLocale::ALL.iter().position(|&l| l == initial_locale);
             dd.set_selected_index(idx, cx);
             let weak = panel_weak.clone();
@@ -418,22 +426,32 @@ impl SettingsPanel {
         });
         let gamepad_mode_ui_toggle =
             cx.new(|_| ToggleSwitch::new(initial_settings.gamepad_mode_ui));
-        let ui_sound_effects_toggle =
-            cx.new(|_| ToggleSwitch::new(initial_settings.ui_sound_effects));
-        let startup_video_toggle =
-            cx.new(|_| ToggleSwitch::new(initial_settings.startup_video_enabled));
-        let navigation_guide_toggle =
-            cx.new(|_| ToggleSwitch::new(initial_settings.show_navigation_guide));
-        let brand_logo_toggle =
-            cx.new(|_| ToggleSwitch::new(initial_settings.show_brand_logo));
+        let ui_sound_effects_toggle = cx.new(|_| {
+            ToggleSwitch::new(initial_settings.ui_sound_effects).focus_id("gp_set_toggle_ui_sfx")
+        });
+        let startup_video_toggle = cx.new(|_| {
+            ToggleSwitch::new(initial_settings.startup_video_enabled)
+                .focus_id("gp_set_toggle_startup_video")
+        });
+        let navigation_guide_toggle = cx.new(|_| {
+            ToggleSwitch::new(initial_settings.show_navigation_guide)
+                .focus_id("gp_set_toggle_navigation_guide")
+        });
+        let brand_logo_toggle = cx.new(|_| {
+            ToggleSwitch::new(initial_settings.show_brand_logo).focus_id("gp_set_toggle_brand_logo")
+        });
         let sgdb_placeholder = cx.tr("settings.general_sgdb_placeholder");
         let steamgriddb_api_key_input = cx.new(|cx| {
-            let mut input = TextInput::new(cx).placeholder(sgdb_placeholder);
+            let mut input = TextInput::new(cx)
+                .focus_id("gp_set_sgdb_api_key_input")
+                .placeholder(sgdb_placeholder);
             input.set_text(initial_settings.steamgriddb_api_key.clone(), cx);
             input
         });
-        let allow_downloads_while_playing_toggle =
-            cx.new(|_| ToggleSwitch::new(initial_settings.allow_downloads_while_playing));
+        let allow_downloads_while_playing_toggle = cx.new(|_| {
+            ToggleSwitch::new(initial_settings.allow_downloads_while_playing)
+                .focus_id("gp_set_toggle_allow_downloads")
+        });
         let auto_check_updates_toggle =
             cx.new(|_| ToggleSwitch::new(initial_settings.auto_check_updates));
 
@@ -658,6 +676,24 @@ impl SettingsPanel {
             storage_menu_bounds: std::cell::RefCell::new(std::collections::HashMap::new()),
             storage_confirm_uninstall_id: None,
             on_open_game_settings: None,
+            on_request_close: None,
+        }
+    }
+
+    /// Sets the callback invoked when the `settings_panel` scope dismisses on `Back`/`Esc`.
+    pub fn set_on_request_close(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_request_close = Some(Rc::new(handler));
+    }
+
+    pub(super) fn bind_action(
+        cx: &Context<Self>,
+        handler: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&mut Window, &mut App) + 'static {
+        let weak = cx.entity().downgrade();
+        move |window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                handler(this, window, cx);
+            });
         }
     }
 
@@ -1362,14 +1398,6 @@ impl SettingsPanel {
         let mut offset = self.scroll_handle.offset();
         offset.y = Pixels::from(0.0);
         self.scroll_handle.set_offset(offset);
-    }
-
-    /// Returns the navigation SFX to play when clicking a Settings rail category item.
-    fn rail_click_sfx(
-        active: SettingsCategory,
-        clicked: SettingsCategory,
-    ) -> Option<dolphin_ui_sfx::UiSfxKind> {
-        (active != clicked).then_some(dolphin_ui_sfx::UiSfxKind::Focus)
     }
 
     fn select_category(&mut self, category: SettingsCategory, cx: &mut Context<Self>) {
@@ -3562,6 +3590,17 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    pub(super) fn passive_card(&self, id: impl Into<ElementId>, t: &DesignTokens) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .w_full()
+            .p(t.scale.space_md())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+    }
+
     pub(super) fn row_container(
         &self,
         id: impl Into<ElementId>,
@@ -3681,7 +3720,6 @@ impl Render for SettingsPanel {
         let t = *cx.tokens();
         self.focus_bounds.borrow_mut().clear();
 
-        let show_ring = should_show_focus_ring(cx);
         let mut rail = div()
             .id("gamepad-settings-rail")
             .w(t.scale.gamepad_settings_rail_width())
@@ -3711,102 +3749,30 @@ impl Render for SettingsPanel {
                 &hud_status,
                 &app_update_status,
             );
-            let is_focused = show_ring
-                && !self.has_inline_confirmation()
-                && self.active_zone == SettingsFocusZone::Rail
-                && is_active;
-            let mut item = div()
-                .id(SharedString::from(format!("gp_set_rail_{}", cat.id_slug())))
-                .cursor_pointer()
-                .w_full()
-                .px(t.scale.space_sm())
-                .py(t.scale.space_sm())
-                .rounded(t.radius.md)
-                .flex()
-                .items_center()
-                .gap(t.scale.space_sm())
-                .bg(if is_focused {
+            let rail_id = format!("settings_rail_{}", cat.id_slug());
+            let visually_focused =
+                is_node_visually_focused(cx, &FocusNodeId::from(rail_id.clone()));
+            let icon = svg()
+                .path(cat.icon_path())
+                .size(t.scale.icon_sm())
+                .flex_shrink_0()
+                .text_color(if is_active || visually_focused {
                     t.colors.accent_primary
-                } else if is_active {
-                    t.colors.accent_soft
                 } else {
-                    t.colors.transparent
-                })
-                .hover(|s| {
-                    if is_active {
-                        s
-                    } else {
-                        s.bg(t.colors.bg_surface_hover)
-                    }
+                    t.colors.text_secondary
                 });
-
-            if is_focused || is_active {
-                item = item.border_1().border_color(t.colors.accent_primary);
-            } else {
-                item = item.border_1().border_color(t.colors.transparent);
-            }
-
-            item = item
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(kind) = Self::rail_click_sfx(this.active_category, cat) {
-                        crate::play_ui_sfx(cx, kind);
-                    }
+            let badge = (badge_count > 0).then(|| SharedString::from(badge_count.to_string()));
+            let item = TabItem::new(rail_id, cat.localized_label(cx))
+                .active(is_active)
+                .full_width(true)
+                .activation_mode(TabActivationMode::ImmediateOnFocus)
+                .sfx(ComponentSfxEvent::Focus)
+                .enter_content_group("settings.content")
+                .icon(icon)
+                .badge(badge)
+                .on_select(Self::bind_action(cx, move |this, _, cx| {
                     this.select_category(cat, cx);
-                }))
-                .child(
-                    svg()
-                        .path(cat.icon_path())
-                        .size(t.scale.icon_sm())
-                        .flex_shrink_0()
-                        .text_color(if is_focused {
-                            t.colors.text_on_accent
-                        } else if is_active {
-                            t.colors.accent_primary
-                        } else {
-                            t.colors.text_secondary
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_size(t.typography.sm())
-                        .font_weight(if is_active {
-                            gpui::FontWeight::BOLD
-                        } else {
-                            gpui::FontWeight::MEDIUM
-                        })
-                        .text_color(if is_focused {
-                            t.colors.text_on_accent
-                        } else if is_active {
-                            t.colors.text_primary
-                        } else {
-                            t.colors.text_secondary
-                        })
-                        .child(cat.localized_label(cx)),
-                );
-
-            if badge_count > 0 {
-                item = item.child(
-                    div()
-                        .flex_shrink_0()
-                        .px(t.scale.space_xxs())
-                        .min_w(t.scale.badge_size())
-                        .h(t.scale.badge_size())
-                        .rounded(t.radius.full)
-                        .bg(t.colors.accent_primary)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(t.typography.xs())
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(t.colors.text_on_accent)
-                        .child(badge_count.to_string()),
-                );
-            }
-
+                }));
             rail = rail.child(item);
         }
 
@@ -3860,34 +3826,21 @@ impl Render for SettingsPanel {
                     cx.tr("settings.storage_refresh")
                 };
                 el.child(
-                    self.focus_button_wrap(&SettingsRow::StorageRefresh, &t, cx)
-                        .id("gp_st_refresh_focus_wrap")
-                        .on_prepaint({
-                            let bounds_map = Rc::clone(&self.focus_bounds);
-                            move |info, _, _| {
-                                record_focus_bounds(
-                                    &bounds_map,
-                                    SettingsRow::StorageRefresh,
-                                    info.bounds,
-                                );
-                            }
-                        })
-                        .child(
-                            Button::new(label)
-                                .id("gp_st_refresh_btn")
-                                .tone(ButtonTone::Secondary)
-                                .size(ButtonSize::Sm)
-                                .disabled(refreshing)
-                                .icon(
-                                    svg()
-                                        .path("icons/refresh.svg")
-                                        .size(t.scale.icon_sm())
-                                        .text_color(t.colors.text_primary),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.refresh_storage_summary_async(cx);
-                                })),
-                        ),
+                    Button::new(label)
+                        .id("gp_st_refresh_btn")
+                        .focus_id("gp_st_refresh_btn")
+                        .tone(ButtonTone::Secondary)
+                        .size(ButtonSize::Sm)
+                        .disabled(refreshing)
+                        .icon(
+                            svg()
+                                .path("icons/refresh.svg")
+                                .size(t.scale.icon_sm())
+                                .text_color(t.colors.text_primary),
+                        )
+                        .on_activate(Self::bind_action(cx, |this, _, cx| {
+                            this.refresh_storage_summary_async(cx);
+                        })),
                 )
             });
 
@@ -3923,14 +3876,44 @@ impl Render for SettingsPanel {
             content = content.child(el);
         }
 
-        div()
+        let rail_group = FocusGroup::new("settings.rail", rail).spillover(
+            FocusDirection::Right,
+            "settings.content",
+            SpilloverPolicy::LastFocusedOrNearest,
+        );
+        let content_group = FocusGroup::new("settings.content", content)
+            .scroll_handle(self.scroll_handle.clone())
+            .spillover(
+                FocusDirection::Left,
+                "settings.rail",
+                SpilloverPolicy::LastFocusedOrNearest,
+            )
+            .back_target("settings.rail");
+
+        let root = div()
             .id("gamepad-settings-panel-root")
             .size_full()
             .flex()
             .flex_row()
             .min_h_0()
-            .child(rail)
-            .child(content)
+            .child(rail_group)
+            .child(content_group);
+
+        let on_close = self.on_request_close.clone();
+        let weak_cycle = cx.entity().downgrade();
+        let mut scope = FocusScope::new("settings_panel", ScopeLayer::Drawer, root)
+            .default_node("settings_rail_general")
+            .on_cycle_tab(move |delta, _window, cx| {
+                let _ = weak_cycle.update(cx, |this, cx| {
+                    this.step_category(isize::from(delta), cx);
+                });
+            });
+        if let Some(cb) = on_close {
+            scope = scope.on_dismiss(move |window, cx| {
+                cb(window, cx);
+            });
+        }
+        scope
     }
 }
 

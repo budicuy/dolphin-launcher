@@ -31,6 +31,7 @@ pub struct TabItem {
     enter_content_group: Option<FocusGroupId>,
     neighbors: FocusNeighbors,
     icon: Option<AnyElement>,
+    badge: Option<SharedString>,
     on_select: Option<FocusCallback>,
 }
 
@@ -48,6 +49,7 @@ impl TabItem {
             enter_content_group: None,
             neighbors: FocusNeighbors::default(),
             icon: None,
+            badge: None,
             on_select: None,
         }
     }
@@ -99,6 +101,12 @@ impl TabItem {
     /// Adds an optional leading icon element.
     pub fn icon(mut self, icon: impl IntoElement) -> Self {
         self.icon = Some(icon.into_any_element());
+        self
+    }
+
+    /// Adds an optional trailing pill badge (e.g. update counter on Settings rail items).
+    pub fn badge(mut self, badge: Option<SharedString>) -> Self {
+        self.badge = badge;
         self
     }
 
@@ -176,7 +184,30 @@ impl RenderOnce for TabItem {
                 })
             })
             .when_some(self.icon, |d, icon| d.child(icon))
-            .child(self.label);
+            .child(
+                div()
+                    .when(self.full_width, |d| d.flex_1().min_w_0().truncate())
+                    .whitespace_nowrap()
+                    .child(self.label),
+            )
+            .when_some(self.badge, |d, badge| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(t.scale.space_xxs())
+                        .min_w(t.scale.badge_size())
+                        .h(t.scale.badge_size())
+                        .rounded(t.radius.full)
+                        .bg(t.colors.accent_primary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(t.typography.xs())
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(t.colors.text_on_accent)
+                        .child(badge),
+                )
+            });
 
         if self.disabled {
             return el.into_any_element();

@@ -91,7 +91,16 @@ impl GlobalHud {
             let backend = Arc::clone(&backend);
             let library = library.clone();
             let session = session.clone();
-            move |cx| SettingsPanel::new(backend, library, session, cx)
+            let hud_weak = cx.entity().downgrade();
+            move |cx| {
+                let mut panel = SettingsPanel::new(backend, library, session, cx);
+                panel.set_on_request_close(move |_window, cx| {
+                    let _ = hud_weak.update(cx, |hud, cx| {
+                        hud.close_drawer(cx);
+                    });
+                });
+                panel
+            }
         });
 
         let notifications_panel = cx.new({

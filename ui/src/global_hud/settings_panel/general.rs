@@ -7,15 +7,10 @@ impl SettingsPanel {
         let mut items = Vec::new();
         let gamepad_active = self.gamepad_mode_ui_toggle.read(cx).checked;
         items.push(
-            self.row_container(
-                "gp_set_row_gamepad_mode_ui",
-                SettingsRow::GamepadModeUi,
-                cx,
-                t,
-            )
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_sm())
+            self.passive_card("gp_set_row_gamepad_mode_ui", t)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_sm())
             .child(
                 div()
                     .flex()
@@ -65,16 +60,11 @@ impl SettingsPanel {
         );
 
         items.push(
-            self.row_container(
-                "gp_set_row_language",
-                SettingsRow::Language,
-                cx,
-                t,
-            )
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
+            self.passive_card("gp_set_row_language", t)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_md())
             .child(
                 div()
                     .flex_1()
@@ -106,15 +96,10 @@ impl SettingsPanel {
         );
 
         items.push(
-            self.row_container(
-                "gp_set_row_ui_scale",
-                SettingsRow::UiScale,
-                cx,
-                t,
-            )
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xs())
+            self.passive_card("gp_set_row_ui_scale", t)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xs())
             .child(
                 div()
                     .text_size(t.typography.sm())
@@ -133,15 +118,10 @@ impl SettingsPanel {
         );
 
         items.push(
-            self.row_container(
-                "gp_set_row_font_size",
-                SettingsRow::FontSize,
-                cx,
-                t,
-            )
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xs())
+            self.passive_card("gp_set_row_font_size", t)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xs())
             .child(
                 div()
                     .text_size(t.typography.sm())
@@ -159,33 +139,29 @@ impl SettingsPanel {
             .into_any_element(),
         );
 
-        items.push(self.render_toggle_row(
+        items.push(self.render_passive_toggle_row(
             "gp_set_row_ui_sfx",
-            SettingsRow::UiSoundEffects,
             cx.tr("settings.general_ui_sfx"),
             cx.tr("settings.general_ui_sfx_desc"),
             &self.ui_sound_effects_toggle,
             cx,
         ));
-        items.push(self.render_toggle_row(
+        items.push(self.render_passive_toggle_row(
             "gp_set_row_startup_video",
-            SettingsRow::StartupVideo,
             cx.tr("settings.general_startup_video"),
             cx.tr("settings.general_startup_video_desc"),
             &self.startup_video_toggle,
             cx,
         ));
-        items.push(self.render_toggle_row(
+        items.push(self.render_passive_toggle_row(
             "gp_set_row_navigation_guide",
-            SettingsRow::NavigationGuide,
             cx.tr("settings.general_nav_guide"),
             cx.tr("settings.general_nav_guide_desc"),
             &self.navigation_guide_toggle,
             cx,
         ));
-        items.push(self.render_toggle_row(
+        items.push(self.render_passive_toggle_row(
             "gp_set_row_brand_logo",
-            SettingsRow::BrandLogo,
             cx.tr("settings.general_brand_logo"),
             cx.tr("settings.general_brand_logo_desc"),
             &self.brand_logo_toggle,
@@ -212,27 +188,28 @@ impl SettingsPanel {
             lifecycle_pill = lifecycle_pill.child(
                 Button::new(label)
                     .id(format!("gp_{id}"))
+                    .focus_id(format!("gp_{id}"))
                     .tone(if active {
                         ButtonTone::Primary
                     } else {
                         ButtonTone::Ghost
                     })
                     .size(ButtonSize::Sm)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .sfx(if active {
+                        None
+                    } else {
+                        Some(ComponentSfxEvent::Confirm)
+                    })
+                    .on_activate(Self::bind_action(cx, move |this, _, cx| {
                         this.set_after_launch(action, cx);
                     })),
             );
         }
         items.push(
-            self.row_container(
-                "gp_set_row_after_launch",
-                SettingsRow::AfterLaunch,
-                cx,
-                t,
-            )
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xs())
+            self.passive_card("gp_set_row_after_launch", t)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xs())
             .child(
                 div()
                     .text_size(t.typography.sm())
@@ -251,56 +228,53 @@ impl SettingsPanel {
         );
 
         items.push(
-            self.row_container(
-                "global_set_row_steamgriddb_api_key",
-                SettingsRow::SteamGridDbApiKey,
-                cx,
-                t,
-            )
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xs())
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_xs())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(cx.tr("settings.general_sgdb_label")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                Button::new(cx.tr("common.clear"))
-                                    .id("global_settings_sgdb_clear")
-                                    .tone(ButtonTone::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_steamgriddb_api_key(true, cx);
-                                        this.exit_text_edit(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new(cx.tr("common.save"))
-                                    .id("global_settings_sgdb_save")
-                                    .tone(ButtonTone::Secondary)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_steamgriddb_api_key(false, cx);
-                                        this.exit_text_edit(window, cx);
-                                    })),
-                            ),
-                    ),
-            )
+            self.passive_card("global_set_row_steamgriddb_api_key", t)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xs())
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .text_size(t.typography.sm())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(cx.tr("settings.general_sgdb_label")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_xxs())
+                                .child(
+                                    Button::new(cx.tr("common.clear"))
+                                        .id("global_settings_sgdb_clear")
+                                        .focus_id("global_settings_sgdb_clear")
+                                        .tone(ButtonTone::Ghost)
+                                        .size(ButtonSize::Sm)
+                                        .on_activate(Self::bind_action(cx, |this, window, cx| {
+                                            this.save_steamgriddb_api_key(true, cx);
+                                            this.exit_text_edit(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(cx.tr("common.save"))
+                                        .id("global_settings_sgdb_save")
+                                        .focus_id("global_settings_sgdb_save")
+                                        .tone(ButtonTone::Secondary)
+                                        .size(ButtonSize::Sm)
+                                        .on_activate(Self::bind_action(cx, |this, window, cx| {
+                                            this.save_steamgriddb_api_key(false, cx);
+                                            this.exit_text_edit(window, cx);
+                                        })),
+                                ),
+                        ),
+                )
             .child(self.steamgriddb_api_key_input.clone())
             .child(
                 div()
@@ -320,15 +294,10 @@ impl SettingsPanel {
             .is_empty();
         if sgdb_key_empty {
             items.push(
-                self.row_container(
-                    "global_set_row_steamgriddb_api_help_link",
-                    SettingsRow::SteamGridDbApiHelpLink,
-                    cx,
-                    t,
-                )
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_xs())
+                self.passive_card("global_set_row_steamgriddb_api_help_link", t)
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xs())
                 .child(
                     div()
                         .text_size(t.typography.sm())
@@ -366,11 +335,12 @@ impl SettingsPanel {
                         .child(
                             Button::new(cx.tr("settings.general_get_api_key"))
                                 .id("global_settings_sgdb_open_api_prefs")
+                                .focus_id("global_settings_sgdb_open_api_prefs")
                                 .tone(ButtonTone::Secondary)
                                 .size(ButtonSize::Sm)
-                                .on_click(cx.listener(|_this, _, _, _cx| {
+                                .on_activate(|_, _| {
                                     Self::open_steamgriddb_api_prefs_url();
-                                })),
+                                }),
                         ),
                 )
                 .into_any_element(),

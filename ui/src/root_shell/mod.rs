@@ -1245,6 +1245,34 @@ impl RootShell {
                     _ => {}
                 }
             }
+            if self.global_hud.read(cx).active_drawer() == Some(GlobalDrawer::Settings)
+                && matches!(
+                    self.global_hud
+                        .read(cx)
+                        .settings_panel()
+                        .read(cx)
+                        .active_category(),
+                    crate::global_hud::SettingsCategory::General
+                        | crate::global_hud::SettingsCategory::Downloads
+                        | crate::global_hud::SettingsCategory::Storage
+                        | crate::global_hud::SettingsCategory::About
+                )
+                && !self
+                    .global_hud
+                    .read(cx)
+                    .settings_panel()
+                    .read(cx)
+                    .is_local_game_guide_lightbox_open()
+                && let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd)
+            {
+                let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                    focus_cmd, input_mode, window, cx,
+                );
+                if res.handled {
+                    cx.notify();
+                    return true;
+                }
+            }
             let handled = self
                 .global_hud
                 .update(cx, |hud, cx| hud.handle_gamepad_command(cmd, window, cx));

@@ -238,32 +238,30 @@ impl SettingsPanel {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        div()
-            .id(id)
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(t.scale.space_sm())
-            .p(t.scale.space_sm())
-            .rounded(t.radius.md)
-            .bg(if active {
-                t.colors.bg_surface_elevated
+        let card = ActionCard::new(id)
+            .tone(if active {
+                SurfaceTone::Elevated
             } else {
-                t.colors.bg_input
+                SurfaceTone::Input
             })
-            .border_1()
-            .border_color(if active {
-                t.colors.accent_primary
+            .border(if active {
+                SurfaceBorder::Accent
             } else {
-                t.colors.border_subtle
+                SurfaceBorder::Subtle
             })
-            .cursor_pointer()
-            .hover(|s| s.bg(t.colors.bg_surface_elevated))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .radius(SurfaceRadius::Md)
+            .padding(SurfacePadding::Sm)
+            .selected(active)
+            .full_width(true)
+            .sfx(if active {
+                None
+            } else {
+                Some(ComponentSfxEvent::Confirm)
+            })
+            .on_activate(Self::bind_action(cx, move |this, _, cx| {
                 if this.gamepad_mode_ui_toggle.read(cx).checked != target_gamepad_mode {
-                    this.gamepad_mode_ui_toggle.update(cx, |t, cx| {
-                        t.checked = target_gamepad_mode;
+                    this.gamepad_mode_ui_toggle.update(cx, |sw, cx| {
+                        sw.checked = target_gamepad_mode;
                         cx.notify();
                     });
                     this.set_gamepad_mode_ui(target_gamepad_mode, cx);
@@ -271,28 +269,75 @@ impl SettingsPanel {
             }))
             .child(
                 div()
-                    .p(t.scale.space_xs())
-                    .flex_shrink_0()
-                    .rounded(t.radius.sm)
-                    .bg(if active {
-                        t.colors.accent_primary
-                    } else {
-                        t.colors.bg_surface
-                    })
+                    .w_full()
                     .flex()
                     .items_center()
-                    .justify_center()
+                    .gap(t.scale.space_sm())
                     .child(
-                        svg()
-                            .path(icon_path)
-                            .size(t.scale.icon_md())
-                            .text_color(if active {
-                                t.colors.text_on_accent
+                        div()
+                            .p(t.scale.space_xs())
+                            .flex_shrink_0()
+                            .rounded(t.radius.sm)
+                            .bg(if active {
+                                t.colors.accent_primary
                             } else {
-                                t.colors.text_secondary
-                            }),
+                                t.colors.bg_surface
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                svg()
+                                    .path(icon_path)
+                                    .size(t.scale.icon_md())
+                                    .text_color(if active {
+                                        t.colors.text_on_accent
+                                    } else {
+                                        t.colors.text_secondary
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.sm())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .truncate()
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .truncate()
+                                    .child(subtitle),
+                            ),
                     ),
-            )
+            );
+        div().flex_1().min_w_0().child(card).into_any_element()
+    }
+
+    pub(super) fn render_passive_toggle_row(
+        &self,
+        id: impl Into<ElementId>,
+        title: &'static str,
+        subtitle: &'static str,
+        toggle: &Entity<ToggleSwitch>,
+        cx: &App,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        self.passive_card(id, t)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_md())
             .child(
                 div()
                     .flex_1()
@@ -305,17 +350,16 @@ impl SettingsPanel {
                             .text_size(t.typography.sm())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.colors.text_primary)
-                            .truncate()
                             .child(title),
                     )
                     .child(
                         div()
                             .text_size(t.typography.xs())
                             .text_color(t.colors.text_muted)
-                            .truncate()
                             .child(subtitle),
                     ),
             )
+            .child(toggle.clone())
             .into_any_element()
     }
 
@@ -708,35 +752,42 @@ impl SettingsPanel {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let show_ring = should_show_focus_ring(cx);
         let actions = div()
             .flex()
             .items_center()
             .justify_end()
             .gap(t.scale.space_xs())
             .child(
-                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 0, t).child(
-                    Button::new(cx.tr("common.cancel"))
-                        .id("gp_set_confirm_cancel_btn")
-                        .tone(ButtonTone::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cancel_inline_confirmation(cx);
-                        })),
-                ),
+                Button::new(cx.tr("common.cancel"))
+                    .id("gp_set_confirm_cancel_btn")
+                    .focus_id("gp_set_confirm_cancel_btn")
+                    .tone(ButtonTone::Ghost)
+                    .size(ButtonSize::Sm)
+                    .sfx(Some(ComponentSfxEvent::Back))
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.cancel_inline_confirmation(cx);
+                    })),
             )
             .child(
-                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 1, t).child(
-                    Button::new(confirm_label)
-                        .id("gp_set_confirm_exec_btn")
-                        .tone(ButtonTone::Danger)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.execute_inline_confirmation(cx);
-                        })),
-                ),
+                Button::new(confirm_label)
+                    .id("gp_set_confirm_exec_btn")
+                    .focus_id("gp_set_confirm_exec_btn")
+                    .tone(ButtonTone::Danger)
+                    .size(ButtonSize::Sm)
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.execute_inline_confirmation(cx);
+                    })),
             );
-        Self::inline_banner_shell(id, border_accent, border_accent, warning_msg, actions, t)
+        let shell = Self::inline_banner_shell(id, border_accent, border_accent, warning_msg, actions, t);
+        let weak = cx.entity().downgrade();
+        FocusScope::new("settings_inline_confirm", ScopeLayer::Dialog, shell)
+            .default_node("gp_set_confirm_cancel_btn")
+            .on_dismiss(move |_window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.cancel_inline_confirmation(cx);
+                });
+            })
+            .into_any_element()
     }
 }
 

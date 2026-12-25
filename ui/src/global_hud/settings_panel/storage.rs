@@ -612,86 +612,31 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = self.storage_active_tab == target_tab;
-        let card_row = if is_install_dir {
-            SettingsRow::StorageGamesCard
-        } else {
-            SettingsRow::StoragePrefixesCard
-        };
-        let change_row = if is_install_dir {
-            SettingsRow::StorageGamesChangeDir
-        } else {
-            SettingsRow::StoragePrefixesChangeDir
-        };
-        let card_focused = self.is_row_focused(&card_row, cx);
-        let bounds_map = Rc::clone(&self.focus_bounds);
         let (size_num, size_unit) = split_size_value_unit(total_bytes);
-        let border_col = if card_focused {
-            t.colors.border_focus
-        } else if active {
-            accent_hex.opacity(0.78)
-        } else {
-            t.colors.border_subtle
-        };
         let bg_col = if active {
             t.colors.bg_surface_elevated
         } else {
             t.colors.bg_surface
         };
+        let outer_border = if active {
+            accent_hex.opacity(0.60)
+        } else {
+            t.colors.border_subtle
+        };
 
-        let mut card = div()
-            .id(card_id)
+        let summary_content = div()
             .relative()
             .overflow_hidden()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .p(t.scale.pixels(12.0))
-            .rounded(t.radius.lg)
-            .bg(bg_col)
-            .border_2()
-            .border_color(border_col)
-            .cursor_pointer()
-            .hover(|s| {
-                s.border_color(if card_focused {
-                    t.colors.border_focus
-                } else if active {
-                    accent_hex.opacity(0.9)
-                } else {
-                    t.colors.border_divider
-                })
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if this.storage_active_tab != target_tab {
-                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
-                }
-                this.storage_active_tab = target_tab;
-                this.storage_open_row_menu = None;
-                this.storage_menu_index = 0;
-                this.storage_confirm_uninstall_id = None;
-                this.state.clear_all_delete_prompts();
-                cx.notify();
-            }))
-            .on_prepaint(move |info, _, _| {
-                record_focus_bounds(&bounds_map, card_row.clone(), info.bounds);
-            })
+            .w_full()
+            .p(t.scale.space_xs())
+            .rounded(t.radius.md)
             .flex()
             .flex_col()
-            .gap(t.scale.pixels(10.0));
-        if card_focused {
-            card = card.shadow(focus_glow_shadow(t));
-        }
-
-        if active {
-            card = card.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(accent_hex.opacity(0.08)),
-            );
-        }
-
-        card
-            // Faint corner watermark
+            .gap(t.scale.pixels(10.0))
+            .when(active, |d| {
+                d.child(div().absolute().inset_0().bg(accent_hex.opacity(0.08)))
+            })
+            // Faint corner watermark clipped inside the summary area
             .child(
                 div()
                     .absolute()
@@ -784,84 +729,115 @@ impl SettingsPanel {
                     )
                     .child(self.render_icon_stack(icon_paths, icon_total_count, t)),
             )
-            // Multi-color breakdown bar + dot legend (no Lainnya)
-            .child(self.render_breakdown_bar(segments, t))
-            // Default location footer (pinned to card bottom so both cards align)
+            // Multi-color breakdown bar + dot legend
+            .child(self.render_breakdown_bar(segments, t));
+
+        let summary_card = ActionCard::new(card_id)
+            .tone(if active {
+                SurfaceTone::Elevated
+            } else {
+                SurfaceTone::Base
+            })
+            .border(if active {
+                SurfaceBorder::Accent
+            } else {
+                SurfaceBorder::None
+            })
+            .radius(SurfaceRadius::Md)
+            .padding(SurfacePadding::None)
+            .selected(active)
+            .full_width(true)
+            .sfx(if active {
+                None
+            } else {
+                Some(ComponentSfxEvent::Confirm)
+            })
+            .on_activate(Self::bind_action(cx, move |this, _, cx| {
+                this.storage_active_tab = target_tab;
+                this.storage_open_row_menu = None;
+                this.storage_menu_index = 0;
+                this.storage_confirm_uninstall_id = None;
+                this.state.clear_all_delete_prompts();
+                cx.notify();
+            }))
+            .child(summary_content);
+
+        let footer = div()
+            .w_full()
+            .mt_auto()
+            .pt(t.scale.space_xs())
+            .border_t_1()
+            .border_color(t.colors.border_divider)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_sm())
             .child(
                 div()
-                    .w_full()
-                    .mt_auto()
-                    .pt(t.scale.space_xs())
-                    .border_t_1()
-                    .border_color(t.colors.border_divider)
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_sm())
+                    .flex_col()
+                    .gap(t.scale.pixels(2.0))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .text_size(t.scale.pixels(9.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.colors.text_muted)
+                            .child(footer_label.to_uppercase()),
+                    )
+                    .child(
+                        div()
                             .flex()
-                            .flex_col()
-                            .gap(t.scale.pixels(2.0))
+                            .flex_row()
+                            .items_center()
+                            .gap(t.scale.pixels(4.0))
                             .child(
-                                div()
-                                    .text_size(t.scale.pixels(9.0))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(t.colors.text_muted)
-                                    .child(footer_label.to_uppercase()),
+                                svg()
+                                    .path("icons/folder.svg")
+                                    .size(t.scale.pixels(11.0))
+                                    .text_color(t.colors.text_muted),
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(t.scale.pixels(4.0))
-                                    .child(
-                                        svg()
-                                            .path("icons/folder.svg")
-                                            .size(t.scale.pixels(11.0))
-                                            .text_color(t.colors.text_muted),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(t.scale.pixels(11.0))
-                                            .text_color(t.colors.text_secondary)
-                                            .truncate()
-                                            .child(footer_path),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        self.focus_button_wrap(&change_row, t, cx)
-                            .id(SharedString::from(format!("{change_btn_id}_focus_wrap")))
-                            .flex_shrink_0()
-                            .on_prepaint({
-                                let bounds_map = Rc::clone(&self.focus_bounds);
-                                let r = change_row.clone();
-                                move |info, _, _| {
-                                    record_focus_bounds(&bounds_map, r.clone(), info.bounds);
-                                }
-                            })
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .child(
-                                Button::new(cx.tr("settings.storage_change"))
-                                    .id(change_btn_id)
-                                    .tone(ButtonTone::Secondary)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.browse_directory(is_install_dir, cx);
-                                    })),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(t.scale.pixels(11.0))
+                                    .text_color(t.colors.text_secondary)
+                                    .truncate()
+                                    .child(footer_path),
                             ),
                     ),
             )
+            .child(
+                div().flex_shrink_0().child(
+                    Button::new(cx.tr("settings.storage_change"))
+                        .id(change_btn_id)
+                        .focus_id(change_btn_id)
+                        .tone(ButtonTone::Secondary)
+                        .size(ButtonSize::Sm)
+                        .on_activate(Self::bind_action(cx, move |this, _, cx| {
+                            this.browse_directory(is_install_dir, cx);
+                        })),
+                ),
+            );
+
+        // Passive outer shell keeps summary ActionCard and footer Change Button non-overlapping.
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p(t.scale.pixels(12.0))
+            .rounded(t.radius.lg)
+            .bg(bg_col)
+            .border_1()
+            .border_color(outer_border)
+            .flex()
+            .flex_col()
+            .gap(t.scale.pixels(10.0))
+            .child(summary_card)
+            .child(footer)
             .into_any_element()
     }
 
@@ -875,7 +851,10 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_open = self.storage_open_row_menu.as_deref() == Some(menu_key.as_str());
+        let focus_id = FocusNodeId::new(button_id.clone());
+        let visually_focused = is_node_visually_focused(cx, &focus_id);
         let menu_key_toggle = menu_key.clone();
+        let menu_key_open = menu_key.clone();
         let trigger_bounds = self
             .storage_menu_bounds
             .borrow_mut()
@@ -883,7 +862,7 @@ impl SettingsPanel {
             .or_default()
             .clone();
 
-        let trigger = div()
+        let mut trigger = div()
             .id(SharedString::from(button_id))
             .size(t.scale.pixels(28.0))
             .rounded(t.radius.sm)
@@ -891,8 +870,18 @@ impl SettingsPanel {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .bg(if is_open {
+            .bg(if is_open || visually_focused {
                 t.colors.bg_surface_elevated
+            } else {
+                t.colors.transparent
+            })
+            .border(if visually_focused {
+                t.scale.border_focus()
+            } else {
+                t.scale.border_thin()
+            })
+            .border_color(if visually_focused {
+                t.colors.border_focus
             } else {
                 t.colors.transparent
             })
@@ -906,15 +895,18 @@ impl SettingsPanel {
                 if this.storage_open_row_menu.as_deref() == Some(menu_key_toggle.as_str()) {
                     this.storage_open_row_menu = None;
                     this.storage_menu_index = 0;
-                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Back);
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
                 } else {
                     this.storage_open_row_menu = Some(menu_key_toggle.clone());
                     this.storage_menu_index = 0;
                     window.focus(&this.storage_menu_focus_handle, cx);
-                    crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::MenuOpen);
                 }
                 cx.notify();
             }));
+        if visually_focused {
+            trigger = trigger.shadow(focus_glow_shadow(t));
+        }
 
         let item_count = items.len();
         let panel_entity = cx.entity();
@@ -948,7 +940,7 @@ impl SettingsPanel {
 
         let dismiss_entity = panel_entity.clone();
         let nav_entity = panel_entity.clone();
-        let confirm_entity = panel_entity;
+        let open_entity = panel_entity;
 
         ActionMenu::new(
             SharedString::from(format!("gp_st_menu_{menu_key}")),
@@ -956,12 +948,22 @@ impl SettingsPanel {
             trigger_bounds,
             menu_items,
         )
+        .focus_id(focus_id)
         .open(is_open)
         .open_upward(open_upward)
         .align_right(true)
         .width(t.scale.pixels(196.0))
         .highlighted_index(Some(self.storage_menu_index), should_show_focus_ring(cx))
         .track_focus(self.storage_menu_focus_handle.clone())
+        .on_open(move |window, cx| {
+            let key = menu_key_open.clone();
+            open_entity.update(cx, |this, cx| {
+                this.storage_open_row_menu = Some(key);
+                this.storage_menu_index = 0;
+                window.focus(&this.storage_menu_focus_handle, cx);
+                cx.notify();
+            });
+        })
         .on_dismiss(move |_, cx| {
             dismiss_entity.update(cx, |this, cx| {
                 if this.storage_open_row_menu.is_some() {
@@ -984,11 +986,6 @@ impl SettingsPanel {
                 cx.notify();
                 changed
             })
-        })
-        .on_confirm(move |_, cx| {
-            confirm_entity.update(cx, |this, cx| {
-                this.handle_storage_dropdown_gamepad(GamepadCommand::Confirm, cx);
-            });
         })
         .into_any_element()
     }
@@ -1063,34 +1060,20 @@ impl SettingsPanel {
                 .and_then(|c| c.icon_path.clone());
             let is_local = summary.is_local_game;
             let menu_items = self.storage_game_menu_items(summary, cx);
-            let row_id = SettingsRow::StorageGameRow(summary.install_id.clone());
-            let row_focused = self.is_row_focused(&row_id, cx);
-            let row_bounds_map = Rc::clone(&self.focus_bounds);
-
             let row_key = format!("game_{}", summary.install_id);
-            let mut row_el = div()
+            let row_el = div()
                 .id(SharedString::from(format!("gp_st_game_row_{}", summary.install_id)))
                 .w_full()
                 .p(t.scale.space_sm())
                 .rounded(t.radius.md)
                 .bg(t.colors.bg_surface_elevated)
-                .border_2()
-                .border_color(if row_focused {
-                    t.colors.border_focus
-                } else {
-                    t.colors.border_subtle
-                })
-                .on_prepaint(move |info, _, _| {
-                    record_focus_bounds(&row_bounds_map, row_id.clone(), info.bounds);
-                })
+                .border_1()
+                .border_color(t.colors.border_subtle)
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
                 .gap(t.scale.space_sm());
-            if row_focused {
-                row_el = row_el.shadow(focus_glow_shadow(t));
-            }
             panel = panel.child(
                 row_el
                     .child(
@@ -1176,96 +1159,77 @@ impl SettingsPanel {
                     cx.tr("settings.storage_confirm_uninstall")
                 };
 
+                let cancel_btn_id = format!("gp_st_cancel_uninstall_{}", summary.install_id);
+                let exec_btn_id = format!("gp_st_exec_uninstall_{}", summary.install_id);
+                let banner = div()
+                    .id(SharedString::from(format!(
+                        "gp_st_confirm_uninstall_{}",
+                        summary.install_id
+                    )))
+                    .w_full()
+                    .p(t.scale.space_sm())
+                    .rounded(t.radius.md)
+                    .bg(t.colors.danger.opacity(0.10))
+                    .border_1()
+                    .border_color(t.colors.danger.opacity(0.45))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_primary)
+                            .child(msg),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(t.scale.space_xs())
+                            .child(
+                                Button::new(cx.tr("common.cancel"))
+                                    .id(cancel_btn_id.clone())
+                                    .focus_id(cancel_btn_id.clone())
+                                    .tone(ButtonTone::Secondary)
+                                    .size(ButtonSize::Sm)
+                                    .sfx(Some(ComponentSfxEvent::Back))
+                                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                                        this.storage_confirm_uninstall_id = None;
+                                        this.inline_prompt_choice = 0;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new(confirm_label)
+                                    .id(exec_btn_id.clone())
+                                    .focus_id(exec_btn_id)
+                                    .tone(ButtonTone::Danger)
+                                    .size(ButtonSize::Sm)
+                                    .on_activate(Self::bind_action(cx, move |this, _, cx| {
+                                        this.execute_storage_uninstall(
+                                            confirm_id.clone(),
+                                            is_local,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    );
+                let weak = cx.entity().downgrade();
                 panel = panel.child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "gp_st_confirm_uninstall_{}",
-                            summary.install_id
-                        )))
-                        .w_full()
-                        .p(t.scale.space_sm())
-                        .rounded(t.radius.md)
-                        .bg(t.colors.danger.opacity(0.10))
-                        .border_1()
-                        .border_color(t.colors.danger.opacity(0.45))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_sm())
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_primary)
-                                .child(msg),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(t.scale.space_xs())
-                                .child(
-                                    div()
-                                        .rounded(t.radius.sm)
-                                        .border_2()
-                                        .border_color(
-                                            if should_show_focus_ring(cx)
-                                                && self.inline_prompt_choice == 0
-                                            {
-                                                t.colors.border_focus
-                                            } else {
-                                                t.colors.transparent
-                                            },
-                                        )
-                                        .child(
-                                            Button::new(cx.tr("common.cancel"))
-                                                .id(format!(
-                                                    "gp_st_cancel_uninstall_{}",
-                                                    summary.install_id
-                                                ))
-                                                .tone(ButtonTone::Secondary)
-                                                .size(ButtonSize::Sm)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.storage_confirm_uninstall_id = None;
-                                                    this.inline_prompt_choice = 0;
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .rounded(t.radius.sm)
-                                        .border_2()
-                                        .border_color(
-                                            if should_show_focus_ring(cx)
-                                                && self.inline_prompt_choice == 1
-                                            {
-                                                t.colors.border_focus
-                                            } else {
-                                                t.colors.transparent
-                                            },
-                                        )
-                                        .child(
-                                            Button::new(confirm_label)
-                                                .id(format!(
-                                                    "gp_st_exec_uninstall_{}",
-                                                    summary.install_id
-                                                ))
-                                                .tone(ButtonTone::Danger)
-                                                .size(ButtonSize::Sm)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.execute_storage_uninstall(
-                                                        confirm_id.clone(),
-                                                        is_local,
-                                                        cx,
-                                                    );
-                                                })),
-                                        ),
-                                ),
-                        ),
+                    FocusScope::new("settings_storage_confirm", ScopeLayer::Dialog, banner)
+                        .default_node(cancel_btn_id)
+                        .on_dismiss(move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.storage_confirm_uninstall_id = None;
+                                this.inline_prompt_choice = 0;
+                                cx.notify();
+                            });
+                        }),
                 );
             }
         }
@@ -1359,14 +1323,6 @@ impl SettingsPanel {
                     .unwrap_or_else(|| pfx.name.clone());
                 let icon_path = matched_install.and_then(|c| c.icon_path.clone());
                 let menu_items = self.storage_prefix_menu_items(pfx, cx);
-                let row_id = if is_legacy_group {
-                    SettingsRow::StorageLegacyPrefixRow(pfx.name.clone())
-                } else {
-                    SettingsRow::StoragePrefixRow(pfx.name.clone())
-                };
-                let row_focused = self.is_row_focused(&row_id, cx);
-                let row_bounds_map = Rc::clone(&self.focus_bounds);
-
                 let leading_icon: AnyElement = if is_legacy_group {
                     div()
                         .size(t.scale.pixels(36.0))
@@ -1397,29 +1353,19 @@ impl SettingsPanel {
                 };
 
                 let row_key = format!("pfx_{}", pfx.name);
-                let mut row_el = div()
+                let row_el = div()
                     .id(SharedString::from(format!("gp_st_pfx_row_{}", pfx.name)))
                     .w_full()
                     .p(t.scale.space_sm())
                     .rounded(t.radius.md)
                     .bg(t.colors.bg_surface_elevated)
-                    .border_2()
-                    .border_color(if row_focused {
-                        t.colors.border_focus
-                    } else {
-                        t.colors.border_subtle
-                    })
-                    .on_prepaint(move |info, _, _| {
-                        record_focus_bounds(&row_bounds_map, row_id.clone(), info.bounds);
-                    })
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
                     .gap(t.scale.space_sm());
-                if row_focused {
-                    row_el = row_el.shadow(focus_glow_shadow(t));
-                }
                 out.push(
                     row_el
                         .child(
