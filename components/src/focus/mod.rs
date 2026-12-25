@@ -3,9 +3,15 @@
 //! This module intentionally avoids hardware or audio backend dependencies (`gilrs`,
 //! `dolphin-gamepad`, `dolphin-ui-sfx`) so it remains fast and headlessly testable.
 
+pub mod elements;
+pub mod engine;
 pub mod solver;
 
-use gpui::{Bounds, Pixels, SharedString};
+use std::rc::Rc;
+
+use gpui::{App, Bounds, Pixels, SharedString, Window};
+
+use crate::ComponentSfxEvent;
 
 /// Stable identifier for a single focusable interactive node within a scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -279,4 +285,126 @@ pub struct SpilloverRule {
     pub policy: SpilloverPolicy,
 }
 
+/// High-level command routed from keyboard or gamepad into [`FocusEngine`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusCommand {
+    /// Directional spatial navigation (or slider adjustment while grabbed).
+    Navigate(FocusDirection),
+    /// Primary confirmation (`Enter`, `Space`, or Gamepad `A`).
+    Activate,
+    /// Back/cancel/dismiss (`Escape` or Gamepad `B`).
+    Back,
+    /// Bumper/tab cycle (`-1` for previous tab, `+1` for next tab).
+    CycleTab(i8),
+}
+
+/// Outcome returned by a virtual group handler or floating popup scope handler.
+///
+/// Handlers never emit SFX directly; [`FocusEngine`] emits the returned cue once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusHandlerOutcome {
+    /// Command was not handled; allow default engine handling.
+    Ignored,
+    /// Command was handled silently (e.g., list boundary or absorbed axis).
+    ConsumedSilent,
+    /// Command was handled and should emit the specified semantic SFX once.
+    Consumed(ComponentSfxEvent),
+}
+
+/// Result returned by [`FocusEngine::dispatch_command`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusDispatchResult {
+    /// Whether the active scope consumed the command.
+    pub handled: bool,
+    /// The semantic sound emitted (if any).
+    pub sfx: Option<ComponentSfxEvent>,
+}
+
+impl FocusDispatchResult {
+    /// Unhandled command result.
+    pub const IGNORED: Self = Self {
+        handled: false,
+        sfx: None,
+    };
+
+    /// Handled silently without emitting sound.
+    pub const SILENT: Self = Self {
+        handled: true,
+        sfx: None,
+    };
+
+    /// Handled with a single semantic sound cue.
+    pub const fn with_sfx(sfx: ComponentSfxEvent) -> Self {
+        Self {
+            handled: true,
+            sfx: Some(sfx),
+        }
+    }
+}
+
+/// Semantic sound cues associated with a registered focus node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusNodeSfx {
+    /// Sound emitted when directional focus moves onto this node (defaults to `Focus`).
+    pub focus_enter: Option<ComponentSfxEvent>,
+    /// Sound emitted when activating this node via pointer or keyboard/gamepad (defaults to `Confirm`).
+    pub activate: Option<ComponentSfxEvent>,
+    /// Sound emitted when releasing a grabbed slider via `Activate` (defaults to `Confirm`).
+    pub release_grab: Option<ComponentSfxEvent>,
+    /// Sound emitted when a pointer click hits an already-active node (usually `None`).
+    pub pointer_reclick_active: Option<ComponentSfxEvent>,
+}
+
+impl Default for FocusNodeSfx {
+    fn default() -> Self {
+        Self {
+            focus_enter: Some(ComponentSfxEvent::Focus),
+            activate: Some(ComponentSfxEvent::Confirm),
+            release_grab: Some(ComponentSfxEvent::Confirm),
+            pointer_reclick_active: None,
+        }
+    }
+}
+
+/// Callback closure for silent node activation or focus-change notifications.
+pub type FocusCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Callback closure for bumper/tab cycling (`delta = -1 | 1`).
+pub type FocusCycleTabCallback = Rc<dyn Fn(i8, &mut Window, &mut App)>;
+
+/// Callback closure for `SteppedSlider` adjustments (`delta = -1 | 1`).
+/// Returns `true` only when the slider value actually changed.
+pub type FocusAdjustCallback = Rc<dyn Fn(i8, &mut Window, &mut App) -> bool>;
+
+/// Handler for virtual/topological groups such as the Gamepad Mode Home Carousel.
+pub type FocusGroupHandler =
+    Rc<dyn Fn(FocusCommand, &mut Window, &mut App) -> FocusHandlerOutcome>;
+
+/// Handler for floating `ScopeLayer::Popup` scopes (`SelectDropdown`, `ActionMenu`).
+pub type PopupScopeHandler =
+    Rc<dyn Fn(FocusCommand, &mut Window, &mut App) -> FocusHandlerOutcome>;
+
+/// Callbacks registered by an interactive primitive during prepaint.
+///
+/// All callbacks are invoked outside [`FocusEngine`] global borrows (via `window.defer`
+/// where needed) and must NOT emit component SFX directly.
+#[derive(Clone, Default)]
+pub struct FocusNodeCallbacks {
+    /// Invoked on primary activation (`Enter`/`Space`/`A`/pointer click).
+    pub on_activate: Option<FocusCallback>,
+    /// Invoked when directional focus enters this node (used by `ImmediateOnFocus` tabs and sidebar games).
+    pub on_focus_change: Option<FocusCallback>,
+    /// Invoked for `Left`/`Right` step adjustments while a slider is grabbed (Option B).
+    pub on_adjust: Option<FocusAdjustCallback>,
+    /// Invoked when entering two-stage edit mode on a `TextInput`.
+    pub on_enter_edit: Option<FocusCallback>,
+    /// Invoked when exiting two-stage edit mode on a `TextInput`.
+    pub on_exit_edit: Option<FocusCallback>,
+}
+
+pub use elements::{FocusGroup, FocusNode, FocusScope};
+pub use engine::{
+    FocusEngine, init_focus_engine, is_node_editing, is_node_grabbed, is_node_visually_focused,
+    note_pointer_move, sync_pointer_focus,
+};
 pub use solver::{SolverNode, SolverResult, resolve_spatial_move};
