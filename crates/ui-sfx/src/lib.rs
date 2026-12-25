@@ -4,22 +4,92 @@ pub use synth::synthesize_clip;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rodio::buffer::SamplesBuffer;
 use rodio::{OutputStream, Sink};
 use synth::SAMPLE_RATE;
 
+const DEDUP_WINDOW: Duration = Duration::from_millis(25);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiSfxKind {
     Move,
+    Focus,
     Confirm,
     Back,
     Play,
+    ToggleOn,
+    ToggleOff,
+    MenuOpen,
+}
+
+impl UiSfxKind {
+    pub const COUNT: usize = 8;
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Move => 0,
+            Self::Focus => 1,
+            Self::Confirm => 2,
+            Self::Back => 3,
+            Self::Play => 4,
+            Self::ToggleOn => 5,
+            Self::ToggleOff => 6,
+            Self::MenuOpen => 7,
+        }
+    }
+}
+
+struct DedupState {
+    last_sent: [Option<Instant>; UiSfxKind::COUNT],
+}
+
+impl DedupState {
+    fn new() -> Self {
+        Self {
+            last_sent: [None; UiSfxKind::COUNT],
+        }
+    }
+
+    fn within_window(&self, kind: UiSfxKind, now: Instant) -> bool {
+        self.last_sent[kind.index()]
+            .is_some_and(|prev| now.saturating_duration_since(prev) < DEDUP_WINDOW)
+    }
+
+    fn should_emit(&mut self, kind: UiSfxKind, now: Instant) -> bool {
+        if self.within_window(kind, now) {
+            return false;
+        }
+        if kind == UiSfxKind::Confirm
+            && [
+                UiSfxKind::ToggleOn,
+                UiSfxKind::ToggleOff,
+                UiSfxKind::MenuOpen,
+                UiSfxKind::Play,
+                UiSfxKind::Back,
+                UiSfxKind::Focus,
+            ]
+            .into_iter()
+            .any(|specific| self.within_window(specific, now))
+        {
+            return false;
+        }
+        if kind == UiSfxKind::Focus && self.within_window(UiSfxKind::Move, now) {
+            return false;
+        }
+        if kind == UiSfxKind::Move && self.within_window(UiSfxKind::Focus, now) {
+            return false;
+        }
+        self.last_sent[kind.index()] = Some(now);
+        true
+    }
 }
 
 pub struct UiSfxEngine {
     enabled: Arc<AtomicBool>,
+    dedup: Mutex<DedupState>,
     tx: Option<SyncSender<UiSfxKind>>,
 }
 
@@ -32,15 +102,23 @@ impl UiSfxEngine {
         let _ = std::thread::Builder::new()
             .name("dolphin-ui-sfx".to_string())
             .spawn(move || {
-                // Pre-render all 6 clips once off the main thread.
+                // Pre-render all 12 clips once off the main thread.
                 let move_clips = [
                     Arc::new(synthesize_clip(UiSfxKind::Move, 0)),
                     Arc::new(synthesize_clip(UiSfxKind::Move, 1)),
                     Arc::new(synthesize_clip(UiSfxKind::Move, 2)),
                 ];
+                let focus_clips = [
+                    Arc::new(synthesize_clip(UiSfxKind::Focus, 0)),
+                    Arc::new(synthesize_clip(UiSfxKind::Focus, 1)),
+                    Arc::new(synthesize_clip(UiSfxKind::Focus, 2)),
+                ];
                 let confirm_clip = Arc::new(synthesize_clip(UiSfxKind::Confirm, 0));
                 let back_clip = Arc::new(synthesize_clip(UiSfxKind::Back, 0));
                 let play_clip = Arc::new(synthesize_clip(UiSfxKind::Play, 0));
+                let toggle_on_clip = Arc::new(synthesize_clip(UiSfxKind::ToggleOn, 0));
+                let toggle_off_clip = Arc::new(synthesize_clip(UiSfxKind::ToggleOff, 0));
+                let menu_open_clip = Arc::new(synthesize_clip(UiSfxKind::MenuOpen, 0));
 
                 let Ok((_stream, stream_handle)) = OutputStream::try_default() else {
                     // No audio output device available; drain silently.
@@ -49,6 +127,7 @@ impl UiSfxEngine {
                 };
 
                 let mut move_idx = 0usize;
+                let mut focus_idx = 0usize;
                 while let Ok(kind) = rx.recv() {
                     if !thread_enabled.load(Ordering::Relaxed) {
                         continue;
@@ -59,9 +138,17 @@ impl UiSfxEngine {
                             move_idx = move_idx.wrapping_add(1);
                             c
                         }
+                        UiSfxKind::Focus => {
+                            let c = Arc::clone(&focus_clips[focus_idx % focus_clips.len()]);
+                            focus_idx = focus_idx.wrapping_add(1);
+                            c
+                        }
                         UiSfxKind::Confirm => Arc::clone(&confirm_clip),
                         UiSfxKind::Back => Arc::clone(&back_clip),
                         UiSfxKind::Play => Arc::clone(&play_clip),
+                        UiSfxKind::ToggleOn => Arc::clone(&toggle_on_clip),
+                        UiSfxKind::ToggleOff => Arc::clone(&toggle_off_clip),
+                        UiSfxKind::MenuOpen => Arc::clone(&menu_open_clip),
                     };
 
                     if let Ok(sink) = Sink::try_new(&stream_handle) {
@@ -74,6 +161,7 @@ impl UiSfxEngine {
 
         Self {
             enabled: enabled_flag,
+            dedup: Mutex::new(DedupState::new()),
             tx: Some(tx),
         }
     }
@@ -81,6 +169,7 @@ impl UiSfxEngine {
     pub fn noop() -> Self {
         Self {
             enabled: Arc::new(AtomicBool::new(false)),
+            dedup: Mutex::new(DedupState::new()),
             tx: None,
         }
     }
@@ -95,6 +184,13 @@ impl UiSfxEngine {
 
     pub fn play(&self, kind: UiSfxKind) {
         if !self.is_enabled() {
+            return;
+        }
+        let allowed = match self.dedup.lock() {
+            Ok(mut guard) => guard.should_emit(kind, Instant::now()),
+            Err(poisoned) => poisoned.into_inner().should_emit(kind, Instant::now()),
+        };
+        if !allowed {
             return;
         }
         if let Some(tx) = &self.tx {
@@ -121,9 +217,15 @@ mod tests {
             (UiSfxKind::Move, 0),
             (UiSfxKind::Move, 1),
             (UiSfxKind::Move, 2),
+            (UiSfxKind::Focus, 0),
+            (UiSfxKind::Focus, 1),
+            (UiSfxKind::Focus, 2),
             (UiSfxKind::Confirm, 0),
             (UiSfxKind::Back, 0),
             (UiSfxKind::Play, 0),
+            (UiSfxKind::ToggleOn, 0),
+            (UiSfxKind::ToggleOff, 0),
+            (UiSfxKind::MenuOpen, 0),
         ];
 
         for (kind, variant) in cases {
@@ -157,6 +259,82 @@ mod tests {
         assert_ne!(v0, v1);
         assert_ne!(v1, v2);
         assert_ne!(v0, v2);
+    }
+
+    #[test]
+    fn focus_variants_produce_distinct_waveforms() {
+        let v0 = synthesize_clip(UiSfxKind::Focus, 0);
+        let v1 = synthesize_clip(UiSfxKind::Focus, 1);
+        let v2 = synthesize_clip(UiSfxKind::Focus, 2);
+        assert_ne!(v0, v1);
+        assert_ne!(v1, v2);
+        assert_ne!(v0, v2);
+    }
+
+    #[test]
+    fn new_opsi_a_clips_match_target_rms_levels() {
+        let targets = [
+            (UiSfxKind::Focus, 0, -26.2_f32),
+            (UiSfxKind::Focus, 1, -26.2_f32),
+            (UiSfxKind::Focus, 2, -26.2_f32),
+            (UiSfxKind::ToggleOn, 0, -20.5_f32),
+            (UiSfxKind::ToggleOff, 0, -22.5_f32),
+            (UiSfxKind::MenuOpen, 0, -23.5_f32),
+        ];
+
+        for (kind, variant, target_db) in targets {
+            let clip = synthesize_clip(kind, variant);
+            let actual_db = 20.0 * rms(&clip).max(1e-6).log10();
+            let peak = clip.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+            assert!(
+                (actual_db - target_db).abs() <= 0.5,
+                "{kind:?} v{variant} RMS {actual_db:.2} dB missed target {target_db:.2} dB"
+            );
+            assert!(peak <= 0.9601, "{kind:?} v{variant} peak {peak} exceeded 0.96");
+        }
+    }
+
+    #[test]
+    fn dedup_state_suppresses_duplicates_and_generic_confirm_within_25ms() {
+        let mut dedup = DedupState::new();
+        let t0 = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+
+        assert!(dedup.should_emit(UiSfxKind::Focus, t0));
+        assert!(!dedup.should_emit(UiSfxKind::Focus, t0 + ms(10)));
+        assert!(dedup.should_emit(UiSfxKind::Focus, t0 + ms(80)));
+
+        // ToggleOn suppresses trailing generic Confirm within 25ms, allows after.
+        assert!(dedup.should_emit(UiSfxKind::ToggleOn, t0 + ms(100)));
+        assert!(!dedup.should_emit(UiSfxKind::Confirm, t0 + ms(110)));
+        assert!(dedup.should_emit(UiSfxKind::Confirm, t0 + ms(140)));
+
+        // Every specific cue suppresses trailing generic Confirm within 25ms.
+        let mut base = 200u64;
+        for specific in [
+            UiSfxKind::ToggleOff,
+            UiSfxKind::MenuOpen,
+            UiSfxKind::Play,
+            UiSfxKind::Back,
+            UiSfxKind::Focus,
+        ] {
+            assert!(dedup.should_emit(specific, t0 + ms(base)));
+            assert!(
+                !dedup.should_emit(UiSfxKind::Confirm, t0 + ms(base + 10)),
+                "Confirm should be suppressed right after {specific:?}"
+            );
+            base += 50;
+        }
+
+        // Move and Focus cross-suppress within 25ms.
+        assert!(dedup.should_emit(UiSfxKind::Move, t0 + ms(500)));
+        assert!(!dedup.should_emit(UiSfxKind::Focus, t0 + ms(510)));
+        assert!(dedup.should_emit(UiSfxKind::Focus, t0 + ms(540)));
+        assert!(!dedup.should_emit(UiSfxKind::Move, t0 + ms(550)));
+
+        // Generic Confirm never suppresses a specific cue.
+        assert!(dedup.should_emit(UiSfxKind::Confirm, t0 + ms(600)));
+        assert!(dedup.should_emit(UiSfxKind::MenuOpen, t0 + ms(605)));
     }
 
     #[test]
