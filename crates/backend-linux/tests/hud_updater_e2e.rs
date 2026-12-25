@@ -387,6 +387,15 @@ async fn periodic_15m_update_check_notifies_once_when_installed_and_stays_silent
         backend.install_or_update_dolphin_hud().await.unwrap();
     }
 
+    // Expire authoritative HUD release cache so step 2 tests detecting v0.2.0.
+    let hud_cache = cfg.dirs.cache_dir.join("release-changelog-dolphin-hud.json");
+    if let Ok(raw) = std::fs::read_to_string(&hud_cache)
+        && let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        json["fetched_at_unix"] = serde_json::json!(1);
+        std::fs::write(&hud_cache, serde_json::to_vec(&json).unwrap()).unwrap();
+    }
+
     // 2. Installed v0.1.0 + server advertises v0.2.0 -> notifies once, then deduplicates
     let api_v2 = start_mock_hud_server("v0.2.0", gz, format!("{sha}  dolphin-hud-linux-x86_64.tar.gz\n")).await;
     {
@@ -588,4 +597,116 @@ async fn check_dolphin_hud_update_populates_size_and_handles_missing_head_gracef
         assert_eq!(status.latest_version.as_deref(), Some("v0.2.2"));
         assert_eq!(status.latest_download_size_bytes, Some(987_654));
     }
+}
+
+#[tokio::test]
+async fn periodic_hud_check_respects_30m_cache_and_manual_serves_cache_when_rate_limited() {
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let _lock = ENV_LOCK.lock().await;
+    let tmp = tempdir().unwrap();
+    let cfg = create_test_config(&tmp);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let status_code = Arc::new(AtomicU16::new(200));
+    let hits_c = Arc::clone(&hits);
+    let status_c = Arc::clone(&status_code);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let api_url = format!("http://{addr}/releases");
+    let base = format!("http://{addr}");
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let hits = Arc::clone(&hits_c);
+            let status_code = Arc::clone(&status_c);
+            let base = base.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                hits.fetch_add(1, Ordering::SeqCst);
+                let code = status_code.load(Ordering::SeqCst);
+                let (headers, body) = if code == 403 {
+                    ("Retry-After: 3600\r\n", r#"{"message":"rate limited"}"#.to_string())
+                } else {
+                    (
+                        "",
+                        serde_json::json!([
+                            {
+                                "tag_name": "v0.3.0",
+                                "name": "HUD v0.3.0",
+                                "body": "HUD release notes",
+                                "published_at": "2026-12-20T00:00:00Z",
+                                "draft": false,
+                                "prerelease": false,
+                                "assets": [
+                                    {
+                                        "name": "dolphin-hud-linux-x86_64.tar.gz",
+                                        "browser_download_url": format!("{base}/hud.tar.gz"),
+                                        "size": 1000
+                                    },
+                                    {
+                                        "name": "dolphin-hud-linux-x86_64.tar.gz.sha256",
+                                        "browser_download_url": format!("{base}/hud.sha256"),
+                                        "size": 64
+                                    }
+                                ]
+                            }
+                        ])
+                        .to_string(),
+                    )
+                };
+                let head = format!(
+                    "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+            });
+        }
+    });
+
+    let _env = EnvGuard::set(&[
+        ("DOLPHIN_HUD_RELEASES_API_URL", Some(&api_url)),
+        ("DOLPHIN_PORTABLE", Some("0")),
+    ]);
+    let backend = LinuxBackend::with_config(cfg).unwrap();
+    backend
+        .update_global_settings(GlobalSettingsPatch {
+            setup_completed: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // 1. Cold periodic check hits /releases once.
+    backend.test_run_periodic_hud_update_check().await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // 2. Repeated periodic check within 30m TTL hits cache with 0 HTTP requests.
+    backend.test_run_periodic_hud_update_check().await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // 3. Manual check bypasses 30m TTL; HTTP 403 serves cached status cleanly.
+    status_code.store(403, Ordering::SeqCst);
+    let limited = backend
+        .check_dolphin_hud_update()
+        .await
+        .expect("rate limit serves cached HUD status");
+    assert_eq!(limited.operation, dolphin_domain::DolphinHudOperationState::Idle);
+    assert_eq!(limited.latest_version.as_deref(), Some("v0.3.0"));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    // 4. Subsequent manual check during active rate_limited_until_unix makes 0 HTTP requests.
+    let still_limited = backend
+        .check_dolphin_hud_update()
+        .await
+        .expect("active rate limit serves cache");
+    assert_eq!(still_limited.latest_version.as_deref(), Some("v0.3.0"));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }

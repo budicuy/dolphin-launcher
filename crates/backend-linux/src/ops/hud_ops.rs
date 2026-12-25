@@ -1,5 +1,5 @@
 //! Managed `Dolphin HUD` runtime discovery, atomic GitHub Releases installer/updater/repair,
-//! Vulkan implicit layer manifest sync, and 15-minute background update check.
+//! Vulkan implicit layer manifest sync, and 30-minute background update check.
 
 use dolphin_domain::MutexExt;
 use std::fs::{self, File};
@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::ops::changelog_cache::{
-    HUD_RELEASES_API, HUD_RELEASES_WEB, MAX_CHANGELOG_ENTRIES, fetch_or_cached_changelog,
-    hud_changelog_cache_path, is_release_version_tag, load_cached_changelog,
+    GitHubReleaseDto, HUD_RELEASES_API, HUD_RELEASES_WEB, fetch_github_releases_cached,
+    hud_changelog_cache_path, is_release_version_tag, load_cached_changelog, now_unix_secs,
 };
 use crate::{LinuxBackend, LinuxBackendInner};
 
@@ -40,36 +40,6 @@ struct HudVersionMarker {
     installed_at: u64,
 }
 
-#[derive(Debug, Deserialize)]
-struct GitHubReleaseAssetDto {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    browser_download_url: String,
-    #[serde(default)]
-    size: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct GitHubReleaseDto {
-    #[serde(default)]
-    tag_name: String,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    published_at: Option<String>,
-    #[serde(default)]
-    html_url: String,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    prerelease: bool,
-    #[serde(default)]
-    assets: Vec<GitHubReleaseAssetDto>,
-}
-
 #[derive(Debug, Clone)]
 struct HudReleaseAssetInfo {
     version: String,
@@ -83,13 +53,8 @@ struct HudReleaseAssetInfo {
 struct HudReleaseBundle {
     latest: Option<HudReleaseAssetInfo>,
     changelog: Vec<ReleaseChangelogEntry>,
-}
-
-fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    from_cache: bool,
+    rate_limited_until_unix: Option<u64>,
 }
 
 fn hud_releases_api_override() -> Option<String> {
@@ -99,18 +64,47 @@ fn hud_releases_api_override() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn parse_tag_from_release_redirect_url(final_url: &str) -> Option<String> {
-    let (_, tail) = final_url.split_once("/releases/tag/")?;
-    let tag = tail
-        .split(['?', '#', '/'])
-        .next()
-        .unwrap_or_default()
-        .trim();
-    if is_release_version_tag(tag) {
-        Some(tag.to_string())
-    } else {
-        None
-    }
+fn parse_hud_version_key(tag: &str) -> Vec<u64> {
+    let trimmed = tag.trim();
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    stripped
+        .split(['.', '-', '_'])
+        .filter_map(|seg| seg.parse::<u64>().ok())
+        .collect()
+}
+
+/// Selects the highest-semver non-draft, non-prerelease Dolphin HUD release that
+/// carries both the runtime tarball and SHA256 checksum assets.
+fn select_latest_hud_release(releases: &[GitHubReleaseDto]) -> Option<HudReleaseAssetInfo> {
+    releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease && is_release_version_tag(&r.tag_name))
+        .filter_map(|r| {
+            let tarball = r
+                .assets
+                .iter()
+                .find(|a| a.name == HUD_TARBALL_ASSET_NAME && !a.browser_download_url.trim().is_empty())?;
+            let sha = r
+                .assets
+                .iter()
+                .find(|a| a.name == HUD_SHA256_ASSET_NAME && !a.browser_download_url.trim().is_empty())?;
+            Some((
+                parse_hud_version_key(&r.tag_name),
+                r.published_at.as_deref().unwrap_or(""),
+                HudReleaseAssetInfo {
+                    version: r.tag_name.trim().to_string(),
+                    tarball_url: tarball.browser_download_url.trim().to_string(),
+                    sha256_url: sha.browser_download_url.trim().to_string(),
+                    release_notes: r.body.as_deref().unwrap_or_default().trim().to_string(),
+                    download_size_bytes: (tarball.size > 0).then_some(tarball.size),
+                },
+            ))
+        })
+        .max_by(|(ka, pa, _), (kb, pb, _)| ka.cmp(kb).then_with(|| pa.cmp(pb)))
+        .map(|(_, _, info)| info)
 }
 
 async fn probe_content_length_bytes(http: &reqwest::Client, url: &str) -> Option<u64> {
@@ -130,39 +124,6 @@ async fn probe_content_length_bytes(http: &reqwest::Client, url: &str) -> Option
         .and_then(|s| s.trim().parse::<u64>().ok())
         .filter(|&len| len > 0)
         .or_else(|| resp.content_length().filter(|&len| len > 0))
-}
-
-async fn fetch_latest_hud_via_web_redirect(
-    http: &reqwest::Client,
-) -> Result<HudReleaseAssetInfo, String> {
-    let latest_url = format!("{HUD_RELEASES_WEB}/latest");
-    let resp = http
-        .head(&latest_url)
-        .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to check latest Dolphin HUD release: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("GitHub latest release HTTP {}", resp.status()));
-    }
-
-    let final_url = resp.url().as_str();
-    let version = parse_tag_from_release_redirect_url(final_url).ok_or_else(|| {
-        format!("Could not parse Dolphin HUD version tag from redirect URL: {final_url}")
-    })?;
-
-    let tarball_url = format!("{HUD_RELEASES_WEB}/download/{version}/{HUD_TARBALL_ASSET_NAME}");
-    let download_size_bytes = probe_content_length_bytes(http, &tarball_url).await;
-
-    Ok(HudReleaseAssetInfo {
-        tarball_url,
-        sha256_url: format!("{HUD_RELEASES_WEB}/download/{version}/{HUD_SHA256_ASSET_NAME}"),
-        version,
-        release_notes: String::new(),
-        download_size_bytes,
-    })
 }
 
 /// Resolves the writable installation base directory (`.../dolphin-hud`).
@@ -361,155 +322,37 @@ fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn save_changelog_cache_file(cache_path: &Path, entries: &[ReleaseChangelogEntry]) {
-    #[derive(Serialize)]
-    struct EntryDto<'a> {
-        version: &'a str,
-        title: &'a str,
-        body: &'a str,
-        published_at: &'a str,
-        html_url: &'a str,
-        prerelease: bool,
-    }
-    #[derive(Serialize)]
-    struct FileDto<'a> {
-        fetched_at_unix: u64,
-        entries: Vec<EntryDto<'a>>,
-    }
-    let payload = FileDto {
-        fetched_at_unix: now_unix_secs(),
-        entries: entries
-            .iter()
-            .map(|e| EntryDto {
-                version: &e.version,
-                title: &e.title,
-                body: &e.body,
-                published_at: &e.published_at,
-                html_url: &e.html_url,
-                prerelease: e.prerelease,
-            })
-            .collect(),
-    };
-    if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
-        let _ = atomic_write_bytes(cache_path, &bytes);
-    }
-}
-
+/// Fetches Dolphin HUD release metadata and 5-entry changelog via the authoritative
+/// 30-minute GitHub REST API cache (always returning cached data when rate-limited).
 async fn fetch_hud_release_bundle(
     http: &reqwest::Client,
     cache_path: &Path,
+    force_refresh: bool,
 ) -> Result<HudReleaseBundle, String> {
-    // In production (no test API override), resolve latest version & download URLs via
-    // github.com/releases/latest redirect (zero api.github.com rate limits / no HTTP 403),
-    // and refresh the 5-release changelog via the 15-minute disk cache with graceful 403 fallback.
-    if hud_releases_api_override().is_none() {
-        let latest = fetch_latest_hud_via_web_redirect(http).await?;
-        let changelog = fetch_or_cached_changelog(
-            http,
-            HUD_RELEASES_API,
-            HUD_RELEASES_WEB,
-            cache_path,
-            false,
-        )
-        .await;
-        let release_notes = changelog
-            .iter()
-            .find(|e| e.version == latest.version)
-            .map(|e| e.body.clone())
-            .unwrap_or_default();
-        return Ok(HudReleaseBundle {
-            latest: Some(HudReleaseAssetInfo {
-                release_notes,
-                ..latest
-            }),
-            changelog,
-        });
-    }
-
     let api_url = hud_releases_api_override().unwrap_or_else(|| HUD_RELEASES_API.to_string());
-    let resp = http
-        .get(&api_url)
-        .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to fetch Dolphin HUD releases: {e}"))?;
+    let cached = fetch_github_releases_cached(
+        http,
+        &api_url,
+        HUD_RELEASES_WEB,
+        cache_path,
+        force_refresh,
+    )
+    .await?;
 
-    if !resp.status().is_success() {
-        return Err(format!("GitHub releases HTTP {}", resp.status()));
-    }
-
-    let dtos = resp
-        .json::<Vec<GitHubReleaseDto>>()
-        .await
-        .map_err(|e| format!("Invalid GitHub releases JSON: {e}"))?;
-
-    let valid_releases: Vec<GitHubReleaseDto> = dtos
-        .into_iter()
-        .filter(|r| !r.draft && is_release_version_tag(&r.tag_name))
-        .collect();
-
-    let changelog: Vec<ReleaseChangelogEntry> = valid_releases
-        .iter()
-        .take(MAX_CHANGELOG_ENTRIES)
-        .map(|r| {
-            let title = r
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(r.tag_name.trim())
-                .to_string();
-            let html_url = if r.html_url.trim().is_empty() {
-                HUD_RELEASES_WEB.to_string()
-            } else {
-                r.html_url.trim().to_string()
-            };
-            ReleaseChangelogEntry {
-                version: r.tag_name.trim().to_string(),
-                title,
-                body: r.body.as_deref().unwrap_or_default().trim().to_string(),
-                published_at: r
-                    .published_at
-                    .as_deref()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string(),
-                html_url,
-                prerelease: r.prerelease,
-            }
-        })
-        .collect();
-
-    if !changelog.is_empty() {
-        save_changelog_cache_file(cache_path, &changelog);
-    }
-
-    let mut latest = valid_releases.into_iter().find_map(|r| {
-        let tarball = r
-            .assets
-            .iter()
-            .find(|a| a.name == HUD_TARBALL_ASSET_NAME && !a.browser_download_url.trim().is_empty())?;
-        let sha = r
-            .assets
-            .iter()
-            .find(|a| a.name == HUD_SHA256_ASSET_NAME && !a.browser_download_url.trim().is_empty())?;
-        Some(HudReleaseAssetInfo {
-            version: r.tag_name.trim().to_string(),
-            tarball_url: tarball.browser_download_url.trim().to_string(),
-            sha256_url: sha.browser_download_url.trim().to_string(),
-            release_notes: r.body.unwrap_or_default().trim().to_string(),
-            download_size_bytes: (tarball.size > 0).then_some(tarball.size),
-        })
-    });
-    if let Some(ref mut info) = latest
+    let mut latest = select_latest_hud_release(&cached.releases);
+    if cached.rate_limited_until_unix.is_none()
+        && let Some(ref mut info) = latest
         && info.download_size_bytes.is_none()
     {
         info.download_size_bytes = probe_content_length_bytes(http, &info.tarball_url).await;
     }
 
-    Ok(HudReleaseBundle { latest, changelog })
+    Ok(HudReleaseBundle {
+        latest,
+        changelog: cached.entries,
+        from_cache: cached.from_cache,
+        rate_limited_until_unix: cached.rate_limited_until_unix,
+    })
 }
 
 fn extract_and_install_atomic(
@@ -705,26 +548,50 @@ pub(crate) async fn run_hud_check_update(
     checking.operation = DolphinHudOperationState::Checking;
     emit_hud_status(&inner, checking);
 
-    match fetch_hud_release_bundle(&inner.http, &cache_path).await {
+    match fetch_hud_release_bundle(&inner.http, &cache_path, true).await {
         Ok(bundle) => {
-            let latest_ver = bundle.latest.as_ref().map(|r| r.version.clone());
-            let release_notes = bundle.latest.as_ref().map(|r| r.release_notes.clone());
+            if let Some(until) = bundle.rate_limited_until_unix {
+                tracing::warn!(
+                    "Dolphin HUD GitHub API rate limited; serving cached data until {until}"
+                );
+            }
+            let (cached_ver, cached_notes, cached_size) = inner.read_sync_cache(|sc| {
+                let (v, n) = sc.cached_hud_latest();
+                (
+                    v.map(str::to_string),
+                    n.map(str::to_string),
+                    sc.cached_hud_download_size_bytes(),
+                )
+            });
+            let latest_ver = bundle
+                .latest
+                .as_ref()
+                .map(|r| r.version.clone())
+                .or(cached_ver);
+            let release_notes = bundle
+                .latest
+                .as_ref()
+                .map(|r| r.release_notes.clone())
+                .or(cached_notes);
             let download_size_bytes = bundle
                 .latest
                 .as_ref()
                 .and_then(|r| r.download_size_bytes)
-                .filter(|&s| s > 0);
+                .filter(|&s| s > 0)
+                .or(cached_size);
             let update_avail = compute_update_available(&local, latest_ver.as_deref());
 
-            let now = StartupSyncCache::now_epoch_secs();
-            inner.update_sync_cache(|sync_cache| {
-                sync_cache.mark_hud_synced_with_size(
-                    now,
-                    latest_ver.clone(),
-                    release_notes.clone(),
-                    download_size_bytes,
-                );
-            });
+            if bundle.rate_limited_until_unix.is_none() {
+                let now = StartupSyncCache::now_epoch_secs();
+                inner.update_sync_cache(|sync_cache| {
+                    sync_cache.mark_hud_synced_with_size(
+                        now,
+                        latest_ver.clone(),
+                        release_notes.clone(),
+                        download_size_bytes,
+                    );
+                });
+            }
 
             let mut updated = local;
             updated.latest_version = latest_ver;
@@ -774,7 +641,8 @@ pub(crate) async fn run_hud_install(
     checking.operation = DolphinHudOperationState::Checking;
     emit_hud_status(&inner, checking);
 
-    let bundle = match fetch_hud_release_bundle(&inner.http, &cache_path).await {
+    let force_install_fetch = hud_releases_api_override().is_some();
+    let bundle = match fetch_hud_release_bundle(&inner.http, &cache_path, force_install_fetch).await {
         Ok(b) => b,
         Err(err) => {
             let mut failed = previous;
@@ -1103,10 +971,9 @@ async fn run_hud_background_check_inner(
     local: DolphinHudStatus,
     cache_path: PathBuf,
 ) {
-    let Ok(bundle) = fetch_hud_release_bundle(&inner.http, &cache_path).await else {
+    let Ok(bundle) = fetch_hud_release_bundle(&inner.http, &cache_path, false).await else {
         return;
     };
-
     let latest_ver = bundle.latest.as_ref().map(|r| r.version.clone());
     let release_notes = bundle.latest.as_ref().map(|r| r.release_notes.clone());
     let download_size_bytes = bundle
@@ -1116,24 +983,28 @@ async fn run_hud_background_check_inner(
         .filter(|&s| s > 0);
     let update_avail = compute_update_available(&local, latest_ver.as_deref());
 
-    let now = StartupSyncCache::now_epoch_secs();
-    let should_toast = inner.update_sync_cache(|sync_cache| {
-        sync_cache.mark_hud_synced_with_size(
-            now,
-            latest_ver.clone(),
-            release_notes.clone(),
-            download_size_bytes,
-        );
-        if update_avail
-            && let Some(ref ver) = latest_ver
-            && sync_cache.should_notify_hud_update(ver)
-        {
-            sync_cache.mark_hud_notified(ver);
-            true
-        } else {
-            false
-        }
-    });
+    let should_toast = if !bundle.from_cache && bundle.rate_limited_until_unix.is_none() {
+        let now = StartupSyncCache::now_epoch_secs();
+        inner.update_sync_cache(|sync_cache| {
+            sync_cache.mark_hud_synced_with_size(
+                now,
+                latest_ver.clone(),
+                release_notes.clone(),
+                download_size_bytes,
+            );
+            if update_avail
+                && let Some(ref ver) = latest_ver
+                && sync_cache.should_notify_hud_update(ver)
+            {
+                sync_cache.mark_hud_notified(ver);
+                true
+            } else {
+                false
+            }
+        })
+    } else {
+        false
+    };
 
     let mut updated = local;
     updated.latest_version = latest_ver.clone();
@@ -1329,27 +1200,39 @@ mod tests {
     }
 
     #[test]
-    fn parses_tag_from_github_latest_redirect_url() {
-        assert_eq!(
-            parse_tag_from_release_redirect_url(
-                "https://github.com/budicuy/dolphin-hud/releases/tag/v0.1.0"
-            )
-            .as_deref(),
-            Some("v0.1.0")
-        );
-        assert_eq!(
-            parse_tag_from_release_redirect_url(
-                "https://github.com/budicuy/dolphin-hud/releases/tag/v0.2.1?ref=latest"
-            )
-            .as_deref(),
-            Some("v0.2.1")
-        );
-        assert_eq!(
-            parse_tag_from_release_redirect_url(
-                "https://github.com/budicuy/dolphin-hud/releases"
-            ),
-            None
-        );
+    fn select_latest_hud_release_excludes_prereleases_and_sorts_semver() {
+        let mk = |tag: &str, prerelease: bool, pub_at: &str, url: &str| {
+            crate::ops::changelog_cache::GitHubReleaseDto {
+                tag_name: tag.into(),
+                name: None,
+                body: Some(format!("Notes {tag}")),
+                published_at: Some(pub_at.into()),
+                html_url: String::new(),
+                draft: false,
+                prerelease,
+                assets: vec![
+                    crate::ops::changelog_cache::GitHubReleaseAssetDto {
+                        name: HUD_TARBALL_ASSET_NAME.into(),
+                        browser_download_url: format!("{url}.tar.gz"),
+                        size: 4096,
+                    },
+                    crate::ops::changelog_cache::GitHubReleaseAssetDto {
+                        name: HUD_SHA256_ASSET_NAME.into(),
+                        browser_download_url: format!("{url}.sha256"),
+                        size: 64,
+                    },
+                ],
+            }
+        };
+        let releases = vec![
+            mk("v2.0.0-beta.1", true, "2026-12-30T00:00:00Z", "https://example.com/beta"),
+            mk("v0.2.0", false, "2026-12-01T00:00:00Z", "https://example.com/old"),
+            mk("v0.10.0", false, "2026-12-10T00:00:00Z", "https://example.com/new"),
+        ];
+        let latest = select_latest_hud_release(&releases).expect("stable HUD release found");
+        assert_eq!(latest.version, "v0.10.0");
+        assert_eq!(latest.tarball_url, "https://example.com/new.tar.gz");
+        assert_eq!(latest.download_size_bytes, Some(4096));
     }
 
     #[test]
