@@ -2957,3 +2957,49 @@ fn local_game_dropdown_back_and_storage_card_switch_emit_expected_outcomes() {
         .detach();
     });
 }
+
+#[test]
+fn storage_game_settings_menu_item_defers_callback_without_reentrant_panic() {
+    let backend = Arc::new(MockSettingsBackend::new());
+    let card = InstallCard {
+        id: "genshin".into(),
+        game_id: "genshin".into(),
+        display_name: "Genshin Impact".into(),
+        icon_path: None,
+        background_image_path: None,
+        installed_version: "5.0.0".into(),
+        latest_version: "5.0.0".into(),
+        sort_order: 0,
+        is_local_game: false,
+        has_custom_background: false,
+        last_played_at: None,
+    };
+    let opened = Rc::new(std::cell::RefCell::new(None::<String>));
+    let opened_cb = Rc::clone(&opened);
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let (win, _) = cx.update(|cx| open_test_panel(cx, backend, Vec::new(), vec![card]));
+            cx.update(|cx| {
+                win.update(cx, |panel, window, cx| {
+                    let panel_for_cb = cx.entity();
+                    panel.set_on_open_game_settings(Rc::new(move |install_id, cx| {
+                        // Mimics GamepadShell::open_settings_for_install -> reset_drawer_immediate.
+                        panel_for_cb.update(cx, |p, cx| p.reset_state(cx));
+                        *opened_cb.borrow_mut() = Some(install_id);
+                    }));
+                    panel.select_category(SettingsCategory::Storage, cx);
+                    panel.storage_open_row_menu = Some("game_genshin".to_string());
+                    panel.storage_menu_index = 1; // Game Settings
+                    assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                })
+                .unwrap();
+            });
+            cx.update(|cx| {
+                assert_eq!(opened.borrow().as_deref(), Some("genshin"));
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}

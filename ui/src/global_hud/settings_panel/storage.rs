@@ -250,7 +250,13 @@ impl SettingsPanel {
                 false,
                 Rc::new(move |this, cx| {
                     if let Some(cb) = this.on_open_game_settings.clone() {
-                        cb(settings_id.clone(), cx);
+                        let install_id = settings_id.clone();
+                        // Defer outside `SettingsPanel::update` so callbacks that close/reset
+                        // the drawer (e.g. Gamepad `open_settings_for_install`) cannot panic
+                        // with a re-entrant entity borrow.
+                        cx.defer(move |cx| {
+                            cb(install_id, cx);
+                        });
                     }
                 }),
             ));
