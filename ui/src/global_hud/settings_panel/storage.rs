@@ -191,37 +191,6 @@ pub(super) fn effective_game_summaries_static(
 }
 
 impl SettingsPanel {
-    pub(super) fn storage_focus_rows(&self, cx: &App) -> Vec<SettingsRow> {
-        let mut rows = vec![
-            SettingsRow::StorageRefresh,
-            SettingsRow::StorageGamesCard,
-            SettingsRow::StorageGamesChangeDir,
-            SettingsRow::StoragePrefixesCard,
-            SettingsRow::StoragePrefixesChangeDir,
-        ];
-        match self.storage_active_tab {
-            StorageActiveTab::Games => {
-                for s in self.effective_game_summaries(cx) {
-                    rows.push(SettingsRow::StorageGameRow(s.install_id));
-                }
-            }
-            StorageActiveTab::Prefixes => {
-                let prefixes = &self.session.read(cx).prefixes;
-                for pfx in prefixes {
-                    if !pfx.is_legacy {
-                        rows.push(SettingsRow::StoragePrefixRow(pfx.name.clone()));
-                    }
-                }
-                for pfx in prefixes {
-                    if pfx.is_legacy {
-                        rows.push(SettingsRow::StorageLegacyPrefixRow(pfx.name.clone()));
-                    }
-                }
-            }
-        }
-        rows
-    }
-
     pub(super) fn storage_game_menu_items(
         &self,
         summary: &InstallStorageSummary,
@@ -274,7 +243,6 @@ impl SettingsPanel {
                 this.state.clear_all_delete_prompts();
                 this.storage_confirm_uninstall_id = Some(uninstall_id.clone());
                 this.inline_prompt_choice = 0;
-                this.pending_scroll_to_focus = true;
             }),
         ));
 
@@ -305,99 +273,9 @@ impl SettingsPanel {
                     this.storage_confirm_uninstall_id = None;
                     this.state.request_delete_prefix(pfx_clone.clone());
                     this.inline_prompt_choice = 0;
-                    this.pending_scroll_to_focus = true;
-                }),
+                    }),
             ),
         ]
-    }
-
-    fn storage_menu_items_for_key(&self, menu_key: &str, cx: &App) -> Vec<RowMenuItem> {
-        if let Some(install_id) = menu_key.strip_prefix("game_") {
-            self.effective_game_summaries(cx)
-                .into_iter()
-                .find(|s| s.install_id == install_id)
-                .map(|s| self.storage_game_menu_items(&s, cx))
-                .unwrap_or_default()
-        } else if let Some(prefix_name) = menu_key.strip_prefix("pfx_") {
-            self.session
-                .read(cx)
-                .prefixes
-                .iter()
-                .find(|p| p.name == prefix_name)
-                .cloned()
-                .map(|p| self.storage_prefix_menu_items(&p, cx))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        }
-    }
-
-    pub(super) fn handle_storage_dropdown_gamepad(
-        &mut self,
-        cmd: GamepadCommand,
-        cx: &mut Context<Self>,
-    ) -> crate::PanelNavOutcome {
-        let Some(menu_key) = self.storage_open_row_menu.clone() else {
-            return crate::PanelNavOutcome::Ignored;
-        };
-        let items = self.storage_menu_items_for_key(&menu_key, cx);
-        if items.is_empty() {
-            self.storage_open_row_menu = None;
-            self.storage_menu_index = 0;
-            return crate::PanelNavOutcome::Ignored;
-        }
-        let count = items.len();
-        match cmd {
-            GamepadCommand::Navigate(Direction::Up) => {
-                let next = (self.storage_menu_index + count - 1) % count;
-                let changed = next != self.storage_menu_index;
-                self.storage_menu_index = next;
-                cx.notify();
-                if changed {
-                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
-                } else {
-                    crate::PanelNavOutcome::ConsumedSilent
-                }
-            }
-            GamepadCommand::Navigate(Direction::Down) => {
-                let next = (self.storage_menu_index + 1) % count;
-                let changed = next != self.storage_menu_index;
-                self.storage_menu_index = next;
-                cx.notify();
-                if changed {
-                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
-                } else {
-                    crate::PanelNavOutcome::ConsumedSilent
-                }
-            }
-            GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
-                crate::PanelNavOutcome::ConsumedSilent
-            }
-            GamepadCommand::Confirm => {
-                let idx = self.storage_menu_index.min(count - 1);
-                self.storage_open_row_menu = None;
-                self.storage_menu_index = 0;
-                let action = Rc::clone(&items[idx].3);
-                let entity = cx.entity();
-                // Defer every row menu action outside `SettingsPanel::update` so actions
-                // that close, reset, or navigate the drawer never panic re-entrantly.
-                cx.defer(move |cx| {
-                    entity.update(cx, |this, cx| {
-                        action(this, cx);
-                        cx.notify();
-                    });
-                });
-                cx.notify();
-                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Confirm)
-            }
-            GamepadCommand::Back => {
-                self.storage_open_row_menu = None;
-                self.storage_menu_index = 0;
-                cx.notify();
-                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back)
-            }
-            _ => crate::PanelNavOutcome::ConsumedSilent,
-        }
     }
 
     pub(super) fn refresh_storage_summary_async(&mut self, cx: &mut Context<Self>) {

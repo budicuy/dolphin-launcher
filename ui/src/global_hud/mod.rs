@@ -29,7 +29,7 @@ use crate::gamepad::GamepadInputMode;
 
 pub use self::downloads_panel::{DownloadsFocusTarget, DownloadsPanel};
 pub use self::notifications_panel::{NotificationsFocusTarget, NotificationsPanel};
-pub use self::settings_panel::{SettingsCategory, SettingsFocusZone, SettingsPanel, SettingsRow};
+pub use self::settings_panel::{SettingsCategory, SettingsPanel};
 use self::drawers::{
     render_downloads_drawer, render_notifications_drawer, render_settings_drawer,
 };
@@ -469,15 +469,6 @@ impl GlobalHud {
                 outcome.is_handled()
             }
             GlobalDrawer::Settings => {
-                let outcome = self
-                    .settings_panel
-                    .update(cx, |p, cx| p.handle_gamepad_command_with_outcome(cmd, window, cx));
-                if outcome.is_handled() {
-                    if let Some(kind) = outcome.sfx() {
-                        crate::play_ui_sfx(cx, kind);
-                    }
-                    return true;
-                }
                 if cmd == GamepadCommand::Back {
                     self.close_drawer(cx);
                     return true;
@@ -882,7 +873,6 @@ pub fn render_hud_preview_lightbox(
 mod tests {
     use super::*;
     use dolphin_app_state::{LibraryState, QueueState, SessionState};
-    use dolphin_gamepad::Direction;
     use gpui::{WindowBounds, WindowOptions, bounds, point, size};
 
     #[test]
@@ -910,7 +900,7 @@ mod tests {
                 });
 
                 cx.update(|cx| {
-                    win.update(cx, |hud, window, cx| {
+                    win.update(cx, |hud, _window, cx| {
                         // Drawer closed -> input is hidden -> stale handle reported
                         assert_eq!(hud.stale_input_focus_handles(cx).len(), 1);
 
@@ -918,39 +908,10 @@ mod tests {
                         hud.open_drawer(GlobalDrawer::Settings, cx);
                         assert!(hud.stale_input_focus_handles(cx).is_empty());
 
-                        // Navigate to SteamGridDbApiKey & enter text edit
-                        let key_idx = hud
-                            .settings_panel()
-                            .read(cx)
-                            .focus_rows(cx)
-                            .iter()
-                            .position(|r| matches!(r, SettingsRow::SteamGridDbApiKey))
-                            .expect("SteamGridDbApiKey row present");
-                        assert!(hud.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            window,
-                            cx
-                        ));
-                        for _ in 0..key_idx {
-                            assert!(hud.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Down),
-                                window,
-                                cx
-                            ));
-                        }
-                        assert!(hud.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
-                        assert!(hud.is_editing_text(cx));
-
-                        // Exit edit -> step back to Rail -> move to Downloads category
-                        assert!(hud.handle_gamepad_command(GamepadCommand::Back, window, cx));
-                        assert!(!hud.is_editing_text(cx));
-                        assert!(hud.handle_gamepad_command(GamepadCommand::Back, window, cx));
-                        assert!(hud.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            window,
-                            cx
-                        ));
-
+                        // Switch category to Downloads -> input is hidden again -> stale handle reported
+                        hud.settings_panel().update(cx, |p, cx| {
+                            p.select_category_for_test(SettingsCategory::Downloads, cx);
+                        });
                         assert_eq!(
                             hud.settings_panel().read(cx).active_category(),
                             SettingsCategory::Downloads
@@ -998,8 +959,6 @@ mod tests {
                         assert_eq!(hud.active_drawer(), Some(GlobalDrawer::Settings));
                         let panel = hud.settings_panel().read(cx);
                         assert_eq!(panel.active_category(), SettingsCategory::General);
-                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
-                        assert!(panel.is_capturing_back(cx));
                     })
                     .expect("update GlobalHud window");
                 });
@@ -1041,7 +1000,6 @@ mod tests {
                         assert_eq!(hud.active_drawer(), Some(GlobalDrawer::Settings));
                         let panel = hud.settings_panel().read(cx);
                         assert_eq!(panel.active_category(), SettingsCategory::DolphinHud);
-                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
                         assert!(!panel.is_hud_preview_lightbox_open());
                     })
                     .expect("update GlobalHud window");

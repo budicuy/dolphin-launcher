@@ -68,16 +68,11 @@ impl SettingsPanel {
         // 1. Master Toggle Row
         let master_enabled = overview.enabled;
         items.push(
-            self.row_container(
-                "gp_set_row_xxmi_master",
-                SettingsRow::XxmiMasterToggle,
-                cx,
-                t,
-            )
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
+            self.passive_card("gp_set_row_xxmi_master", t)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_md())
             .child(
                 div()
                     .flex_1()
@@ -104,23 +99,14 @@ impl SettingsPanel {
         );
 
         // 2. Manual Check Updates Row + Core Libs Status
-        let check_row = if !checking && !any_busy {
-            self.row_container(
-                "gp_set_row_xxmi_check",
-                SettingsRow::XxmiCheckUpdates,
-                cx,
-                t,
-            )
-        } else {
-            div()
-                .id("gp_set_row_xxmi_check_busy")
-                .w_full()
-                .p(t.scale.space_md())
-                .bg(t.colors.bg_surface)
-                .border_1()
-                .border_color(t.colors.border_subtle)
-                .rounded(t.radius.md)
-        };
+        let check_row = self.passive_card(
+            if !checking && !any_busy {
+                "gp_set_row_xxmi_check"
+            } else {
+                "gp_set_row_xxmi_check_busy"
+            },
+            t,
+        );
         items.push(
             check_row
                 .flex()
@@ -178,6 +164,7 @@ impl SettingsPanel {
                         .child(
                             Button::new(cx.tr(check_update_button_label_key(checking)))
                                 .id("gp_set_xxmi_check_btn")
+                                .focus_id("gp_set_xxmi_check_btn")
                                 .tone(ButtonTone::Secondary)
                                 .size(ButtonSize::Sm)
                                 .disabled(check_disabled)
@@ -191,7 +178,7 @@ impl SettingsPanel {
                                             t.colors.text_primary
                                         }),
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_activate(Self::bind_action(cx, |this, _, cx| {
                                     this.check_xxmi_updates(cx);
                                 })),
                         )
@@ -202,57 +189,54 @@ impl SettingsPanel {
                                 cx.tr("settings.xxmi_update_libs")
                             })
                             .id("gp_set_xxmi_update_libs_btn")
-                                .tone(if libs_update_available {
-                                    ButtonTone::Primary
-                                } else {
-                                    ButtonTone::Secondary
-                                })
-                                .size(ButtonSize::Sm)
-                                .disabled(!libs_update_available || checking || any_busy)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.download_or_update_xxmi_package(
-                                        dolphin_domain::XxmiPackageId::Libs,
-                                        cx,
-                                    );
-                                })),
+                            .focus_id("gp_set_xxmi_update_libs_btn")
+                            .tone(if libs_update_available {
+                                ButtonTone::Primary
+                            } else {
+                                ButtonTone::Secondary
+                            })
+                            .size(ButtonSize::Sm)
+                            .disabled(!libs_update_available || checking || any_busy)
+                            .on_activate(Self::bind_action(cx, |this, _, cx| {
+                                this.download_or_update_xxmi_package(
+                                    dolphin_domain::XxmiPackageId::Libs,
+                                    cx,
+                                );
+                            })),
                         ),
                 )
                 .into_any_element(),
         );
 
-        // If libs update is available, expose a dedicated focusable Update Libs row for keyboard/gamepad nav
+        // If libs update is available, expose a dedicated Update Libs row
         if libs_update_available && !checking && !any_busy {
             items.push(
-                self.row_container(
-                    "gp_set_row_xxmi_update_libs",
-                    SettingsRow::XxmiUpdatePackage(dolphin_domain::XxmiPackageId::Libs),
-                    cx,
-                    t,
-                )
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.warning)
-                        .child(cx.tr("settings.xxmi_update_libs_title")),
-                )
-                .child(
-                    Button::new(cx.tr("settings.xxmi_update_now"))
-                        .id("gp_set_xxmi_update_libs_row_btn")
-                        .tone(ButtonTone::Primary)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.download_or_update_xxmi_package(
-                                dolphin_domain::XxmiPackageId::Libs,
-                                cx,
-                            );
-                        })),
-                )
-                .into_any_element(),
+                self.passive_card("gp_set_row_xxmi_update_libs", t)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_md())
+                    .child(
+                        div()
+                            .text_size(t.typography.sm())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.warning)
+                            .child(cx.tr("settings.xxmi_update_libs_title")),
+                    )
+                    .child(
+                        Button::new(cx.tr("settings.xxmi_update_now"))
+                            .id("gp_set_xxmi_update_libs_row_btn")
+                            .focus_id("gp_set_xxmi_update_libs_row_btn")
+                            .tone(ButtonTone::Primary)
+                            .size(ButtonSize::Sm)
+                            .on_activate(Self::bind_action(cx, |this, _, cx| {
+                                this.download_or_update_xxmi_package(
+                                    dolphin_domain::XxmiPackageId::Libs,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .into_any_element(),
             );
         }
 
@@ -269,25 +253,16 @@ impl SettingsPanel {
         } else {
             cx.tr("settings.xxmi_nrmm_not_downloaded").to_string()
         };
-        let nrmm_card = if !nrmm.installed && !nrmm.busy {
-            self.row_container(
-                "gp_set_row_nrmm_download",
-                SettingsRow::NrmmDownloadOrUpdate,
-                cx,
-                t,
-            )
-        } else if nrmm.installed {
-            self.row_container("gp_set_row_nrmm_launch", SettingsRow::NrmmLaunch, cx, t)
-        } else {
-            div()
-                .id("gp_set_row_nrmm_busy")
-                .w_full()
-                .p(t.scale.space_md())
-                .bg(t.colors.bg_surface)
-                .border_1()
-                .border_color(t.colors.border_subtle)
-                .rounded(t.radius.md)
-        };
+        let nrmm_card = self.passive_card(
+            if !nrmm.installed && !nrmm.busy {
+                "gp_set_row_nrmm_download"
+            } else if nrmm.installed {
+                "gp_set_row_nrmm_launch"
+            } else {
+                "gp_set_row_nrmm_busy"
+            },
+            t,
+        );
         let mut nrmm_info = div()
             .flex_1()
             .min_w_0()
@@ -346,10 +321,11 @@ impl SettingsPanel {
                     cx.tr("common.download")
                 })
                 .id("gp_set_nrmm_download_btn")
+                .focus_id("gp_set_nrmm_download_btn")
                 .tone(ButtonTone::Primary)
                 .size(ButtonSize::Sm)
                 .disabled(nrmm.busy)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
                     this.download_or_update_nrmm(cx);
                 })),
             );
@@ -358,10 +334,11 @@ impl SettingsPanel {
                 .child(
                     Button::new(cx.tr("common.launch"))
                         .id("gp_set_nrmm_launch_btn")
+                        .focus_id("gp_set_nrmm_launch_btn")
                         .tone(ButtonTone::Primary)
                         .size(ButtonSize::Sm)
                         .disabled(nrmm.busy)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_activate(Self::bind_action(cx, |this, _, cx| {
                             this.launch_nrmm(cx);
                         })),
                 )
@@ -372,16 +349,17 @@ impl SettingsPanel {
                         cx.tr("common.update")
                     })
                     .id("gp_set_nrmm_update_btn")
-                        .tone(if nrmm.update_available {
-                            ButtonTone::Primary
-                        } else {
-                            ButtonTone::Secondary
-                        })
-                        .size(ButtonSize::Sm)
-                        .disabled(!nrmm.update_available || checking || nrmm.busy)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.download_or_update_nrmm(cx);
-                        })),
+                    .focus_id("gp_set_nrmm_update_btn")
+                    .tone(if nrmm.update_available {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Secondary
+                    })
+                    .size(ButtonSize::Sm)
+                    .disabled(!nrmm.update_available || checking || nrmm.busy)
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.download_or_update_nrmm(cx);
+                    })),
                 );
         }
         items.push(
@@ -395,23 +373,14 @@ impl SettingsPanel {
                 .into_any_element(),
         );
 
-        let nrmm_auto_row = if nrmm.installed {
-            self.row_container(
-                "gp_set_row_nrmm_auto_launch",
-                SettingsRow::NrmmAutoLaunchToggle,
-                cx,
-                t,
-            )
-        } else {
-            div()
-                .id("gp_set_row_nrmm_auto_launch_disabled")
-                .w_full()
-                .p(t.scale.space_md())
-                .bg(t.colors.bg_surface)
-                .border_1()
-                .border_color(t.colors.border_subtle)
-                .rounded(t.radius.md)
-        };
+        let nrmm_auto_row = self.passive_card(
+            if nrmm.installed {
+                "gp_set_row_nrmm_auto_launch"
+            } else {
+                "gp_set_row_nrmm_auto_launch_disabled"
+            },
+            t,
+        );
         items.push(
             nrmm_auto_row
                 .flex()
@@ -462,18 +431,14 @@ impl SettingsPanel {
                     &[("list", &preserved_codes.join(", "))],
                 )
             };
-            let delete_row = if !delete_disabled {
-                self.row_container("gp_set_row_xxmi_delete", SettingsRow::XxmiDelete, cx, t)
-            } else {
-                div()
-                    .id("gp_set_row_xxmi_delete_disabled")
-                    .w_full()
-                    .p(t.scale.space_md())
-                    .bg(t.colors.bg_surface)
-                    .border_1()
-                    .border_color(t.colors.border_subtle)
-                    .rounded(t.radius.md)
-            };
+            let delete_row = self.passive_card(
+                if !delete_disabled {
+                    "gp_set_row_xxmi_delete"
+                } else {
+                    "gp_set_row_xxmi_delete_disabled"
+                },
+                t,
+            );
             items.push(
                 delete_row
                     .flex()
@@ -508,6 +473,7 @@ impl SettingsPanel {
                     .child(
                         Button::new(cx.tr("common.delete"))
                             .id("gp_set_xxmi_delete_btn")
+                            .focus_id("gp_set_xxmi_delete_btn")
                             .tone(ButtonTone::Danger)
                             .size(ButtonSize::Sm)
                             .disabled(delete_disabled)
@@ -517,10 +483,9 @@ impl SettingsPanel {
                                     .size(t.scale.icon_sm())
                                     .text_color(t.colors.text_on_accent),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_activate(Self::bind_action(cx, |this, _, cx| {
                                 this.state.request_xxmi_delete_menu();
                                 this.inline_prompt_choice = 0;
-                                this.pending_scroll_to_focus = true;
                                 cx.notify();
                             })),
                     )
@@ -671,26 +636,10 @@ impl SettingsPanel {
 
             if !installed {
                 let has_old_data = state.is_some_and(|p| p.has_existing_user_data);
-                let del_row = (has_old_data && !delete_disabled)
-                    .then_some(SettingsRow::XxmiDeletePackage(pkg_id));
-                let dl_row = if !any_busy {
-                    self.dual_row_container(
-                        format!("gp_set_row_xxmi_dl_{code}"),
-                        SettingsRow::XxmiDownloadPackage(pkg_id),
-                        del_row.clone(),
-                        cx,
-                        t,
-                    )
-                } else {
-                    div()
-                        .id(SharedString::from(format!("gp_set_row_xxmi_dl_busy_{code}")))
-                        .w_full()
-                        .p(t.scale.space_md())
-                        .bg(t.colors.bg_surface)
-                        .border_1()
-                        .border_color(t.colors.border_subtle)
-                        .rounded(t.radius.md)
-                };
+                let dl_row = self.passive_card(
+                    SharedString::from(format!("gp_set_row_xxmi_dl_{code}")),
+                    t,
+                );
                 let mut dl_info = div()
                     .flex_1()
                     .min_w_0()
@@ -711,16 +660,18 @@ impl SettingsPanel {
                             .child(cx.tr("settings.xxmi_old_mod_data")),
                     );
                 }
+                let dl_btn_id = format!("gp_set_xxmi_dl_btn_{code}");
                 let dl_btn = Button::new(if pkg_busy {
                     cx.tr("common.downloading_ellipsis")
                 } else {
                     cx.tr("common.download")
                 })
-                .id(SharedString::from(format!("gp_set_xxmi_dl_btn_{code}")))
+                .id(dl_btn_id.clone())
+                .focus_id(dl_btn_id)
                 .tone(ButtonTone::Primary)
                 .size(ButtonSize::Sm)
                 .disabled(any_busy)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_activate(Self::bind_action(cx, move |this, _, cx| {
                     this.request_or_download_xxmi_package(pkg_id, cx);
                 }));
                 let mut dl_actions = div()
@@ -728,40 +679,30 @@ impl SettingsPanel {
                     .items_center()
                     .gap(t.scale.space_sm())
                     .children(self.xxmi_game_toggles.get(&pkg_id).cloned())
-                    .child(if del_row.is_some() {
-                        self.focus_button_wrap(&SettingsRow::XxmiDownloadPackage(pkg_id), t, cx)
-                            .child(dl_btn)
-                            .into_any_element()
-                    } else {
-                        dl_btn.into_any_element()
-                    });
+                    .child(dl_btn);
                 if has_old_data {
+                    let del_btn_id = format!("gp_set_xxmi_del_data_btn_{code}");
                     dl_actions = dl_actions.child(
-                        self.focus_button_wrap(&SettingsRow::XxmiDeletePackage(pkg_id), t, cx)
-                            .child(
-                                Button::new(cx.tr("settings.prefixes_delete_data"))
-                                    .id(SharedString::from(format!(
-                                        "gp_set_xxmi_del_data_btn_{code}"
-                                    )))
-                                    .tone(ButtonTone::Danger)
-                                    .size(ButtonSize::Sm)
-                                    .disabled(delete_disabled)
-                                    .icon(
-                                        svg()
-                                            .path("icons/trash.svg")
-                                            .size(t.scale.icon_sm())
-                                            .text_color(t.colors.text_on_accent),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.state.request_xxmi_package_delete_confirm(
-                                            pkg_id,
-                                            XxmiDeleteMode::CleanRemove,
-                                        );
-                                        this.inline_prompt_choice = 0;
-                                        this.pending_scroll_to_focus = true;
-                                        cx.notify();
-                                    })),
-                            ),
+                        Button::new(cx.tr("settings.prefixes_delete_data"))
+                            .id(del_btn_id.clone())
+                            .focus_id(del_btn_id)
+                            .tone(ButtonTone::Danger)
+                            .size(ButtonSize::Sm)
+                            .disabled(delete_disabled)
+                            .icon(
+                                svg()
+                                    .path("icons/trash.svg")
+                                    .size(t.scale.icon_sm())
+                                    .text_color(t.colors.text_on_accent),
+                            )
+                            .on_activate(Self::bind_action(cx, move |this, _, cx| {
+                                this.state.request_xxmi_package_delete_confirm(
+                                    pkg_id,
+                                    XxmiDeleteMode::CleanRemove,
+                                );
+                                this.inline_prompt_choice = 0;
+                                cx.notify();
+                            })),
                     );
                 }
                 items.push(
@@ -780,116 +721,92 @@ impl SettingsPanel {
                 }
             } else {
                 items.push(
-                    self.row_container(
-                        format!("gp_set_row_xxmi_toggle_{code}"),
-                        SettingsRow::XxmiGameToggle(pkg_id),
-                        cx,
-                        t,
-                    )
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_md())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(t.colors.text_primary)
-                                    .child(cx.tf("settings.xxmi_enable_code", &[("code", code)])),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_muted)
-                                    .child(if !master_enabled && enabled {
-                                        cx.tr("settings.xxmi_master_off_hint")
-                                    } else {
-                                        cx.tr("settings.xxmi_inject_desc")
-                                    }),
-                            ),
-                    )
-                    .children(self.xxmi_game_toggles.get(&pkg_id).cloned())
-                    .into_any_element(),
+                    self.passive_card(SharedString::from(format!("gp_set_row_xxmi_toggle_{code}")), t)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_md())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(t.scale.space_xxs())
+                                .child(
+                                    div()
+                                        .text_size(t.typography.sm())
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(t.colors.text_primary)
+                                        .child(cx.tf("settings.xxmi_enable_code", &[("code", code)])),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_muted)
+                                        .child(if !master_enabled && enabled {
+                                            cx.tr("settings.xxmi_master_off_hint")
+                                        } else {
+                                            cx.tr("settings.xxmi_inject_desc")
+                                        }),
+                                ),
+                        )
+                        .children(self.xxmi_game_toggles.get(&pkg_id).cloned())
+                        .into_any_element(),
                 );
 
                 let gid_for_mods = game_id.clone();
-                let del_row = (!delete_disabled)
-                    .then_some(SettingsRow::XxmiDeletePackage(pkg_id));
+                let mods_btn_id = format!("gp_set_xxmi_mods_btn_{code}");
+                let upd_btn_id = format!("gp_set_xxmi_upd_btn_{code}");
+                let del_btn_id = format!("gp_set_xxmi_del_btn_{code}");
                 items.push(
-                    self.dual_row_container(
-                        format!("gp_set_row_xxmi_mods_{code}"),
-                        SettingsRow::XxmiOpenModsDir(pkg_id),
-                        del_row.clone(),
-                        cx,
-                        t,
-                    )
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_md())
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_secondary)
-                            .child(cx.tf("settings.xxmi_pkg_actions_title", &[("code", code)])),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(t.scale.space_xs())
-                            .child(
-                                self.focus_button_wrap(
-                                    &SettingsRow::XxmiOpenModsDir(pkg_id),
-                                    t,
-                                    cx,
-                                )
+                    self.passive_card(SharedString::from(format!("gp_set_row_xxmi_mods_{code}")), t)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_md())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_secondary)
+                                .child(cx.tf("settings.xxmi_pkg_actions_title", &[("code", code)])),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_xs())
                                 .child(
                                     Button::new(cx.tr("settings.xxmi_open_mods_folder"))
-                                        .id(SharedString::from(format!(
-                                            "gp_set_xxmi_mods_btn_{code}"
-                                        )))
+                                        .id(mods_btn_id.clone())
+                                        .focus_id(mods_btn_id)
                                         .tone(ButtonTone::Secondary)
                                         .size(ButtonSize::Sm)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_activate(Self::bind_action(cx, move |this, _, cx| {
                                             this.open_xxmi_mods_dir(gid_for_mods.clone(), cx);
                                         })),
-                                ),
-                            )
-                            .child(
-                                Button::new(if pkg_busy {
-                                    cx.tr("common.updating_ellipsis")
-                                } else {
-                                    cx.tr("common.update")
-                                })
-                                .id(SharedString::from(format!("gp_set_xxmi_upd_btn_{code}")))
-                                .tone(if update_available {
-                                    ButtonTone::Primary
-                                } else {
-                                    ButtonTone::Secondary
-                                })
-                                .size(ButtonSize::Sm)
-                                .disabled(!update_available || checking || any_busy)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.download_or_update_xxmi_package(pkg_id, cx);
-                                })),
-                            )
-                            .child(
-                                self.focus_button_wrap(
-                                    &SettingsRow::XxmiDeletePackage(pkg_id),
-                                    t,
-                                    cx,
+                                )
+                                .child(
+                                    Button::new(if pkg_busy {
+                                        cx.tr("common.updating_ellipsis")
+                                    } else {
+                                        cx.tr("common.update")
+                                    })
+                                    .id(upd_btn_id.clone())
+                                    .focus_id(upd_btn_id)
+                                    .tone(if update_available {
+                                        ButtonTone::Primary
+                                    } else {
+                                        ButtonTone::Secondary
+                                    })
+                                    .size(ButtonSize::Sm)
+                                    .disabled(!update_available || checking || any_busy)
+                                    .on_activate(Self::bind_action(cx, move |this, _, cx| {
+                                        this.download_or_update_xxmi_package(pkg_id, cx);
+                                    })),
                                 )
                                 .child(
                                     Button::new(cx.tr("common.delete"))
-                                        .id(SharedString::from(format!(
-                                            "gp_set_xxmi_del_btn_{code}"
-                                        )))
+                                        .id(del_btn_id.clone())
+                                        .focus_id(del_btn_id)
                                         .tone(ButtonTone::Danger)
                                         .size(ButtonSize::Sm)
                                         .disabled(delete_disabled)
@@ -899,24 +816,21 @@ impl SettingsPanel {
                                                 .size(t.scale.icon_sm())
                                                 .text_color(t.colors.text_on_accent),
                                         )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_activate(Self::bind_action(cx, move |this, _, cx| {
                                             this.state.request_xxmi_package_delete_menu(pkg_id);
                                             this.inline_prompt_choice = 0;
-                                            this.pending_scroll_to_focus = true;
                                             cx.notify();
                                         })),
                                 ),
-                            ),
-                    )
-                    .into_any_element(),
+                        )
+                        .into_any_element(),
                 );
 
                 if update_available && !checking && !any_busy {
+                    let upd_row_btn_id = format!("gp_set_xxmi_upd_row_btn_{code}");
                     items.push(
-                        self.row_container(
-                            format!("gp_set_row_xxmi_upd_{code}"),
-                            SettingsRow::XxmiUpdatePackage(pkg_id),
-                            cx,
+                        self.passive_card(
+                            SharedString::from(format!("gp_set_row_xxmi_upd_{code}")),
                             t,
                         )
                         .flex()
@@ -932,10 +846,11 @@ impl SettingsPanel {
                         )
                         .child(
                             Button::new(cx.tr("settings.xxmi_update_now"))
-                                .id(SharedString::from(format!("gp_set_xxmi_upd_row_btn_{code}")))
+                                .id(upd_row_btn_id.clone())
+                                .focus_id(upd_row_btn_id)
                                 .tone(ButtonTone::Primary)
                                 .size(ButtonSize::Sm)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_activate(Self::bind_action(cx, move |this, _, cx| {
                                     this.download_or_update_xxmi_package(pkg_id, cx);
                                 })),
                         )
@@ -992,57 +907,51 @@ impl SettingsPanel {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let show_ring = should_show_focus_ring(cx);
         let mut actions = div()
             .flex()
             .items_center()
             .justify_end()
             .gap(t.scale.space_xs())
             .child(
-                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 0, t).child(
-                    Button::new(cx.tr("common.cancel"))
-                        .id("gp_set_xxmi_mode_cancel_btn")
-                        .tone(ButtonTone::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cancel_inline_confirmation(cx);
-                        })),
-                ),
+                Button::new(cx.tr("common.cancel"))
+                    .id("gp_set_xxmi_mode_cancel_btn")
+                    .focus_id("gp_set_xxmi_mode_cancel_btn")
+                    .tone(ButtonTone::Ghost)
+                    .size(ButtonSize::Sm)
+                    .sfx(Some(ComponentSfxEvent::Back))
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.cancel_inline_confirmation(cx);
+                    })),
             );
 
         if has_runtime {
             actions = actions.child(
-                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 1, t).child(
-                    Button::new(cx.tr("settings.xxmi_delete_only"))
-                        .id("gp_set_xxmi_mode_runtime_btn")
-                        .tone(ButtonTone::Secondary)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state
-                                .select_xxmi_delete_mode(XxmiDeleteMode::RuntimeOnly);
-                            this.inline_prompt_choice = 0;
-                            this.pending_scroll_to_focus = true;
-                            cx.notify();
-                        })),
-                ),
+                Button::new(cx.tr("settings.xxmi_delete_only"))
+                    .id("gp_set_xxmi_mode_runtime_btn")
+                    .focus_id("gp_set_xxmi_mode_runtime_btn")
+                    .tone(ButtonTone::Secondary)
+                    .size(ButtonSize::Sm)
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.state
+                            .select_xxmi_delete_mode(XxmiDeleteMode::RuntimeOnly);
+                        this.inline_prompt_choice = 0;
+                        cx.notify();
+                    })),
             );
         }
 
-        let clean_idx = if has_runtime { 2 } else { 1 };
         actions = actions.child(
-            Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == clean_idx, t).child(
-                Button::new(cx.tr("settings.xxmi_clean_remove"))
-                    .id("gp_set_xxmi_mode_clean_btn")
-                    .tone(ButtonTone::Danger)
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state
-                            .select_xxmi_delete_mode(XxmiDeleteMode::CleanRemove);
-                        this.inline_prompt_choice = 0;
-                        this.pending_scroll_to_focus = true;
-                        cx.notify();
-                    })),
-            ),
+            Button::new(cx.tr("settings.xxmi_clean_remove"))
+                .id("gp_set_xxmi_mode_clean_btn")
+                .focus_id("gp_set_xxmi_mode_clean_btn")
+                .tone(ButtonTone::Danger)
+                .size(ButtonSize::Sm)
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                    this.state
+                        .select_xxmi_delete_mode(XxmiDeleteMode::CleanRemove);
+                    this.inline_prompt_choice = 0;
+                    cx.notify();
+                })),
         );
 
         let desc = if has_runtime {
@@ -1051,14 +960,23 @@ impl SettingsPanel {
             cx.tr("settings.xxmi_preserved_only_prompt")
         };
 
-        Self::inline_banner_shell(
+        let shell = Self::inline_banner_shell(
             "gp_set_xxmi_mode_picker_banner",
             t.colors.warning,
             t.colors.text_secondary,
             desc,
             actions,
             t,
-        )
+        );
+        let weak = cx.entity().downgrade();
+        FocusScope::new("settings_xxmi_mode_confirm", ScopeLayer::Dialog, shell)
+            .default_node("gp_set_xxmi_mode_cancel_btn")
+            .on_dismiss(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.cancel_inline_confirmation(cx);
+                });
+            })
+            .into_any_element()
     }
 
     pub(super) fn render_xxmi_reinstall_prompt_banner(
@@ -1067,53 +985,50 @@ impl SettingsPanel {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let show_ring = should_show_focus_ring(cx);
         let actions = div()
             .flex()
             .items_center()
             .justify_end()
             .gap(t.scale.space_xs())
             .child(
-                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 0, t).child(
-                    Button::new(cx.tr("common.cancel"))
-                        .id("gp_set_xxmi_reinstall_cancel_btn")
-                        .tone(ButtonTone::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cancel_inline_confirmation(cx);
-                        })),
-                ),
+                Button::new(cx.tr("common.cancel"))
+                    .id("gp_set_xxmi_reinstall_cancel_btn")
+                    .focus_id("gp_set_xxmi_reinstall_cancel_btn")
+                    .tone(ButtonTone::Ghost)
+                    .size(ButtonSize::Sm)
+                    .sfx(Some(ComponentSfxEvent::Back))
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.cancel_inline_confirmation(cx);
+                    })),
             )
             .child(
-                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 1, t).child(
-                    Button::new(cx.tr("settings.xxmi_use_existing_data"))
-                        .id("gp_set_xxmi_reinstall_keep_btn")
-                        .tone(ButtonTone::Primary)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.cancel_xxmi_reinstall_prompt();
-                            this.inline_prompt_choice = 0;
-                            this.download_or_update_xxmi_package_with_options(pkg, false, cx);
-                            cx.notify();
-                        })),
-                ),
+                Button::new(cx.tr("settings.xxmi_use_existing_data"))
+                    .id("gp_set_xxmi_reinstall_keep_btn")
+                    .focus_id("gp_set_xxmi_reinstall_keep_btn")
+                    .tone(ButtonTone::Primary)
+                    .size(ButtonSize::Sm)
+                    .on_activate(Self::bind_action(cx, move |this, _, cx| {
+                        this.state.cancel_xxmi_reinstall_prompt();
+                        this.inline_prompt_choice = 0;
+                        this.download_or_update_xxmi_package_with_options(pkg, false, cx);
+                        cx.notify();
+                    })),
             )
             .child(
-                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 2, t).child(
-                    Button::new(cx.tr("settings.xxmi_clean_install"))
-                        .id("gp_set_xxmi_reinstall_clean_btn")
-                        .tone(ButtonTone::Danger)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.cancel_xxmi_reinstall_prompt();
-                            this.inline_prompt_choice = 0;
-                            this.download_or_update_xxmi_package_with_options(pkg, true, cx);
-                            cx.notify();
-                        })),
-                ),
+                Button::new(cx.tr("settings.xxmi_clean_install"))
+                    .id("gp_set_xxmi_reinstall_clean_btn")
+                    .focus_id("gp_set_xxmi_reinstall_clean_btn")
+                    .tone(ButtonTone::Danger)
+                    .size(ButtonSize::Sm)
+                    .on_activate(Self::bind_action(cx, move |this, _, cx| {
+                        this.state.cancel_xxmi_reinstall_prompt();
+                        this.inline_prompt_choice = 0;
+                        this.download_or_update_xxmi_package_with_options(pkg, true, cx);
+                        cx.notify();
+                    })),
             );
 
-        Self::inline_banner_shell(
+        let shell = Self::inline_banner_shell(
             SharedString::from(format!("gp_set_xxmi_reinstall_banner_{}", pkg.short_code())),
             t.colors.warning,
             t.colors.warning,
@@ -1123,7 +1038,16 @@ impl SettingsPanel {
             ),
             actions,
             t,
-        )
+        );
+        let weak = cx.entity().downgrade();
+        FocusScope::new("settings_xxmi_reinstall_confirm", ScopeLayer::Dialog, shell)
+            .default_node("gp_set_xxmi_reinstall_cancel_btn")
+            .on_dismiss(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.cancel_inline_confirmation(cx);
+                });
+            })
+            .into_any_element()
     }
 
     pub(super) fn render_xxmi_package_mode_picker_banner(
@@ -1134,58 +1058,50 @@ impl SettingsPanel {
     ) -> AnyElement {
         let code = pkg.short_code();
         let name = pkg.display_name();
-        let show_ring = should_show_focus_ring(cx);
+        let cancel_id = format!("gp_set_xxmi_pkg_mode_cancel_{code}");
+        let runtime_id = format!("gp_set_xxmi_pkg_mode_runtime_{code}");
+        let clean_id = format!("gp_set_xxmi_pkg_mode_clean_{code}");
         let actions = div()
             .flex()
             .items_center()
             .justify_end()
             .gap(t.scale.space_xs())
             .child(
-                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 0, t).child(
-                    Button::new(cx.tr("common.cancel"))
-                        .id(SharedString::from(format!(
-                            "gp_set_xxmi_pkg_mode_cancel_{code}"
-                        )))
-                        .tone(ButtonTone::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cancel_inline_confirmation(cx);
-                        })),
-                ),
+                Button::new(cx.tr("common.cancel"))
+                    .id(cancel_id.clone())
+                    .focus_id(cancel_id.clone())
+                    .tone(ButtonTone::Ghost)
+                    .size(ButtonSize::Sm)
+                    .sfx(Some(ComponentSfxEvent::Back))
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.cancel_inline_confirmation(cx);
+                    })),
             )
             .child(
-                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 1, t).child(
-                    Button::new(cx.tf("settings.xxmi_delete_code_only", &[("code", code)]))
-                        .id(SharedString::from(format!(
-                            "gp_set_xxmi_pkg_mode_runtime_{code}"
-                        )))
-                        .tone(ButtonTone::Secondary)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state
-                                .choose_xxmi_package_delete_mode(XxmiDeleteMode::RuntimeOnly);
-                            this.inline_prompt_choice = 0;
-                            this.pending_scroll_to_focus = true;
-                            cx.notify();
-                        })),
-                ),
+                Button::new(cx.tf("settings.xxmi_delete_code_only", &[("code", code)]))
+                    .id(runtime_id.clone())
+                    .focus_id(runtime_id)
+                    .tone(ButtonTone::Secondary)
+                    .size(ButtonSize::Sm)
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.state
+                            .choose_xxmi_package_delete_mode(XxmiDeleteMode::RuntimeOnly);
+                        this.inline_prompt_choice = 0;
+                        cx.notify();
+                    })),
             )
             .child(
-                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 2, t).child(
-                    Button::new(cx.tf("settings.xxmi_clean_remove_code", &[("code", code)]))
-                        .id(SharedString::from(format!(
-                            "gp_set_xxmi_pkg_mode_clean_{code}"
-                        )))
-                        .tone(ButtonTone::Danger)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state
-                                .choose_xxmi_package_delete_mode(XxmiDeleteMode::CleanRemove);
-                            this.inline_prompt_choice = 0;
-                            this.pending_scroll_to_focus = true;
-                            cx.notify();
-                        })),
-                ),
+                Button::new(cx.tf("settings.xxmi_clean_remove_code", &[("code", code)]))
+                    .id(clean_id.clone())
+                    .focus_id(clean_id)
+                    .tone(ButtonTone::Danger)
+                    .size(ButtonSize::Sm)
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.state
+                            .choose_xxmi_package_delete_mode(XxmiDeleteMode::CleanRemove);
+                        this.inline_prompt_choice = 0;
+                        cx.notify();
+                    })),
             );
 
         let desc = cx.tf(
@@ -1193,14 +1109,23 @@ impl SettingsPanel {
             &[("name", name), ("code", code)],
         );
 
-        Self::inline_banner_shell(
+        let shell = Self::inline_banner_shell(
             SharedString::from(format!("gp_set_xxmi_pkg_mode_picker_{code}")),
             t.colors.warning,
             t.colors.text_secondary,
             desc,
             actions,
             t,
-        )
+        );
+        let weak = cx.entity().downgrade();
+        FocusScope::new("settings_xxmi_pkg_mode_confirm", ScopeLayer::Dialog, shell)
+            .default_node(cancel_id)
+            .on_dismiss(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.cancel_inline_confirmation(cx);
+                });
+            })
+            .into_any_element()
     }
 
 }

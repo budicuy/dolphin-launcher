@@ -17,7 +17,7 @@ use dolphin_ui::entities::{
     dispatch_backend_event_sync,
 };
 use dolphin_ui::gamepad::GamepadInputMode;
-use dolphin_ui::global_hud::{GlobalDrawer, GlobalHud, SettingsCategory, SettingsFocusZone};
+use dolphin_ui::global_hud::{GlobalDrawer, GlobalHud, SettingsCategory};
 use dolphin_ui::popups::local_runtime_required::{
     WIZARD_MAX_PROTON_RELEASES, WizardFocusItem, WizardStep, can_advance_from,
     initial_step_for_status, is_step_complete, is_step_unlocked, visible_proton_releases,
@@ -431,8 +431,6 @@ fn settings_category_local_game_renders_and_handles_redirect() {
                         assert_eq!(hud.active_drawer(), Some(GlobalDrawer::Settings));
                         let panel = hud.settings_panel().read(cx);
                         assert_eq!(panel.active_category(), SettingsCategory::LocalGame);
-                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
-                        assert!(!panel.focus_rows(cx).is_empty());
                         let _ = hud.render(window, cx);
                     })
                     .expect("update hud");
@@ -468,25 +466,34 @@ fn settings_category_local_game_gamepad_navigation_works() {
                         })
                         .expect("open GlobalHud window");
 
-                    win.update(cx, |hud, window, cx| {
+                    let hud_entity = win.entity(cx).expect("hud entity");
+                    dolphin_components::focus::init_focus_engine(cx);
+                    hud_entity.update(cx, |hud, cx| {
                         hud.open_settings_at_local_game(cx);
-                        let handled_down = hud.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
+                    });
+                    cx.update_window(win.into(), |_, window, cx| {
+                        let _ = window.draw(cx);
+                        let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Navigate(
+                                dolphin_components::focus::FocusDirection::Down,
+                            ),
+                            dolphin_components::focus::FocusInputMode::Gamepad,
                             window,
                             cx,
                         );
-                        assert!(handled_down);
-                        let handled_back =
-                            hud.handle_gamepad_command(GamepadCommand::Back, window, cx);
-                        assert!(handled_back);
-                        // Back from Content returns to Rail without closing Settings drawer.
-                        assert_eq!(hud.active_drawer(), Some(GlobalDrawer::Settings));
-                        assert_eq!(
-                            hud.settings_panel().read(cx).active_zone(),
-                            SettingsFocusZone::Rail
+                        assert!(res.handled);
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Back,
+                            dolphin_components::focus::FocusInputMode::Gamepad,
+                            window,
+                            cx,
                         );
                     })
-                    .expect("update hud");
+                    .expect("dispatch focus commands");
+                    assert_eq!(
+                        hud_entity.read(cx).active_drawer(),
+                        Some(GlobalDrawer::Settings)
+                    );
                     cx.quit();
                 });
             })

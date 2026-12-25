@@ -147,22 +147,6 @@ pub(super) fn format_system_info_for_bug_report_localized(
     )
 }
 
-#[cfg(test)]
-pub(super) fn format_system_info_for_bug_report(
-    launcher_version: &str,
-    launcher_commit: &str,
-    proton_version: Option<&str>,
-    hud_version: Option<&str>,
-) -> String {
-    format_system_info_for_bug_report_localized(
-        launcher_version,
-        launcher_commit,
-        proton_version,
-        hud_version,
-        AppLocale::EnUs,
-    )
-}
-
 pub(super) fn download_size_badge_label(size_bytes: Option<u64>) -> Option<String> {
     size_bytes.filter(|&b| b > 0).map(format_bytes_compact)
 }
@@ -363,46 +347,6 @@ impl SettingsPanel {
             .into_any_element()
     }
 
-    pub(super) fn render_toggle_row(
-        &self,
-        id: impl Into<ElementId>,
-        row: SettingsRow,
-        title: &'static str,
-        subtitle: &'static str,
-        toggle: &Entity<ToggleSwitch>,
-        cx: &App,
-    ) -> AnyElement {
-        let t = cx.tokens();
-        self.row_container(id, row, cx, t)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child(subtitle),
-                    ),
-            )
-            .child(toggle.clone())
-            .into_any_element()
-    }
-
     pub(super) fn render_changelog_section(
         &self,
         scope: &'static str,
@@ -457,6 +401,7 @@ impl SettingsPanel {
                     .child(
                         Button::new(cx.tr("settings.changelog_github_releases"))
                             .id(format!("gp_set_changelog_repo_{scope}"))
+                            .focus_id(format!("gp_set_changelog_repo_{scope}"))
                             .tone(ButtonTone::Secondary)
                             .size(ButtonSize::Sm)
                             .icon(
@@ -465,7 +410,7 @@ impl SettingsPanel {
                                     .size(t.scale.icon_sm())
                                     .text_color(t.colors.text_primary),
                             )
-                            .on_click(move |_, _, _| {
+                            .on_activate(move |_, _| {
                                 open_external_url(repo_releases_url);
                             }),
                     ),
@@ -702,21 +647,6 @@ impl SettingsPanel {
                     ),
             )
             .into_any_element()
-    }
-
-    pub(super) fn inline_choice_wrap(focused: bool, t: &DesignTokens) -> gpui::Div {
-        let mut wrap = div()
-            .rounded(t.radius.sm)
-            .border_2()
-            .border_color(if focused {
-                t.colors.border_focus
-            } else {
-                t.colors.transparent
-            });
-        if focused {
-            wrap = wrap.bg(t.colors.bg_surface).shadow(focus_glow_shadow(t));
-        }
-        wrap
     }
 
     pub(super) fn inline_banner_shell(

@@ -147,67 +147,63 @@ impl SettingsPanel {
 
         // 1. Overview Preview Card (keyboard & gamepad focusable)
         items.push(
-            self.row_container(
-                "gp_set_row_hud_preview",
-                SettingsRow::HudPreviewOverview,
-                cx,
-                t,
-            )
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_sm())
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(cx.tr("settings.hud_overlay_overview")),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child(cx.tr("settings.hud_preview_hint")),
-                    ),
-            )
-            .child(
-                div()
-                    .id("gp_set_hud_preview_thumb")
-                    .w_full()
-                    .h(t.scale.pixels(240.0))
-                    .rounded(t.radius.sm)
-                    .bg(t.colors.bg_surface_elevated)
-                    .border_1()
-                    .border_color(t.colors.border_subtle)
-                    .hover(|s| s.border_color(t.colors.accent_primary))
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_hud_preview_lightbox(cx);
-                    }))
-                    .child(
-                        img("previews/dolphin-hud-preview.png")
-                            .size_full()
-                            .rounded(t.radius.sm)
-                            .object_fit(gpui::ObjectFit::Contain),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(t.typography.xs())
-                    .text_color(t.colors.text_muted)
-                    .child(cx.tr("settings.hud_enable_hint")),
-            )
-            .into_any_element(),
+            self.passive_card("gp_set_row_hud_preview", t)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_sm())
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(t.typography.sm())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(cx.tr("settings.hud_overlay_overview")),
+                        )
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_muted)
+                                .child(cx.tr("settings.hud_preview_hint")),
+                        ),
+                )
+                .child(
+                    ActionCard::new("gp_set_hud_preview_thumb")
+                        .tone(SurfaceTone::Elevated)
+                        .border(SurfaceBorder::Subtle)
+                        .radius(SurfaceRadius::Sm)
+                        .padding(SurfacePadding::None)
+                        .full_width(true)
+                        .on_activate(Self::bind_action(cx, |this, _, cx| {
+                            this.open_hud_preview_lightbox(cx);
+                        }))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(t.scale.pixels(240.0))
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    img("previews/dolphin-hud-preview.png")
+                                        .size_full()
+                                        .rounded(t.radius.sm)
+                                        .object_fit(gpui::ObjectFit::Contain),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child(cx.tr("settings.hud_enable_hint")),
+                )
+                .into_any_element(),
         );
 
         // 2. Runtime Status Card
@@ -360,44 +356,40 @@ impl SettingsPanel {
 
         // 3. Action Rows
         items.push(
-            self.row_container(
-                "gp_set_row_hud_check",
-                SettingsRow::HudCheckUpdate,
-                cx,
-                t,
-            )
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
-            .child(
-                div()
-                    .text_size(t.typography.sm())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.colors.text_primary)
-                    .child(cx.tr("settings.hud_check_updates")),
-            )
-            .child(
-                Button::new(cx.tr(check_update_button_label_key(is_checking)))
-                    .id("gp_set_hud_check_btn")
-                    .tone(ButtonTone::Secondary)
-                    .size(ButtonSize::Sm)
-                    .disabled(check_disabled)
-                    .icon(
-                        svg()
-                            .path("icons/refresh.svg")
-                            .size(t.scale.icon_sm())
-                            .text_color(if check_disabled {
-                                t.colors.text_muted
-                            } else {
-                                t.colors.text_primary
-                            }),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.check_dolphin_hud_update(cx);
-                    })),
-            )
-            .into_any_element(),
+            self.passive_card("gp_set_row_hud_check", t)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_md())
+                .child(
+                    div()
+                        .text_size(t.typography.sm())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.text_primary)
+                        .child(cx.tr("settings.hud_check_updates")),
+                )
+                .child(
+                    Button::new(cx.tr(check_update_button_label_key(is_checking)))
+                        .id("gp_set_hud_check_btn")
+                        .focus_id("gp_set_hud_check_btn")
+                        .tone(ButtonTone::Secondary)
+                        .size(ButtonSize::Sm)
+                        .disabled(check_disabled)
+                        .icon(
+                            svg()
+                                .path("icons/refresh.svg")
+                                .size(t.scale.icon_sm())
+                                .text_color(if check_disabled {
+                                    t.colors.text_muted
+                                } else {
+                                    t.colors.text_primary
+                                }),
+                        )
+                        .on_activate(Self::bind_action(cx, |this, _, cx| {
+                            this.check_dolphin_hud_update(cx);
+                        })),
+                )
+                .into_any_element(),
         );
 
         if !actions_disabled {
@@ -409,66 +401,7 @@ impl SettingsPanel {
             let primary = !hud.installed || hud.update_available;
             let update_disabled = Self::hud_update_disabled(&hud);
             items.push(
-                self.row_container(
-                    "gp_set_row_hud_install_update",
-                    SettingsRow::HudInstallOrUpdate,
-                    cx,
-                    t,
-                )
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(if !hud.installed {
-                            cx.tr("settings.hud_install_action")
-                        } else {
-                            cx.tr("settings.hud_update_action")
-                        }),
-                )
-                .child(
-                    Button::new(install_label)
-                        .id("gp_set_hud_update_btn")
-                        .tone(if primary {
-                            ButtonTone::Primary
-                        } else {
-                            ButtonTone::Secondary
-                        })
-                        .size(ButtonSize::Sm)
-                        .disabled(update_disabled)
-                        .icon(
-                            svg()
-                                .path("icons/download.svg")
-                                .size(t.scale.icon_sm())
-                                .text_color(if update_disabled {
-                                    t.colors.text_muted
-                                } else if primary {
-                                    t.colors.text_on_accent
-                                } else {
-                                    t.colors.text_primary
-                                }),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.install_or_update_dolphin_hud(cx);
-                        })),
-                )
-                .into_any_element(),
-            );
-
-            if show_repair {
-                let repair_danger = hud.health == DolphinHudHealth::Corrupted
-                    || matches!(hud.operation, DolphinHudOperationState::Failed(_));
-                items.push(
-                    self.row_container(
-                        "gp_set_row_hud_repair",
-                        SettingsRow::HudRepair,
-                        cx,
-                        t,
-                    )
+                self.passive_card("gp_set_row_hud_install_update", t)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -478,87 +411,133 @@ impl SettingsPanel {
                             .text_size(t.typography.sm())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.colors.text_primary)
-                            .child(cx.tr("settings.hud_repair_title")),
+                            .child(if !hud.installed {
+                                cx.tr("settings.hud_install_action")
+                            } else {
+                                cx.tr("settings.hud_update_action")
+                            }),
                     )
                     .child(
-                        Button::new(cx.tr("common.repair"))
-                            .id("gp_set_hud_repair_btn")
-                            .tone(if repair_danger {
-                                ButtonTone::Danger
+                        Button::new(install_label)
+                            .id("gp_set_hud_update_btn")
+                            .focus_id("gp_set_hud_update_btn")
+                            .tone(if primary {
+                                ButtonTone::Primary
                             } else {
                                 ButtonTone::Secondary
                             })
                             .size(ButtonSize::Sm)
+                            .disabled(update_disabled)
                             .icon(
                                 svg()
-                                    .path("icons/sliders.svg")
+                                    .path("icons/download.svg")
                                     .size(t.scale.icon_sm())
-                                    .text_color(if repair_danger {
+                                    .text_color(if update_disabled {
+                                        t.colors.text_muted
+                                    } else if primary {
                                         t.colors.text_on_accent
                                     } else {
                                         t.colors.text_primary
                                     }),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.repair_dolphin_hud(cx);
+                            .on_activate(Self::bind_action(cx, |this, _, cx| {
+                                this.install_or_update_dolphin_hud(cx);
                             })),
                     )
                     .into_any_element(),
+            );
+
+            if show_repair {
+                let repair_danger = hud.health == DolphinHudHealth::Corrupted
+                    || matches!(hud.operation, DolphinHudOperationState::Failed(_));
+                items.push(
+                    self.passive_card("gp_set_row_hud_repair", t)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_md())
+                        .child(
+                            div()
+                                .text_size(t.typography.sm())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(cx.tr("settings.hud_repair_title")),
+                        )
+                        .child(
+                            Button::new(cx.tr("common.repair"))
+                                .id("gp_set_hud_repair_btn")
+                                .focus_id("gp_set_hud_repair_btn")
+                                .tone(if repair_danger {
+                                    ButtonTone::Danger
+                                } else {
+                                    ButtonTone::Secondary
+                                })
+                                .size(ButtonSize::Sm)
+                                .icon(
+                                    svg()
+                                        .path("icons/sliders.svg")
+                                        .size(t.scale.icon_sm())
+                                        .text_color(if repair_danger {
+                                            t.colors.text_on_accent
+                                        } else {
+                                            t.colors.text_primary
+                                        }),
+                                )
+                                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                                    this.repair_dolphin_hud(cx);
+                                })),
+                        )
+                        .into_any_element(),
                 );
             }
 
             if Self::hud_show_delete(&hud) {
                 items.push(
-                    self.row_container(
-                        "gp_set_row_hud_delete",
-                        SettingsRow::HudDelete,
-                        cx,
-                        t,
-                    )
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_md())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .child(cx.tr("settings.hud_delete_title")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_muted)
-                                    .child(cx.tr("settings.hud_delete_desc")),
-                            ),
-                    )
-                    .child(
-                        Button::new(cx.tr("common.delete"))
-                            .id("gp_set_hud_delete_btn")
-                            .tone(ButtonTone::Danger)
-                            .size(ButtonSize::Sm)
-                            .icon(
-                                svg()
-                                    .path("icons/trash.svg")
-                                    .size(t.scale.icon_sm())
-                                    .text_color(t.colors.text_on_accent),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.request_delete_hud();
-                                this.inline_prompt_choice = 0;
-                                this.pending_scroll_to_focus = true;
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
+                    self.passive_card("gp_set_row_hud_delete", t)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_md())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(t.scale.space_xxs())
+                                .child(
+                                    div()
+                                        .text_size(t.typography.sm())
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.colors.text_primary)
+                                        .child(cx.tr("settings.hud_delete_title")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_muted)
+                                        .child(cx.tr("settings.hud_delete_desc")),
+                                ),
+                        )
+                        .child(
+                            Button::new(cx.tr("common.delete"))
+                                .id("gp_set_hud_delete_btn")
+                                .focus_id("gp_set_hud_delete_btn")
+                                .tone(ButtonTone::Danger)
+                                .size(ButtonSize::Sm)
+                                .icon(
+                                    svg()
+                                        .path("icons/trash.svg")
+                                        .size(t.scale.icon_sm())
+                                        .text_color(t.colors.text_on_accent),
+                                )
+                                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                                    this.state.request_delete_hud();
+                                    this.inline_prompt_choice = 0;
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element(),
                 );
 
                 if self.state.confirm_delete_hud() {

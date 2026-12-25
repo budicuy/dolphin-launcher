@@ -68,6 +68,133 @@
             !steamrt_src.contains(".row_container("),
             "SteamRT tab must focus buttons directly, not whole cards"
         );
-        assert!(addons_src.contains("focus_control_wrap("));
-        assert!(steamrt_src.contains("focus_control_wrap("));
+        assert!(!addons_src.contains("focus_control_wrap("));
+        assert!(!steamrt_src.contains("focus_control_wrap("));
+        assert!(addons_src.contains(".focus_id("));
+        assert!(steamrt_src.contains(".focus_id("));
+    }
+
+    #[test]
+    fn local_game_addons_and_steamrt_focus_controls_directly_with_2d_nav() {
+        use std::sync::{Arc, Mutex};
+
+        use dolphin_backend_api::LauncherBackend;
+        use dolphin_components::focus::{
+            FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+            init_focus_engine,
+        };
+        use dolphin_components::{ComponentSfxEvent, init_design_system, register_component_sfx};
+        use gpui::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+        use crate::entities::{LibraryEntity, SessionEntity};
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.spawn(async move |cx| {
+                    let events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+                    let (window, events) = cx.update(|cx| {
+                        init_design_system(cx);
+                        init_focus_engine(cx);
+                        let sink = Arc::clone(&events);
+                        register_component_sfx(
+                            cx,
+                            Arc::new(move |ev| sink.lock().unwrap().push(ev)),
+                        );
+                        let backend: Arc<dyn LauncherBackend> =
+                            crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| LibraryEntity::default());
+                        let session = cx.new(|_| {
+                            let mut s = SessionEntity::default();
+                            s.0.local_runtime.status.has_python3 = true;
+                            s.0.local_runtime.status.umu_installed = true;
+                            s.0.local_runtime.status.anticheat_installed = true;
+                            s.0.local_runtime.status.steamrt4_installed = true;
+                            s
+                        });
+                        let s = DesignTokens::default().scale;
+                        let window: gpui::AnyWindowHandle = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(s.pixels(1100.0), s.pixels(800.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                |_, cx| {
+                                    cx.new(|cx| {
+                                        let mut p =
+                                            SettingsPanel::new(backend, library, session, cx);
+                                        p.select_category_for_test(SettingsCategory::LocalGame, cx);
+                                        p.set_local_game_tab(LocalGameTab::Addons, cx);
+                                        p
+                                    })
+                                },
+                            )
+                            .expect("open window")
+                            .into();
+                        window
+                            .update(cx, |_, window, cx| {
+                                let _ = window.draw(cx);
+                            })
+                            .expect("draw");
+                        (window, events)
+                    });
+
+                    cx.update(|cx| {
+                        window
+                            .update(cx, |_, window, cx| {
+                                let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                    &FocusNodeId::from("gp_set_local_game_anticheat_btn"),
+                                );
+                                let _ = FocusEngine::dispatch_command(
+                                    FocusCommand::Navigate(FocusDirection::Right),
+                                    FocusInputMode::Keyboard,
+                                    window,
+                                    cx,
+                                );
+                                assert_eq!(
+                                    cx.global::<FocusEngine>()
+                                        .active_node(&FocusScopeId::from("settings_panel")),
+                                    Some(&FocusNodeId::from("gp_set_local_game_anticheat_rm_btn"))
+                                );
+                                let _ = FocusEngine::dispatch_command(
+                                    FocusCommand::Navigate(FocusDirection::Down),
+                                    FocusInputMode::Keyboard,
+                                    window,
+                                    cx,
+                                );
+                                assert_eq!(
+                                    cx.global::<FocusEngine>()
+                                        .active_node(&FocusScopeId::from("settings_panel")),
+                                    Some(&FocusNodeId::from(
+                                        "gp_set_local_game_anticheat_toggle"
+                                    ))
+                                );
+                                let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                    &FocusNodeId::from("gp_set_local_game_tab_addons"),
+                                );
+                                let _ = FocusEngine::dispatch_command(
+                                    FocusCommand::Navigate(FocusDirection::Right),
+                                    FocusInputMode::Keyboard,
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .expect("nav addons");
+                        assert_eq!(
+                            std::mem::take(&mut *events.lock().unwrap()),
+                            vec![
+                                ComponentSfxEvent::Focus,
+                                ComponentSfxEvent::Focus,
+                                ComponentSfxEvent::Move,
+                            ]
+                        );
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
     }

@@ -90,7 +90,6 @@ impl SettingsPanel {
             self.render_about_link_row(
                 "gp_set_row_about_bug",
                 "gp_set_btn_about_bug",
-                SettingsRow::AboutBugReport,
                 cx.tr("settings.about_bug_report"),
                 cx.tr("settings.about_bug_report_desc"),
                 cx.tr("settings.about_bug_report_btn"),
@@ -102,7 +101,6 @@ impl SettingsPanel {
             self.render_about_link_row(
                 "gp_set_row_about_game_req",
                 "gp_set_btn_about_game_req",
-                SettingsRow::AboutGameRequest,
                 cx.tr("settings.about_game_req"),
                 cx.tr("settings.about_game_req_desc"),
                 cx.tr("settings.about_game_req_btn"),
@@ -213,7 +211,6 @@ impl SettingsPanel {
             self.render_about_link_row(
                 "gp_set_row_about_website",
                 "gp_set_btn_about_website",
-                SettingsRow::AboutWebsite,
                 cx.tr("settings.about_official_website"),
                 "dolphinlauncher.vercel.app",
                 cx.tr("settings.about_open_website"),
@@ -225,7 +222,6 @@ impl SettingsPanel {
             self.render_about_link_row(
                 "gp_set_row_about_github",
                 "gp_set_btn_about_github",
-                SettingsRow::AboutGithubRepo,
                 cx.tr("settings.about_github_repo"),
                 "github.com/budicuy/dolphin-launcher",
                 cx.tr("settings.about_open_github"),
@@ -237,7 +233,6 @@ impl SettingsPanel {
             self.render_about_link_row(
                 "gp_set_row_about_proton",
                 "gp_set_btn_about_proton",
-                SettingsRow::AboutDolphinProton,
                 "Dolphin Proton",
                 "github.com/budicuy/dolphin-proton",
                 cx.tr("settings.about_open_repo"),
@@ -249,7 +244,6 @@ impl SettingsPanel {
             self.render_about_link_row(
                 "gp_set_row_about_hud",
                 "gp_set_btn_about_hud",
-                SettingsRow::AboutDolphinHud,
                 "Dolphin HUD",
                 "github.com/budicuy/dolphin-hud",
                 cx.tr("settings.about_open_repo"),
@@ -266,7 +260,6 @@ impl SettingsPanel {
         &self,
         row_id: &'static str,
         btn_id: &'static str,
-        row: SettingsRow,
         title: &'static str,
         subtitle: &'static str,
         button_label: &'static str,
@@ -275,7 +268,6 @@ impl SettingsPanel {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let _ = row;
         self.passive_card(row_id, t)
             .flex()
             .items_center()

@@ -31,69 +31,42 @@ impl SettingsPanel {
             .gap(t.scale.space_xs());
         if !status.steamrt4_installed {
             rt4_actions = rt4_actions.child(
-                self.focus_control_wrap(
-                    "gp_set_local_game_steamrt4_action_focus",
-                    SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
-                    t,
-                    cx,
-                )
-                .child(
-                    Button::new(cx.tr("local_runtime.action_install"))
-                        .id("gp_set_local_game_steamrt4_btn")
-                        .size(ButtonSize::Sm)
-                        .tone(ButtonTone::Primary)
-                        .disabled(op_active || !steamrt_ready_deps)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.activate_local_game_row(
-                                SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
-                                cx,
-                            );
-                        })),
-                ),
+                Button::new(cx.tr("local_runtime.action_install"))
+                    .id("gp_set_local_game_steamrt4_btn")
+                    .focus_id("gp_set_local_game_steamrt4_btn")
+                    .size(ButtonSize::Sm)
+                    .tone(ButtonTone::Primary)
+                    .disabled(op_active || !steamrt_ready_deps)
+                    .on_activate(SettingsPanel::bind_action(cx, |this, _, cx| {
+                        this.install_or_update_steamrt_action(SteamRtVariant::SteamRt4, cx);
+                    })),
             );
         } else {
             rt4_actions = rt4_actions
                 .child(
-                    self.focus_control_wrap(
-                        "gp_set_local_game_steamrt4_action_focus",
-                        SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
-                        t,
-                        cx,
-                    )
-                    .child(
-                        Button::new(cx.tr("local_runtime.action_repair"))
-                            .id("gp_set_local_game_steamrt4_repair_btn")
-                            .size(ButtonSize::Sm)
-                            .tone(ButtonTone::Secondary)
-                            .disabled(op_active || !steamrt_ready_deps)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.activate_local_game_row(
-                                    SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
-                                    cx,
-                                );
-                            })),
-                    ),
+                    Button::new(cx.tr("local_runtime.action_repair"))
+                        .id("gp_set_local_game_steamrt4_repair_btn")
+                        .focus_id("gp_set_local_game_steamrt4_repair_btn")
+                        .size(ButtonSize::Sm)
+                        .tone(ButtonTone::Secondary)
+                        .disabled(op_active || !steamrt_ready_deps)
+                        .on_activate(SettingsPanel::bind_action(cx, |this, _, cx| {
+                            this.install_or_update_steamrt_action(SteamRtVariant::SteamRt4, cx);
+                        })),
                 )
                 .child(
-                    self.focus_control_wrap(
-                        "gp_set_local_game_steamrt4_rm_focus",
-                        SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4),
-                        t,
-                        cx,
-                    )
-                    .child(
-                        Button::new(cx.tr("local_runtime.action_uninstall"))
-                            .id("gp_set_local_game_steamrt4_rm_btn")
-                            .size(ButtonSize::Sm)
-                            .tone(ButtonTone::Danger)
-                            .disabled(op_active)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.activate_local_game_row(
-                                    SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4),
-                                    cx,
-                                );
-                            })),
-                    ),
+                    Button::new(cx.tr("local_runtime.action_uninstall"))
+                        .id("gp_set_local_game_steamrt4_rm_btn")
+                        .focus_id("gp_set_local_game_steamrt4_rm_btn")
+                        .size(ButtonSize::Sm)
+                        .tone(ButtonTone::Danger)
+                        .disabled(op_active)
+                        .on_activate(SettingsPanel::bind_action(cx, |this, _, cx| {
+                            this.request_local_game_uninstall(
+                                LocalGameUninstallPrompt::SteamRt(SteamRtVariant::SteamRt4),
+                                cx,
+                            );
+                        })),
                 );
         }
         let rt4_card = local_game_card_surface("gp_set_local_game_card_steamrt4", t)
@@ -232,61 +205,46 @@ impl SettingsPanel {
                             .items_center()
                             .gap(t.scale.space_xs())
                             .child(
-                                self.focus_control_wrap(
-                                    "gp_set_local_game_steamrt3_action_focus",
-                                    SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt3),
-                                    t,
-                                    cx,
-                                )
-                                .child(
-                                    Button::new(if status.steamrt3_installed {
-                                        cx.tr("local_runtime.action_repair")
-                                    } else {
-                                        cx.tr("local_runtime.action_install")
-                                    })
-                                    .id("gp_set_local_game_steamrt3_btn")
-                                    .size(ButtonSize::Sm)
-                                    .tone(if status.steamrt3_installed {
-                                        ButtonTone::Secondary
-                                    } else {
-                                        ButtonTone::Primary
-                                    })
-                                    .disabled(op_active || !steamrt_ready_deps)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.activate_local_game_row(
-                                            SettingsRow::LocalGameSteamRtAction(
-                                                SteamRtVariant::SteamRt3,
-                                            ),
-                                            cx,
-                                        );
-                                    })),
-                                ),
+                                Button::new(if status.steamrt3_installed {
+                                    cx.tr("local_runtime.action_repair")
+                                } else {
+                                    cx.tr("local_runtime.action_install")
+                                })
+                                .id("gp_set_local_game_steamrt3_btn")
+                                .focus_id("gp_set_local_game_steamrt3_btn")
+                                .size(ButtonSize::Sm)
+                                .tone(if status.steamrt3_installed {
+                                    ButtonTone::Secondary
+                                } else {
+                                    ButtonTone::Primary
+                                })
+                                .disabled(op_active || !steamrt_ready_deps)
+                                .on_activate(SettingsPanel::bind_action(cx, |this, _, cx| {
+                                    this.install_or_update_steamrt_action(
+                                        SteamRtVariant::SteamRt3,
+                                        cx,
+                                    );
+                                })),
                             )
                             .when(status.steamrt3_installed, |el| {
                                 el.child(
-                                    self.focus_control_wrap(
-                                        "gp_set_local_game_steamrt3_rm_focus",
-                                        SettingsRow::LocalGameSteamRtRemove(
-                                            SteamRtVariant::SteamRt3,
-                                        ),
-                                        t,
-                                        cx,
-                                    )
-                                    .child(
-                                        Button::new(cx.tr("local_runtime.action_uninstall"))
-                                            .id("gp_set_local_game_steamrt3_rm_btn")
-                                            .size(ButtonSize::Sm)
-                                            .tone(ButtonTone::Danger)
-                                            .disabled(op_active)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.activate_local_game_row(
-                                                    SettingsRow::LocalGameSteamRtRemove(
+                                    Button::new(cx.tr("local_runtime.action_uninstall"))
+                                        .id("gp_set_local_game_steamrt3_rm_btn")
+                                        .focus_id("gp_set_local_game_steamrt3_rm_btn")
+                                        .size(ButtonSize::Sm)
+                                        .tone(ButtonTone::Danger)
+                                        .disabled(op_active)
+                                        .on_activate(SettingsPanel::bind_action(
+                                            cx,
+                                            |this, _, cx| {
+                                                this.request_local_game_uninstall(
+                                                    LocalGameUninstallPrompt::SteamRt(
                                                         SteamRtVariant::SteamRt3,
                                                     ),
                                                     cx,
                                                 );
-                                            })),
-                                    ),
+                                            },
+                                        )),
                                 )
                             }),
                     ),

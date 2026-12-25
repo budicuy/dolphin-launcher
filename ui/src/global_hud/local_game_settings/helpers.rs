@@ -96,6 +96,7 @@ pub(in crate::global_hud) fn build_default_proton_dropdown(
     let selected_idx = build_default_proton_selected(&items, overview, None);
     cx.new(|cx| {
         let mut dd = SelectDropdown::new(items, |_| SharedString::default(), cx)
+            .focus_id("gp_set_local_game_default_proton_dd")
             .with_localized_label_fn(|opt: &Option<String>, cx| match opt {
                 None => SharedString::from(cx.tr("local_runtime.default_proton_auto")),
                 Some(raw) => {
@@ -140,7 +141,8 @@ pub(in crate::global_hud) fn build_default_steamrt_dropdown(
             items,
             |v: &SteamRtVariant| SharedString::from(v.folder_name()),
             cx,
-        );
+        )
+        .focus_id("gp_set_local_game_default_steamrt_dd");
         dd.set_selected_index(selected_idx, cx);
         dd.on_select = Some(Rc::new(move |chosen: &SteamRtVariant, _window, cx| {
             let variant = *chosen;
@@ -370,13 +372,6 @@ pub(super) fn find_matching_installed_proton<'a>(
             || (!display.is_empty() && folder.eq_ignore_ascii_case(display));
         version_match || folder_match
     })
-}
-
-pub(super) struct SegmentedTabItem {
-    pub(super) label: &'static str,
-    pub(super) active: bool,
-    pub(super) compact: bool,
-    pub(super) row: SettingsRow,
 }
 
 /// Renders a plain non-focusable card surface so focus rings highlight individual controls inside.

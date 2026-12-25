@@ -1533,11 +1533,14 @@ impl GamepadShell {
                 self.play_sfx(outcome.sfx());
             }
             GamepadUiEffect::DelegateToSettings(sub_cmd) => {
-                let panel = self.global_hud.read(cx).settings_panel().clone();
-                let outcome = panel.update(cx, |panel, cx| {
-                    panel.handle_gamepad_command_with_outcome(sub_cmd, window, cx)
-                });
-                self.play_sfx(outcome.sfx());
+                if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        focus_cmd,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        window,
+                        cx,
+                    );
+                }
             }
             GamepadUiEffect::DelegateToNotifications(sub_cmd) => {
                 let panel = self.global_hud.read(cx).notifications_panel().clone();

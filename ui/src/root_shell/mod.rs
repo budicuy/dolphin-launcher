@@ -1246,17 +1246,6 @@ impl RootShell {
                 }
             }
             if self.global_hud.read(cx).active_drawer() == Some(GlobalDrawer::Settings)
-                && matches!(
-                    self.global_hud
-                        .read(cx)
-                        .settings_panel()
-                        .read(cx)
-                        .active_category(),
-                    crate::global_hud::SettingsCategory::General
-                        | crate::global_hud::SettingsCategory::Downloads
-                        | crate::global_hud::SettingsCategory::Storage
-                        | crate::global_hud::SettingsCategory::About
-                )
                 && !self
                     .global_hud
                     .read(cx)

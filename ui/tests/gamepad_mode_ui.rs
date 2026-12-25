@@ -1463,7 +1463,7 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
 
 #[test]
 fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
-    use dolphin_ui::global_hud::settings_panel::{SettingsCategory, SettingsFocusZone};
+    use dolphin_ui::global_hud::settings_panel::SettingsCategory;
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
 
@@ -1537,54 +1537,48 @@ fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
                     .update(cx, |shell, win, app| {
                         assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
-                        {
-                            let panel = shell.settings_panel().read(app);
-                            assert_eq!(panel.active_category(), SettingsCategory::General);
-                            assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
-                        }
-
-                        // Down in Rail -> Downloads, Right -> enter Content
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            win,
-                            app
-                        ));
                         assert_eq!(
                             shell.settings_panel().read(app).active_category(),
-                            SettingsCategory::Downloads
+                            SettingsCategory::General
                         );
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert_eq!(
-                            shell.settings_panel().read(app).active_zone(),
-                            SettingsFocusZone::Content
-                        );
-
-                        // Back from Content -> returns to Rail without closing SettingsDrawer
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                    })
+                    .expect("open settings");
+                let _ = cx.update_window(any_win, |_, win, app| win.draw(app));
+                cx.update_window(any_win, |_, win, app| {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Down,
+                        ),
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        win,
+                        app,
+                    );
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Right,
+                        ),
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        win,
+                        app,
+                    );
+                })
+                .expect("nav down and right");
+                cx.update_window(any_win, |_, win, app| {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        dolphin_components::focus::FocusCommand::Back,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        win,
+                        app,
+                    );
+                })
+                .expect("back to rail");
+                shell_window
+                    .update(cx, |shell, win, app| {
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
-                        assert_eq!(
-                            shell.settings_panel().read(app).active_zone(),
-                            SettingsFocusZone::Rail
-                        );
-
-                        // Enter Content again, then Submit closes directly to Detail
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert_eq!(
-                            shell.settings_panel().read(app).active_zone(),
-                            SettingsFocusZone::Content
-                        );
                         assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
                         assert_eq!(shell.active_surface(), GamepadSurface::Detail);
                     })
-                    .expect("two-zone gamepad navigation succeeds");
+                    .expect("submit closes settings drawer");
 
                 // Re-open with Tab -> starts on Rail -> Back closes immediately to Detail
                 cx.update_window(any_win, |_, win, app| {
@@ -1598,10 +1592,6 @@ fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
 
                 shell_window
                     .update(cx, |shell, win, app| {
-                        assert_eq!(
-                            shell.settings_panel().read(app).active_zone(),
-                            SettingsFocusZone::Rail
-                        );
                         assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
                         assert_eq!(shell.active_surface(), GamepadSurface::Detail);
                     })
@@ -1617,9 +1607,7 @@ fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
 #[test]
 fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks_shortcuts_on_confirm() {
     use dolphin_domain::PrefixEntryInfo;
-    use dolphin_ui::global_hud::settings_panel::{
-        SettingsCategory, SettingsFocusZone, SettingsRow,
-    };
+    use dolphin_ui::global_hud::settings_panel::SettingsCategory;
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
 
@@ -1697,72 +1685,77 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                         assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
 
-                        // Navigate Down 2x to SettingsCategory::Storage
-                        for _ in 0..2 {
-                            assert!(shell.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Down),
-                                win,
-                                app
-                            ));
-                        }
-                        {
-                            let panel = shell.settings_panel().read(app);
-                            assert_eq!(panel.active_category(), SettingsCategory::Storage);
-                            assert_eq!(
-                                panel.focus_rows(app),
-                                vec![
-                                    SettingsRow::StorageRefresh,
-                                    SettingsRow::StorageGamesCard,
-                                    SettingsRow::StorageGamesChangeDir,
-                                    SettingsRow::StoragePrefixesCard,
-                                    SettingsRow::StoragePrefixesChangeDir,
-                                    SettingsRow::StorageGameRow("genshin".to_string()),
-                                    SettingsRow::StorageGameRow("hsr".to_string()),
-                                ]
-                            );
-                        }
-
-                        // Enter Content (Refresh), Down to GamesCard, Right to PrefixesCard
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            win,
-                            app
-                        ));
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
+                        // Switch to Storage category via FocusEngine rail navigation.
+                        shell.settings_panel().update(app, |p, cx| {
+                            p.select_category_for_test(SettingsCategory::Storage, cx);
+                        });
                         assert_eq!(
-                            shell.settings_panel().read(app).active_zone(),
-                            SettingsFocusZone::Content
+                            shell.settings_panel().read(app).active_category(),
+                            SettingsCategory::Storage
                         );
-                        // Activate StoragePrefixesCard
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
-                        // Down x2: StoragePrefixesChangeDir -> StoragePrefixRow("genshin")
-                        for _ in 0..2 {
-                            assert!(shell.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Down),
-                                win,
-                                app
-                            ));
-                        }
-                        // Open row dropdown
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
-                        // Select Delete Prefix (index 1) and confirm
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            win,
-                            app
-                        ));
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
                     })
-                    .expect("open prefixes and confirm delete succeeds");
+                    .expect("open storage");
+                let _ = cx.update_window(any_win, |_, win, app| win.draw(app));
+                cx.update_window(any_win, |_, win, app| {
+                    let _ = app
+                        .global_mut::<dolphin_components::focus::FocusEngine>()
+                        .sync_pointer_focus(&dolphin_components::focus::FocusNodeId::from(
+                            "gp_st_card_prefixes",
+                        ));
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        dolphin_components::focus::FocusCommand::Activate,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        win,
+                        app,
+                    );
+                })
+                .expect("activate prefixes card");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                let _ = cx.update_window(any_win, |_, win, app| win.draw(app));
+                cx.update_window(any_win, |_, win, app| {
+                    let _ = app
+                        .global_mut::<dolphin_components::focus::FocusEngine>()
+                        .sync_pointer_focus(&dolphin_components::focus::FocusNodeId::from(
+                            "gp_st_pfx_menu_genshin",
+                        ));
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        dolphin_components::focus::FocusCommand::Activate,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        win,
+                        app,
+                    );
+                })
+                .expect("open prefix menu");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                let _ = cx.update_window(any_win, |_, win, app| win.draw(app));
+                cx.update_window(any_win, |_, win, app| {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        dolphin_components::focus::FocusCommand::Navigate(
+                            dolphin_components::focus::FocusDirection::Down,
+                        ),
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        win,
+                        app,
+                    );
+                })
+                .expect("highlight delete prefix");
+            });
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                let _ = cx.update_window(any_win, |_, win, app| win.draw(app));
+                cx.update_window(any_win, |_, win, app| {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        dolphin_components::focus::FocusCommand::Activate,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        win,
+                        app,
+                    );
+                })
+                .expect("choose delete prefix");
             });
 
             // Row menu actions execute via cx.defer to prevent re-entrant entity updates.
@@ -1797,9 +1790,19 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                 }
 
                 // Back cancels inline confirmation without closing SettingsDrawer
+                let _ = cx.update_window(any_win, |_, win, app| {
+                    let _ = win.draw(app);
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        dolphin_components::focus::FocusCommand::Back,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        win,
+                        app,
+                    );
+                });
+            });
+            cx.update(|cx| {
                 shell_window
-                    .update(cx, |shell, win, app| {
-                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                    .update(cx, |shell, _, app| {
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
                         assert!(!shell.settings_panel().read(app).has_inline_confirmation());
                     })

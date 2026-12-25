@@ -19,7 +19,7 @@ use dolphin_gamepad::{Direction, GamepadCommand};
 use dolphin_ui::UiSfxGlobal;
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
-use dolphin_ui::global_hud::{GlobalDrawer, SettingsCategory, SettingsFocusZone, SettingsRow};
+use dolphin_ui::global_hud::{GlobalDrawer, SettingsCategory};
 use dolphin_ui::root_shell::RootShell;
 use gpui::{AnyWindowHandle, App, AppContext, Keystroke, QuitMode, WindowOptions};
 
@@ -437,47 +437,30 @@ fn settings_panel_steamgriddb_api_key_save_clear_and_escape_exits_text_edit() {
                     hud.update(cx, |h, cx| h.open_drawer(GlobalDrawer::Settings, cx));
                     draw_window(any_root, cx);
 
-                    // Verify General category contains SteamGridDbApiKey row.
+                    // Verify General category opens and focuses SteamGridDB input cleanly via FocusEngine.
                     assert_eq!(
                         settings_panel.read(cx).active_category(),
                         SettingsCategory::General
                     );
-                    assert!(
-                        settings_panel
-                            .read(cx)
-                            .focus_rows(cx)
-                            .contains(&SettingsRow::SteamGridDbApiKey)
-                    );
-
-                    // Navigate into Content zone and down to SteamGridDbApiKey, then Confirm to enter text edit mode.
-                    let row_idx = settings_panel
-                        .read(cx)
-                        .focus_rows(cx)
-                        .iter()
-                        .position(|r| matches!(r, SettingsRow::SteamGridDbApiKey))
-                        .expect("SteamGridDbApiKey row present");
-
                     cx.update_window(any_root, |_, win, app| {
-                        settings_panel.update(app, |panel, cx| {
-                            assert!(panel.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Right),
-                                win,
-                                cx
+                        let _ = app
+                            .global_mut::<dolphin_components::focus::FocusEngine>()
+                            .sync_pointer_focus(&dolphin_components::focus::FocusNodeId::from(
+                                "gp_set_sgdb_api_key_input",
                             ));
-                            assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
-                            for _ in 0..row_idx {
-                                assert!(panel.handle_gamepad_command(
-                                    GamepadCommand::Navigate(Direction::Down),
-                                    win,
-                                    cx
-                                ));
-                            }
-                            assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, win, cx));
-                            assert!(panel.is_editing_text());
-                        });
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Activate,
+                            dolphin_components::focus::FocusInputMode::Keyboard,
+                            win,
+                            app,
+                        );
                     })
                     .expect("enter text edit mode");
-
+                });
+                cx.update(|cx| {
+                    let root_entity = root_window.entity(cx).expect("root entity");
+                    let hud = root_entity.read(cx).global_hud().clone();
+                    draw_window(any_root, cx);
                     assert!(hud.read(cx).is_editing_text(cx));
 
                     // Type a key into the focused TextInput via window keystrokes.
@@ -493,6 +476,11 @@ fn settings_panel_steamgriddb_api_key_save_clear_and_escape_exits_text_edit() {
                         win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
                     })
                     .expect("dispatch Esc while editing text");
+                });
+                cx.update(|cx| {
+                    let root_entity = root_window.entity(cx).expect("root entity");
+                    let hud = root_entity.read(cx).global_hud().clone();
+                    let settings_panel = hud.read(cx).settings_panel().clone();
                     draw_window(any_root, cx);
 
                     assert!(
