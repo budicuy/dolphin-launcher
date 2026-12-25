@@ -829,3 +829,175 @@ async fn repair_app_update_rejects_unmanaged_install() {
     let err = backend.repair_app_update().await.unwrap_err();
     assert!(matches!(err, BackendError::Validation(_)));
 }
+
+#[tokio::test]
+async fn launcher_api_deduplicates_startup_channel_switch_and_respects_manual_rate_limit() {
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let _lock = ENV_LOCK.lock().await;
+    let tmp = tempdir().unwrap();
+    let layout = setup_managed_install(&tmp);
+    let api_hits = Arc::new(AtomicUsize::new(0));
+    let api_status = Arc::new(AtomicU16::new(200));
+    let api_hits_c = Arc::clone(&api_hits);
+    let api_status_c = Arc::clone(&api_status);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let base_c = base_url.clone();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let api_hits = Arc::clone(&api_hits_c);
+            let api_status = Arc::clone(&api_status_c);
+            let base = base_c.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, headers, body) = if path.starts_with("/releases") {
+                    api_hits.fetch_add(1, Ordering::SeqCst);
+                    let code = api_status.load(Ordering::SeqCst);
+                    if code == 403 {
+                        (
+                            403,
+                            "Retry-After: 3600\r\n",
+                            r#"{"message":"rate limit"}"#.to_string(),
+                        )
+                    } else {
+                        (
+                            200,
+                            "",
+                            serde_json::json!([
+                                {
+                                    "tag_name": "v99.0.0-beta.1",
+                                    "name": "Beta 99",
+                                    "body": "Beta changelog",
+                                    "published_at": "2026-12-22T00:00:00Z",
+                                    "html_url": "https://github.com/budicuy/dolphin-launcher/releases/tag/v99.0.0-beta.1",
+                                    "draft": false,
+                                    "prerelease": true,
+                                    "assets": [{
+                                        "name": "beta.json",
+                                        "browser_download_url": format!("{base}/beta.json"),
+                                        "size": 256
+                                    }]
+                                },
+                                {
+                                    "tag_name": "v98.0.0",
+                                    "name": "Stable 98",
+                                    "body": "Stable changelog",
+                                    "published_at": "2026-12-20T00:00:00Z",
+                                    "html_url": "https://github.com/budicuy/dolphin-launcher/releases/tag/v98.0.0",
+                                    "draft": false,
+                                    "prerelease": false,
+                                    "assets": [{
+                                        "name": "latest.json",
+                                        "browser_download_url": format!("{base}/latest.json"),
+                                        "size": 256
+                                    }]
+                                }
+                            ])
+                            .to_string(),
+                        )
+                    }
+                } else if path == "/beta.json" {
+                    (
+                        200,
+                        "",
+                        serde_json::json!({
+                            "schema_version": 1,
+                            "channel": "beta",
+                            "version": "99.0.0-beta.1",
+                            "tag": "v99.0.0-beta.1",
+                            "commit_sha": "beta1234",
+                            "asset_name": "dolphin-launcher.tar.gz",
+                            "download_url": format!("{base}/app.tar.gz"),
+                            "sha256": "0".repeat(64),
+                            "size_bytes": 1234,
+                            "published_at": "2026-12-22T00:00:00Z",
+                            "release_notes": "Beta notes"
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    (
+                        200,
+                        "",
+                        serde_json::json!({
+                            "schema_version": 1,
+                            "channel": "stable",
+                            "version": "98.0.0",
+                            "tag": "v98.0.0",
+                            "commit_sha": "stab1234",
+                            "asset_name": "dolphin-launcher.tar.gz",
+                            "download_url": format!("{base}/app.tar.gz"),
+                            "sha256": "0".repeat(64),
+                            "size_bytes": 1234,
+                            "published_at": "2026-12-20T00:00:00Z",
+                            "release_notes": "Stable notes"
+                        })
+                        .to_string(),
+                    )
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+            });
+        }
+    });
+
+    let api_url = format!("{base_url}/releases?per_page=20");
+    let _env = EnvGuard::set(&[
+        ("XDG_DATA_HOME", Some(layout.data_home.to_str().unwrap())),
+        ("HOME", Some(tmp.path().to_str().unwrap())),
+        ("FLATPAK_ID", None),
+        ("DOLPHIN_SELF_UPDATE_ALLOW_CUSTOM_PATH", Some("1")),
+        ("DOLPHIN_UPDATE_MANIFEST_URL", None),
+        ("DOLPHIN_UPDATE_RELEASES_API_URL", Some(&api_url)),
+    ]);
+
+    let cfg = create_test_config(&tmp);
+    let backend = LinuxBackend::with_config(cfg).unwrap();
+
+    // 1. Cold background sync hits /releases exactly ONCE for both manifest and changelog.
+    backend.test_run_background_app_update_sync().await;
+    assert_eq!(api_hits.load(Ordering::SeqCst), 1);
+
+    // 2. Switching channel while cache is warm makes 0 extra /releases API requests.
+    backend
+        .update_global_settings(GlobalSettingsPatch {
+            update_channel: Some(UpdateChannel::Stable),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    backend.test_run_background_app_update_sync().await;
+    assert_eq!(api_hits.load(Ordering::SeqCst), 1);
+
+    // 3. Manual check bypasses 30m TTL; when server returns 403, serves cached data.
+    api_status.store(403, Ordering::SeqCst);
+    let limited = backend.check_app_update().await.expect("rate limit returns cached status");
+    assert_eq!(limited.operation, AppUpdateOperationState::Idle);
+    assert!(!limited.changelog_history.is_empty());
+    assert_eq!(api_hits.load(Ordering::SeqCst), 2);
+
+    // 4. Subsequent manual check during active rate_limited_until_unix issues 0 HTTP requests.
+    let still_limited = backend.check_app_update().await.expect("active cooldown serves cache");
+    assert_eq!(still_limited.operation, AppUpdateOperationState::Idle);
+    assert_eq!(api_hits.load(Ordering::SeqCst), 2);
+}

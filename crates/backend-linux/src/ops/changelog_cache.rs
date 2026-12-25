@@ -261,14 +261,6 @@ fn persist_cooldown(path: &Path, existing: Option<&CachedChangelogFile>, rate_li
     write_cache_struct(path, &payload);
 }
 
-/// Saves changelog entries while preserving any existing cached releases and cooldown timestamps.
-pub(crate) fn save_changelog_cache_file(cache_path: &Path, entries: &[ReleaseChangelogEntry]) {
-    let mut payload = read_cache_file(cache_path).unwrap_or_default();
-    payload.fetched_at_unix = now_unix_secs();
-    payload.entries = entries.iter().map(CachedChangelogEntry::from).collect();
-    write_cache_struct(cache_path, &payload);
-}
-
 /// Immediately loads cached release changelog entries from disk without network I/O.
 pub fn load_cached_changelog(cache_path: &Path) -> Vec<ReleaseChangelogEntry> {
     read_cache_file(cache_path)

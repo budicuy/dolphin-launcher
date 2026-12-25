@@ -8,7 +8,9 @@ use dolphin_domain::{
     UpdateChannel,
 };
 use dolphin_self_updater::{
-    download_and_apply_update, evaluate_update, fetch_manifest, BuildInfo, InstallLayout,
+    BuildInfo, GitHubRelease, GitHubReleaseAsset, InstallLayout, ReleaseManifest,
+    download_and_apply_update, evaluate_update, fetch_manifest, fetch_manifest_from_url,
+    has_manifest_override, resolve_releases_api_url, select_latest_manifest_url,
 };
 use dolphin_storage::fast_startup::{CachedAppUpdateEntry, StartupSyncCache};
 
@@ -49,6 +51,147 @@ fn current_update_channel(inner: &LinuxBackendInner) -> UpdateChannel {
         .update_channel
 }
 
+/// Converts cached REST release DTOs into `dolphin_self_updater::GitHubRelease` values.
+fn to_updater_releases(dtos: &[crate::ops::changelog_cache::GitHubReleaseDto]) -> Vec<GitHubRelease> {
+    dtos.iter()
+        .map(|r| GitHubRelease {
+            tag_name: r.tag_name.clone(),
+            published_at: r.published_at.clone().unwrap_or_default(),
+            draft: r.draft,
+            prerelease: r.prerelease,
+            assets: r
+                .assets
+                .iter()
+                .map(|a| GitHubReleaseAsset {
+                    name: a.name.clone(),
+                    browser_download_url: a.browser_download_url.clone(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn apply_cached_entry_to_status(
+    mut status: AppUpdateStatus,
+    channel: UpdateChannel,
+    entry: CachedAppUpdateEntry,
+    mut changelog_history: Vec<dolphin_domain::ReleaseChangelogEntry>,
+) -> AppUpdateStatus {
+    if changelog_history.is_empty() {
+        changelog_history = crate::ops::changelog_cache::synthesize_fallback_entry(
+            entry.latest_version.as_deref(),
+            entry.release_notes.as_deref(),
+            entry.published_at.as_deref(),
+            crate::ops::changelog_cache::LAUNCHER_RELEASES_WEB,
+        );
+    }
+    status.channel = channel;
+    status.latest_version = entry.latest_version;
+    status.latest_commit = entry.latest_commit;
+    status.release_notes = entry.release_notes;
+    status.published_at = entry.published_at;
+    status.changelog_history = changelog_history;
+    status.latest_download_size_bytes = entry.download_size_bytes.filter(|&s| s > 0);
+    status.update_available = entry.update_available;
+    status.is_channel_switch = entry.is_channel_switch;
+    status.operation = AppUpdateOperationState::Idle;
+    status
+}
+
+/// Fetches the Launcher update manifest and 5-entry changelog using at most ONE
+/// `api.github.com` request (skipping `api.github.com` entirely when
+/// `DOLPHIN_UPDATE_MANIFEST_URL` is set).
+enum LauncherCheckOutcome {
+    Fetched {
+        manifest: ReleaseManifest,
+        changelog: Vec<dolphin_domain::ReleaseChangelogEntry>,
+    },
+    RateLimited {
+        changelog: Vec<dolphin_domain::ReleaseChangelogEntry>,
+    },
+    Failed {
+        err: BackendError,
+        changelog: Vec<dolphin_domain::ReleaseChangelogEntry>,
+    },
+}
+
+async fn fetch_launcher_manifest_and_changelog(
+    http: &reqwest::Client,
+    cache_path: &std::path::Path,
+    channel: UpdateChannel,
+    force_refresh: bool,
+) -> LauncherCheckOutcome {
+    if has_manifest_override() {
+        let changelog = crate::ops::changelog_cache::load_cached_changelog(cache_path);
+        return match fetch_manifest(http, channel).await {
+            Ok(manifest) => LauncherCheckOutcome::Fetched {
+                manifest,
+                changelog,
+            },
+            Err(err) => LauncherCheckOutcome::Failed { err, changelog },
+        };
+    }
+
+    let api_url = match resolve_releases_api_url() {
+        Ok(url) => url,
+        Err(err) => {
+            return LauncherCheckOutcome::Failed {
+                err,
+                changelog: crate::ops::changelog_cache::load_cached_changelog(cache_path),
+            };
+        }
+    };
+
+    let cached = match crate::ops::changelog_cache::fetch_github_releases_cached(
+        http,
+        &api_url,
+        crate::ops::changelog_cache::LAUNCHER_RELEASES_WEB,
+        cache_path,
+        force_refresh,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(msg) => {
+            return LauncherCheckOutcome::Failed {
+                err: BackendError::Network(msg),
+                changelog: crate::ops::changelog_cache::load_cached_changelog(cache_path),
+            };
+        }
+    };
+
+    if let Some(until) = cached.rate_limited_until_unix {
+        tracing::warn!(
+            "Dolphin Launcher GitHub API rate limited; serving cached data until {until}"
+        );
+        return LauncherCheckOutcome::RateLimited {
+            changelog: cached.entries,
+        };
+    }
+
+    let gh_releases = to_updater_releases(&cached.releases);
+    let Some(asset_url) = select_latest_manifest_url(&gh_releases, channel) else {
+        return LauncherCheckOutcome::Failed {
+            err: BackendError::Network(format!(
+                "No {} release manifest found",
+                channel.as_str()
+            )),
+            changelog: cached.entries,
+        };
+    };
+
+    match fetch_manifest_from_url(http, &asset_url).await {
+        Ok(manifest) => LauncherCheckOutcome::Fetched {
+            manifest,
+            changelog: cached.entries,
+        },
+        Err(err) => LauncherCheckOutcome::Failed {
+            err,
+            changelog: cached.entries,
+        },
+    }
+}
+
 pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>) {
     if inner.app_update_op_in_progress.load(Ordering::Acquire) {
         return;
@@ -70,6 +213,8 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
     let channel_str = channel.as_str();
     let build = BuildInfo::current();
     let now_s = StartupSyncCache::now_epoch_secs();
+    let launcher_cache_path =
+        crate::ops::changelog_cache::launcher_changelog_cache_path(&inner.config.dirs.cache_dir);
 
     let (should_sync, cached_entry) = inner.read_sync_cache(|cache| {
         (
@@ -79,36 +224,11 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
     });
 
     if !should_sync {
-        let launcher_cache_path =
-            crate::ops::changelog_cache::launcher_changelog_cache_path(&inner.config.dirs.cache_dir);
-        let mut changelog_history = crate::ops::changelog_cache::fetch_or_cached_changelog(
-            &inner.http,
-            crate::ops::changelog_cache::LAUNCHER_RELEASES_API,
-            crate::ops::changelog_cache::LAUNCHER_RELEASES_WEB,
-            &launcher_cache_path,
-            false,
-        )
-        .await;
+        let changelog_history =
+            crate::ops::changelog_cache::load_cached_changelog(&launcher_cache_path);
         if let Some(entry) = cached_entry {
-            if changelog_history.is_empty() {
-                changelog_history = crate::ops::changelog_cache::synthesize_fallback_entry(
-                    entry.latest_version.as_deref(),
-                    entry.release_notes.as_deref(),
-                    entry.published_at.as_deref(),
-                    crate::ops::changelog_cache::LAUNCHER_RELEASES_WEB,
-                );
-            }
-            let mut status = current_status;
-            status.channel = channel;
-            status.latest_version = entry.latest_version;
-            status.latest_commit = entry.latest_commit;
-            status.release_notes = entry.release_notes;
-            status.published_at = entry.published_at;
-            status.changelog_history = changelog_history;
-            status.latest_download_size_bytes = entry.download_size_bytes.filter(|&s| s > 0);
-            status.update_available = entry.update_available;
-            status.is_channel_switch = entry.is_channel_switch;
-            status.operation = AppUpdateOperationState::Idle;
+            let status =
+                apply_cached_entry_to_status(current_status, channel, entry, changelog_history);
             emit_app_update_status(&inner, status);
         } else if !changelog_history.is_empty() {
             let mut status = current_status;
@@ -137,8 +257,13 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
         return;
     }
 
-    match fetch_manifest(&inner.http, channel).await {
-        Ok(manifest) => {
+    match fetch_launcher_manifest_and_changelog(&inner.http, &launcher_cache_path, channel, false)
+        .await
+    {
+        LauncherCheckOutcome::Fetched {
+            manifest,
+            mut changelog,
+        } => {
             let eval = evaluate_update(&build, channel, &manifest);
             *inner
                 .cached_app_manifest
@@ -172,19 +297,8 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
                 );
             });
 
-            let launcher_cache_path = crate::ops::changelog_cache::launcher_changelog_cache_path(
-                &inner.config.dirs.cache_dir,
-            );
-            let mut changelog_history = crate::ops::changelog_cache::fetch_or_cached_changelog(
-                &inner.http,
-                crate::ops::changelog_cache::LAUNCHER_RELEASES_API,
-                crate::ops::changelog_cache::LAUNCHER_RELEASES_WEB,
-                &launcher_cache_path,
-                false,
-            )
-            .await;
-            if changelog_history.is_empty() {
-                changelog_history = crate::ops::changelog_cache::synthesize_fallback_entry(
+            if changelog.is_empty() {
+                changelog = crate::ops::changelog_cache::synthesize_fallback_entry(
                     latest_version.as_deref(),
                     release_notes.as_deref(),
                     published_at.as_deref(),
@@ -200,11 +314,20 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
             status.release_notes = release_notes;
             status.published_at = published_at;
             status.latest_download_size_bytes = download_size_bytes;
-            status.changelog_history = changelog_history;
+            status.changelog_history = changelog;
             status.operation = AppUpdateOperationState::Idle;
             emit_app_update_status(&inner, status);
         }
-        Err(err) => {
+        LauncherCheckOutcome::RateLimited { changelog } => {
+            if let Some(entry) = cached_entry {
+                let status = apply_cached_entry_to_status(status, channel, entry, changelog);
+                emit_app_update_status(&inner, status);
+            } else if !changelog.is_empty() {
+                status.changelog_history = changelog;
+                emit_app_update_status(&inner, status);
+            }
+        }
+        LauncherCheckOutcome::Failed { err, .. } => {
             tracing::warn!("Background app update check failed: {err}");
         }
     }
@@ -237,20 +360,20 @@ impl LinuxBackend {
             let launcher_cache_path = crate::ops::changelog_cache::launcher_changelog_cache_path(
                 &inner.config.dirs.cache_dir,
             );
-            let (manifest_res, mut changelog_history) = tokio::join!(
-                fetch_manifest(&inner.http, channel),
-                crate::ops::changelog_cache::fetch_or_cached_changelog(
-                    &inner.http,
-                    crate::ops::changelog_cache::LAUNCHER_RELEASES_API,
-                    crate::ops::changelog_cache::LAUNCHER_RELEASES_WEB,
-                    &launcher_cache_path,
-                    true,
-                )
-            );
+            let build = BuildInfo::current();
 
-            match manifest_res {
-                Ok(manifest) => {
-                    let build = BuildInfo::current();
+            match fetch_launcher_manifest_and_changelog(
+                &inner.http,
+                &launcher_cache_path,
+                channel,
+                true,
+            )
+            .await
+            {
+                LauncherCheckOutcome::Fetched {
+                    manifest,
+                    mut changelog,
+                } => {
                     let eval = evaluate_update(&build, channel, &manifest);
                     *inner
                         .cached_app_manifest
@@ -266,8 +389,8 @@ impl LinuxBackend {
                     let download_size_bytes =
                         (manifest.size_bytes > 0).then_some(manifest.size_bytes);
 
-                    if changelog_history.is_empty() {
-                        changelog_history = crate::ops::changelog_cache::synthesize_fallback_entry(
+                    if changelog.is_empty() {
+                        changelog = crate::ops::changelog_cache::synthesize_fallback_entry(
                             latest_version.as_deref(),
                             release_notes.as_deref(),
                             published_at.as_deref(),
@@ -302,14 +425,30 @@ impl LinuxBackend {
                     status.release_notes = release_notes;
                     status.published_at = published_at;
                     status.latest_download_size_bytes = download_size_bytes;
-                    status.changelog_history = changelog_history;
+                    status.changelog_history = changelog;
                     status.operation = AppUpdateOperationState::Idle;
                     emit_app_update_status(&inner, status.clone());
                     Ok(status)
                 }
-                Err(err) => {
-                    if !changelog_history.is_empty() {
-                        status.changelog_history = changelog_history;
+                LauncherCheckOutcome::RateLimited { changelog } => {
+                    let cached_entry = inner.read_sync_cache(|cache| {
+                        cache.cached_app_update(channel.as_str(), build.version, build.commit)
+                    });
+                    let final_status = if let Some(entry) = cached_entry {
+                        apply_cached_entry_to_status(status, channel, entry, changelog)
+                    } else {
+                        if !changelog.is_empty() {
+                            status.changelog_history = changelog;
+                        }
+                        status.operation = AppUpdateOperationState::Idle;
+                        status
+                    };
+                    emit_app_update_status(&inner, final_status.clone());
+                    Ok(final_status)
+                }
+                LauncherCheckOutcome::Failed { err, changelog } => {
+                    if !changelog.is_empty() {
+                        status.changelog_history = changelog;
                     }
                     status.operation = AppUpdateOperationState::Failed(err.to_string());
                     emit_app_update_status(&inner, status);

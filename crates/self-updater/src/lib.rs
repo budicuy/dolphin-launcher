@@ -9,7 +9,8 @@ pub use apply::{
 };
 pub use manifest::{
     DEFAULT_RELEASE_REPO, GitHubRelease, GitHubReleaseAsset, ReleaseManifest, fetch_manifest,
-    resolve_manifest_url, resolve_releases_api_url, select_latest_beta_manifest_url,
+    fetch_manifest_from_url, has_manifest_override, resolve_manifest_url, resolve_releases_api_url,
+    select_latest_beta_manifest_url, select_latest_manifest_url,
 };
 pub use uninstall::{UninstallReport, perform_uninstall};
 pub use version::{BuildInfo, UpdateEvaluation, evaluate_update};

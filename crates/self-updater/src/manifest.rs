@@ -98,6 +98,11 @@ fn release_repo() -> String {
         .unwrap_or_else(|| DEFAULT_RELEASE_REPO.to_string())
 }
 
+/// Returns `true` when `DOLPHIN_UPDATE_MANIFEST_URL` overrides manifest discovery.
+pub fn has_manifest_override() -> bool {
+    manifest_override_active()
+}
+
 fn manifest_override_active() -> bool {
     std::env::var("DOLPHIN_UPDATE_MANIFEST_URL")
         .ok()
@@ -125,15 +130,26 @@ pub fn resolve_releases_api_url() -> Result<String, BackendError> {
     ))
 }
 
-pub fn select_latest_beta_manifest_url(releases: &[GitHubRelease]) -> Option<String> {
+/// Selects the highest-semver manifest asset URL for the requested update channel.
+///
+/// `UpdateChannel::Beta` chooses `beta.json` from non-draft prereleases;
+/// `UpdateChannel::Stable` chooses `latest.json` from non-draft stable releases.
+pub fn select_latest_manifest_url(
+    releases: &[GitHubRelease],
+    channel: UpdateChannel,
+) -> Option<String> {
+    let (want_prerelease, asset_name) = match channel {
+        UpdateChannel::Beta => (true, "beta.json"),
+        UpdateChannel::Stable => (false, "latest.json"),
+    };
     releases
         .iter()
-        .filter(|r| !r.draft && r.prerelease)
+        .filter(|r| !r.draft && r.prerelease == want_prerelease)
         .filter_map(|r| {
             let asset_url = r
                 .assets
                 .iter()
-                .find(|a| a.name == "beta.json" && !a.browser_download_url.trim().is_empty())
+                .find(|a| a.name == asset_name && !a.browser_download_url.trim().is_empty())
                 .map(|a| a.browser_download_url.trim().to_string())?;
             Some((SemVer::parse(&r.tag_name), r.published_at.as_str(), asset_url))
         })
@@ -141,6 +157,10 @@ pub fn select_latest_beta_manifest_url(releases: &[GitHubRelease]) -> Option<Str
             sv_a.cmp(sv_b).then_with(|| pub_a.cmp(pub_b))
         })
         .map(|(_, _, url)| url)
+}
+
+pub fn select_latest_beta_manifest_url(releases: &[GitHubRelease]) -> Option<String> {
+    select_latest_manifest_url(releases, UpdateChannel::Beta)
 }
 
 pub fn resolve_manifest_url(channel: UpdateChannel) -> Result<String, BackendError> {
@@ -208,164 +228,17 @@ async fn get_json<T: DeserializeOwned>(
         .map_err(|e| BackendError::Validation(format!("Invalid {context} JSON: {e}")))
 }
 
-fn is_safe_release_tag(tag: &str) -> bool {
-    let trimmed = tag.trim();
-    !trimmed.is_empty()
-        && !trimmed.contains('/')
-        && !trimmed.contains('\\')
-        && !trimmed.contains("..")
-        && !trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-pub fn parse_release_tags_from_web_html(html: &str, repo: &str) -> Vec<String> {
-    let prefix = format!("/{repo}/releases/tag/");
-    let mut parsed: Vec<(SemVer, String)> = Vec::new();
-    let mut rest = html;
-    while let Some(idx) = rest.find("href=\"") {
-        rest = &rest[idx + 6..];
-        let Some(end_idx) = rest.find('"') else {
-            break;
-        };
-        let href = &rest[..end_idx];
-        rest = &rest[end_idx + 1..];
-
-        let Some(tail) = href.strip_prefix(&prefix) else {
-            continue;
-        };
-        let tag = tail.split(['?', '#', '/']).next().unwrap_or_default().trim();
-        if !is_safe_release_tag(tag) {
-            continue;
-        }
-        let Some(ver) = SemVer::parse(tag) else {
-            continue;
-        };
-        if !parsed.iter().any(|(_, existing)| existing == tag) {
-            parsed.push((ver, tag.to_string()));
-        }
-    }
-    parsed.sort_by(|(a_ver, a_tag), (b_ver, b_tag)| {
-        b_ver.cmp(a_ver).then_with(|| b_tag.cmp(a_tag))
-    });
-    parsed.into_iter().map(|(_, tag)| tag).collect()
-}
-
-pub fn parse_beta_manifest_url_from_expanded_assets(html: &str, repo: &str) -> Option<String> {
-    let prefix = format!("/{repo}/releases/download/");
-    let mut rest = html;
-    while let Some(idx) = rest.find("href=\"") {
-        rest = &rest[idx + 6..];
-        let Some(end_idx) = rest.find('"') else {
-            break;
-        };
-        let href = &rest[..end_idx];
-        rest = &rest[end_idx + 1..];
-
-        let Some(rel) = href.strip_prefix(&prefix) else {
-            continue;
-        };
-        if rel.contains("..")
-            || rel.contains('\\')
-            || rel.contains('?')
-            || rel.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            continue;
-        }
-        let mut parts = rel.split('/');
-        let (Some(tag), Some("beta.json"), None) = (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        if is_safe_release_tag(tag) {
-            return Some(format!("https://github.com{href}"));
-        }
-    }
-    None
-}
-
-async fn fetch_latest_beta_manifest_url_via_web(
+/// Fetches and validates a release manifest JSON directly from `manifest_url`.
+pub async fn fetch_manifest_from_url(
     client: &reqwest::Client,
-    repo: &str,
-    user_agent: &str,
-) -> Result<String, BackendError> {
-    const MAX_WEB_TAGS_TO_CHECK: usize = 5;
-
-    let releases_url = format!("https://github.com/{repo}/releases");
-    let resp = client
-        .get(&releases_url)
-        .header(reqwest::header::USER_AGENT, user_agent)
-        .send()
-        .await
-        .map_err(|e| BackendError::Network(format!("Failed to fetch GitHub releases page: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(BackendError::Network(format!(
-            "GitHub releases page request failed with HTTP {}",
-            resp.status()
-        )));
-    }
-    let html = resp
-        .text()
-        .await
-        .map_err(|e| BackendError::Network(format!("Failed reading GitHub releases page: {e}")))?;
-
-    let tags = parse_release_tags_from_web_html(&html, repo);
-    for tag in tags.into_iter().take(MAX_WEB_TAGS_TO_CHECK) {
-        let assets_url = format!("https://github.com/{repo}/releases/expanded_assets/{tag}");
-        let assets_resp = client
-            .get(&assets_url)
-            .header(reqwest::header::USER_AGENT, user_agent)
-            .send()
-            .await
-            .map_err(|e| {
-                BackendError::Network(format!("Failed fetching release assets for {tag}: {e}"))
-            })?;
-        if !assets_resp.status().is_success() {
-            continue;
-        }
-        let assets_html = assets_resp.text().await.map_err(|e| {
-            BackendError::Network(format!("Failed reading release assets for {tag}: {e}"))
-        })?;
-        if let Some(url) = parse_beta_manifest_url_from_expanded_assets(&assets_html, repo) {
-            return Ok(url);
-        }
-    }
-
-    Err(BackendError::Network(
-        "No beta release manifest found".to_string(),
-    ))
-}
-
-pub async fn fetch_manifest(
-    client: &reqwest::Client,
-    channel: UpdateChannel,
+    manifest_url: &str,
 ) -> Result<ReleaseManifest, BackendError> {
+    let allow_loopback = manifest_override_active() || releases_api_override_active();
+    validate_url(manifest_url, allow_loopback, "Manifest URL")?;
     let user_agent = format!("dolphin-launcher/{}", BuildInfo::current().version);
-    let manifest_url = if manifest_override_active() || channel == UpdateChannel::Stable {
-        resolve_manifest_url(channel)?
-    } else if releases_api_override_active() {
-        let api_url = resolve_releases_api_url()?;
-        let releases: Vec<GitHubRelease> = get_json(
-            client
-                .get(&api_url)
-                .header(reqwest::header::USER_AGENT, &user_agent)
-                .header(reqwest::header::ACCEPT, "application/vnd.github+json"),
-            "GitHub releases API",
-        )
-        .await?;
-
-        let asset_url = select_latest_beta_manifest_url(&releases).ok_or_else(|| {
-            BackendError::Network("No beta release manifest found".to_string())
-        })?;
-        validate_url(&asset_url, true, "Manifest URL")?;
-        asset_url
-    } else {
-        // Use github.com web releases + expanded_assets to avoid anonymous
-        // api.github.com 60 req/hr HTTP 403 rate limits.
-        fetch_latest_beta_manifest_url_via_web(client, &release_repo(), &user_agent).await?
-    };
-
     let manifest: ReleaseManifest = get_json(
         client
-            .get(&manifest_url)
+            .get(manifest_url)
             .header(reqwest::header::USER_AGENT, &user_agent),
         "update manifest",
     )
@@ -374,55 +247,90 @@ pub async fn fetch_manifest(
     Ok(manifest)
 }
 
+/// Fetches the latest release manifest for `channel` via the standard GitHub REST API
+/// (or directly from `DOLPHIN_UPDATE_MANIFEST_URL` when overridden).
+pub async fn fetch_manifest(
+    client: &reqwest::Client,
+    channel: UpdateChannel,
+) -> Result<ReleaseManifest, BackendError> {
+    if manifest_override_active() {
+        let url = resolve_manifest_url(channel)?;
+        return fetch_manifest_from_url(client, &url).await;
+    }
+
+    let user_agent = format!("dolphin-launcher/{}", BuildInfo::current().version);
+    let api_url = resolve_releases_api_url()?;
+    let releases: Vec<GitHubRelease> = get_json(
+        client
+            .get(&api_url)
+            .header(reqwest::header::USER_AGENT, &user_agent)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json"),
+        "GitHub releases API",
+    )
+    .await?;
+
+    let asset_url = select_latest_manifest_url(&releases, channel).ok_or_else(|| {
+        BackendError::Network(format!("No {} release manifest found", channel.as_str()))
+    })?;
+    fetch_manifest_from_url(client, &asset_url).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parse_release_tags_filters_invalid_dedups_and_sorts_semver_desc() {
-        let html = r#"
-            <a href="/budicuy/dolphin-launcher/releases/tag/v0.16.1">0.16.1</a>
-            <a href="/budicuy/dolphin-launcher/releases/tag/build-cache">cache</a>
-            <a href="/budicuy/dolphin-launcher/releases/tag/v0.17.0">0.17.0</a>
-            <a href="/budicuy/dolphin-launcher/releases/tag/v0.17.0?ref=main">dup</a>
-            <a href="/other/repo/releases/tag/v9.9.9">other</a>
-            <a href="/budicuy/dolphin-launcher/releases/tag/../v1.0.0">evil</a>
-            <a href="/budicuy/dolphin-launcher/releases/tag/v0.16.10">0.16.10</a>
-            <a href="/budicuy/dolphin-launcher/releases/tag/v0.17.0-rc.1">rc</a>
-        "#;
-        assert_eq!(
-            parse_release_tags_from_web_html(html, "budicuy/dolphin-launcher"),
-            vec![
-                "v0.17.0".to_string(),
-                "v0.17.0-rc.1".to_string(),
-                "v0.16.10".to_string(),
-                "v0.16.1".to_string(),
-            ]
-        );
-    }
+    fn select_latest_manifest_url_picks_channel_specific_asset_by_semver_desc() {
+        let releases = vec![
+            GitHubRelease {
+                tag_name: "v0.17.0-rc.1".into(),
+                published_at: "2026-12-20T00:00:00Z".into(),
+                draft: false,
+                prerelease: true,
+                assets: vec![GitHubReleaseAsset {
+                    name: "beta.json".into(),
+                    browser_download_url: "https://github.com/budicuy/dolphin-launcher/releases/download/v0.17.0-rc.1/beta.json".into(),
+                }],
+            },
+            GitHubRelease {
+                tag_name: "v0.17.0-rc.2".into(),
+                published_at: "2026-12-21T00:00:00Z".into(),
+                draft: false,
+                prerelease: true,
+                assets: vec![GitHubReleaseAsset {
+                    name: "beta.json".into(),
+                    browser_download_url: "https://github.com/budicuy/dolphin-launcher/releases/download/v0.17.0-rc.2/beta.json".into(),
+                }],
+            },
+            GitHubRelease {
+                tag_name: "v0.16.10".into(),
+                published_at: "2026-12-19T00:00:00Z".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![GitHubReleaseAsset {
+                    name: "latest.json".into(),
+                    browser_download_url: "https://github.com/budicuy/dolphin-launcher/releases/download/v0.16.10/latest.json".into(),
+                }],
+            },
+            GitHubRelease {
+                tag_name: "v0.16.2".into(),
+                published_at: "2026-12-18T00:00:00Z".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![GitHubReleaseAsset {
+                    name: "latest.json".into(),
+                    browser_download_url: "https://github.com/budicuy/dolphin-launcher/releases/download/v0.16.2/latest.json".into(),
+                }],
+            },
+        ];
 
-    #[test]
-    fn parse_beta_manifest_url_matches_only_safe_beta_json_asset() {
-        let html = r#"
-            <a href="/other/repo/releases/download/v1.0.0/beta.json">wrong repo</a>
-            <a href="/budicuy/dolphin-launcher/releases/download/v0.17.0/../beta.json">traversal</a>
-            <a href="/budicuy/dolphin-launcher/releases/download/v0.17.0/latest.json">stable</a>
-            <a href="/budicuy/dolphin-launcher/releases/download/v0.17.0/beta.json?raw=1">query</a>
-            <a href="/budicuy/dolphin-launcher/releases/download/v0.17.0/beta.json">ok</a>
-        "#;
         assert_eq!(
-            parse_beta_manifest_url_from_expanded_assets(html, "budicuy/dolphin-launcher"),
-            Some(
-                "https://github.com/budicuy/dolphin-launcher/releases/download/v0.17.0/beta.json"
-                    .to_string()
-            )
+            select_latest_manifest_url(&releases, UpdateChannel::Beta).as_deref(),
+            Some("https://github.com/budicuy/dolphin-launcher/releases/download/v0.17.0-rc.2/beta.json")
         );
         assert_eq!(
-            parse_beta_manifest_url_from_expanded_assets(
-                "<a href=\"/budicuy/dolphin-launcher/releases/download/v0.17.0/latest.json\">s</a>",
-                "budicuy/dolphin-launcher"
-            ),
-            None
+            select_latest_manifest_url(&releases, UpdateChannel::Stable).as_deref(),
+            Some("https://github.com/budicuy/dolphin-launcher/releases/download/v0.16.10/latest.json")
         );
     }
 
