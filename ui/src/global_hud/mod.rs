@@ -16,7 +16,6 @@ use std::time::Duration;
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::{ActiveLocale, DesignTokens, LocaleExt, ThemeExt};
 use dolphin_domain::RunningState;
-use dolphin_gamepad::GamepadCommand;
 use dolphin_ui_sfx::UiSfxKind;
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -27,8 +26,8 @@ use gpui::{
 use crate::entities::{LibraryEntity, QueueUiEntity, SessionEntity};
 use crate::gamepad::GamepadInputMode;
 
-pub use self::downloads_panel::{DownloadsFocusTarget, DownloadsPanel};
-pub use self::notifications_panel::{NotificationsFocusTarget, NotificationsPanel};
+pub use self::downloads_panel::DownloadsPanel;
+pub use self::notifications_panel::NotificationsPanel;
 pub use self::settings_panel::{SettingsCategory, SettingsPanel};
 use self::drawers::{
     render_downloads_drawer, render_notifications_drawer, render_settings_drawer,
@@ -84,7 +83,16 @@ impl GlobalHud {
             let queue = queue.clone();
             let library = library.clone();
             let session = session.clone();
-            move |cx| DownloadsPanel::new(backend, queue, library, session, cx)
+            let hud_weak = cx.entity().downgrade();
+            move |cx| {
+                let mut panel = DownloadsPanel::new(backend, queue, library, session, cx);
+                panel.set_on_request_close(move |_window, cx| {
+                    let _ = hud_weak.update(cx, |hud, cx| {
+                        hud.close_drawer_silent(cx);
+                    });
+                });
+                panel
+            }
         });
 
         let settings_panel = cx.new({
@@ -96,7 +104,7 @@ impl GlobalHud {
                 let mut panel = SettingsPanel::new(backend, library, session, cx);
                 panel.set_on_request_close(move |_window, cx| {
                     let _ = hud_weak.update(cx, |hud, cx| {
-                        hud.close_drawer(cx);
+                        hud.close_drawer_silent(cx);
                     });
                 });
                 panel
@@ -106,7 +114,16 @@ impl GlobalHud {
         let notifications_panel = cx.new({
             let backend = Arc::clone(&backend);
             let session = session.clone();
-            move |cx| NotificationsPanel::new(backend, session, cx)
+            let hud_weak = cx.entity().downgrade();
+            move |cx| {
+                let mut panel = NotificationsPanel::new(backend, session, cx);
+                panel.set_on_request_close(move |_window, cx| {
+                    let _ = hud_weak.update(cx, |hud, cx| {
+                        hud.close_drawer_silent(cx);
+                    });
+                });
+                panel
+            }
         });
 
         cx.observe(&queue, |_, _, cx| cx.notify()).detach();
@@ -208,16 +225,11 @@ impl GlobalHud {
             self.reset_panel_on_close(prev, cx);
         }
         match drawer {
-            GlobalDrawer::Downloads => {
-                self.downloads_panel
-                    .update(cx, |p, _| p.reset_gamepad_focus());
-            }
+            GlobalDrawer::Downloads => {}
             GlobalDrawer::Settings => {
                 self.settings_panel.update(cx, |p, cx| p.on_drawer_opened(cx));
             }
             GlobalDrawer::Notifications => {
-                self.notifications_panel
-                    .update(cx, |p, _| p.reset_gamepad_focus());
                 self.session.update(cx, |s, cx| {
                     s.mark_all_read();
                     cx.notify();
@@ -329,6 +341,15 @@ impl GlobalHud {
     /// Closes the active drawer with slide-out animation and plays `UiSfxKind::Back`.
     /// Idempotent: no-op (without SFX or `cx.notify()`) if no drawer is open.
     pub fn close_drawer(&mut self, cx: &mut Context<Self>) {
+        self.close_drawer_inner(true, cx);
+    }
+
+    /// Closes the active drawer silently (used when `FocusEngine` already emitted `Back`).
+    pub(crate) fn close_drawer_silent(&mut self, cx: &mut Context<Self>) {
+        self.close_drawer_inner(false, cx);
+    }
+
+    fn close_drawer_inner(&mut self, emit_sfx: bool, cx: &mut Context<Self>) {
         let Some(prev) = self.active_drawer.take() else {
             return;
         };
@@ -344,7 +365,9 @@ impl GlobalHud {
                 cx.notify();
             });
         }));
-        crate::play_ui_sfx(cx, UiSfxKind::Back);
+        if emit_sfx {
+            crate::play_ui_sfx(cx, UiSfxKind::Back);
+        }
         cx.notify();
     }
 
@@ -354,11 +377,7 @@ impl GlobalHud {
         self.active_drawer = None;
         self.closing_drawer = None;
         self.drawer_timer_task = None;
-        self.downloads_panel
-            .update(cx, |p, _| p.reset_gamepad_focus());
         self.settings_panel.update(cx, |p, cx| p.reset_state(cx));
-        self.notifications_panel
-            .update(cx, |p, _| p.reset_gamepad_focus());
         cx.notify();
     }
 
@@ -394,90 +413,6 @@ impl GlobalHud {
         }
     }
 
-    /// Handles `Esc` when a drawer is open, respecting strict inner-to-outer priority:
-    /// 1. Exit active `TextInput` edit mode (without closing drawer)
-    /// 2. Dismiss inline confirmation / step back from Content to Rail (without closing drawer)
-    /// 3. Close the active drawer
-    pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(drawer) = self.active_drawer else {
-            return false;
-        };
-        if drawer == GlobalDrawer::Settings {
-            if self
-                .settings_panel
-                .update(cx, |p, cx| p.exit_text_edit(window, cx))
-            {
-                crate::play_ui_sfx(cx, UiSfxKind::Back);
-                cx.notify();
-                return true;
-            }
-            if self
-                .settings_panel
-                .update(cx, |p, cx| p.dismiss_back_capture(cx))
-            {
-                crate::play_ui_sfx(cx, UiSfxKind::Back);
-                cx.notify();
-                return true;
-            }
-        }
-        self.close_drawer(cx);
-        true
-    }
-
-    /// Routes a `GamepadCommand` to the currently active drawer, returning `true` if handled.
-    pub fn handle_gamepad_command(
-        &mut self,
-        cmd: GamepadCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.hud_preview_lightbox_open {
-            if matches!(cmd, GamepadCommand::Back | GamepadCommand::Confirm) {
-                self.close_hud_preview_lightbox(cx);
-                Self::play_panel_command_sfx(GamepadCommand::Back, cx);
-            }
-            return true;
-        }
-        let Some(drawer) = self.active_drawer else {
-            return false;
-        };
-        match drawer {
-            GlobalDrawer::Downloads => {
-                if cmd == GamepadCommand::Back {
-                    self.close_drawer(cx);
-                    return true;
-                }
-                let outcome = self
-                    .downloads_panel
-                    .update(cx, |p, cx| p.handle_gamepad_command_with_outcome(cmd, window, cx));
-                if let Some(kind) = outcome.sfx() {
-                    crate::play_ui_sfx(cx, kind);
-                }
-                outcome.is_handled()
-            }
-            GlobalDrawer::Notifications => {
-                if cmd == GamepadCommand::Back {
-                    self.close_drawer(cx);
-                    return true;
-                }
-                let outcome = self
-                    .notifications_panel
-                    .update(cx, |p, cx| p.handle_gamepad_command_with_outcome(cmd, window, cx));
-                if let Some(kind) = outcome.sfx() {
-                    crate::play_ui_sfx(cx, kind);
-                }
-                outcome.is_handled()
-            }
-            GlobalDrawer::Settings => {
-                if cmd == GamepadCommand::Back {
-                    self.close_drawer(cx);
-                    return true;
-                }
-                false
-            }
-        }
-    }
-
     /// Returns a reference to the shared [`DownloadsPanel`] entity.
     pub fn downloads_panel(&self) -> &Entity<DownloadsPanel> {
         &self.downloads_panel
@@ -494,27 +429,8 @@ impl GlobalHud {
     }
 
     fn reset_panel_on_close(&self, drawer: GlobalDrawer, cx: &mut Context<Self>) {
-        match drawer {
-            GlobalDrawer::Downloads => {
-                self.downloads_panel
-                    .update(cx, |p, _| p.reset_gamepad_focus());
-            }
-            GlobalDrawer::Settings => {
-                self.settings_panel.update(cx, |p, cx| p.on_drawer_opened(cx));
-            }
-            GlobalDrawer::Notifications => {
-                self.notifications_panel
-                    .update(cx, |p, _| p.reset_gamepad_focus());
-            }
-        }
-    }
-
-    fn play_panel_command_sfx(cmd: GamepadCommand, cx: &App) {
-        match cmd {
-            GamepadCommand::Navigate(_) => crate::play_ui_sfx(cx, UiSfxKind::Move),
-            GamepadCommand::Confirm => crate::play_ui_sfx(cx, UiSfxKind::Confirm),
-            GamepadCommand::Back => crate::play_ui_sfx(cx, UiSfxKind::Back),
-            _ => {}
+        if drawer == GlobalDrawer::Settings {
+            self.settings_panel.update(cx, |p, cx| p.on_drawer_opened(cx));
         }
     }
 }
@@ -994,6 +910,7 @@ mod tests {
                 });
 
                 cx.update(|cx| {
+                    dolphin_components::focus::init_focus_engine(cx);
                     win.update(cx, |hud, _window, cx| {
                         assert_eq!(hud.active_drawer(), None);
                         hud.open_settings_at_dolphin_hud(cx);
@@ -1001,20 +918,32 @@ mod tests {
                         let panel = hud.settings_panel().read(cx);
                         assert_eq!(panel.active_category(), SettingsCategory::DolphinHud);
                         assert!(!panel.is_hud_preview_lightbox_open());
-                    })
-                    .expect("update GlobalHud window");
-                    win.update(cx, |hud, window, cx| {
                         hud.settings_panel()
                             .update(cx, |p, cx| p.open_hud_preview_lightbox(cx));
                         assert!(hud.settings_panel().read(cx).is_hud_preview_lightbox_open());
                         assert!(hud.settings_panel().read(cx).is_capturing_back(cx));
-                        assert!(hud.handle_gamepad_command(GamepadCommand::Back, window, cx));
-                        assert!(!hud.settings_panel().read(cx).is_hud_preview_lightbox_open());
                     })
-                    .expect("toggle lightbox");
+                    .expect("update GlobalHud window");
                 });
-
-                cx.update(|cx| cx.quit());
+                cx.update(|cx| {
+                    let any_win: gpui::AnyWindowHandle = win.into();
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        let _ = window.draw(cx);
+                    });
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Back,
+                            dolphin_components::focus::FocusInputMode::Gamepad,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
+                    let hud = win.entity(cx).expect("hud entity");
+                    assert!(!hud.read(cx).settings_panel().read(cx).is_hud_preview_lightbox_open());
+                    cx.quit();
+                });
             })
             .detach();
         });

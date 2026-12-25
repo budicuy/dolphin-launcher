@@ -356,6 +356,10 @@ fn escape_closes_blocking_modal_and_dialog_before_global_drawer() {
                         win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
                     })
                     .expect("dispatch Esc for modal");
+                });
+                cx.update(|cx| {
+                    let root_entity = root_window.entity(cx).expect("root entity");
+                    let hud = root_entity.read(cx).global_hud().clone();
                     draw_window(any_root, cx);
 
                     assert_eq!(
@@ -373,6 +377,8 @@ fn escape_closes_blocking_modal_and_dialog_before_global_drawer() {
                     NavigationEntity::update_and_notify(&navigation, cx, |nav| {
                         nav.push_dialog(DialogRequest::confirm("Confirm Action", "Proceed?"));
                     });
+                });
+                cx.update(|cx| {
                     draw_window(any_root, cx);
                     assert_eq!(navigation.read(cx).dialog_queue.len(), 1);
 
@@ -381,6 +387,10 @@ fn escape_closes_blocking_modal_and_dialog_before_global_drawer() {
                         win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
                     })
                     .expect("dispatch Esc for dialog");
+                });
+                cx.update(|cx| {
+                    let root_entity = root_window.entity(cx).expect("root entity");
+                    let hud = root_entity.read(cx).global_hud().clone();
                     draw_window(any_root, cx);
 
                     assert!(
@@ -392,12 +402,17 @@ fn escape_closes_blocking_modal_and_dialog_before_global_drawer() {
                         Some(GlobalDrawer::Settings),
                         "Settings drawer must remain open after closing DialogOverlay"
                     );
-
-                    // 3. Next Esc (no modal, no dialog) closes the Settings drawer.
+                });
+                cx.update(|cx| {
+                    // 3. Next Esc (no modal, no dialog) closes the Settings drawer (deferred via FocusEngine).
                     cx.update_window(any_root, |_, win, app| {
                         win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
                     })
                     .expect("dispatch Esc for drawer");
+                });
+                cx.update(|cx| {
+                    let root_entity = root_window.entity(cx).expect("root entity");
+                    let hud = root_entity.read(cx).global_hud().clone();
                     draw_window(any_root, cx);
 
                     assert_eq!(

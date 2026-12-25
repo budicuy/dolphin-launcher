@@ -1167,9 +1167,13 @@ impl GamepadShell {
             GamepadSurface::DownloadsDrawer
             | GamepadSurface::SettingsDrawer
             | GamepadSurface::NotificationsDrawer => {
-                let handled = self
-                    .global_hud
-                    .update(cx, |hud, cx| hud.handle_escape(window, cx));
+                let handled = dolphin_components::focus::FocusEngine::dispatch_command(
+                    dolphin_components::focus::FocusCommand::Back,
+                    dolphin_components::focus::FocusInputMode::Keyboard,
+                    window,
+                    cx,
+                )
+                .handled;
                 self.sync_controller_from_global_hud(cx);
                 cx.notify();
                 handled
@@ -1553,11 +1557,14 @@ impl GamepadShell {
                 }
             }
             GamepadUiEffect::DelegateToDownloads(sub_cmd) => {
-                let panel = self.global_hud.read(cx).downloads_panel().clone();
-                let outcome = panel.update(cx, |panel, cx| {
-                    panel.handle_gamepad_command_with_outcome(sub_cmd, window, cx)
-                });
-                self.play_sfx(outcome.sfx());
+                if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        focus_cmd,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        window,
+                        cx,
+                    );
+                }
             }
             GamepadUiEffect::DelegateToSettings(sub_cmd) => {
                 if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
@@ -1570,11 +1577,14 @@ impl GamepadShell {
                 }
             }
             GamepadUiEffect::DelegateToNotifications(sub_cmd) => {
-                let panel = self.global_hud.read(cx).notifications_panel().clone();
-                let outcome = panel.update(cx, |panel, cx| {
-                    panel.handle_gamepad_command_with_outcome(sub_cmd, window, cx)
-                });
-                self.play_sfx(outcome.sfx());
+                if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        focus_cmd,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        window,
+                        cx,
+                    );
+                }
             }
         }
 

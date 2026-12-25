@@ -1249,15 +1249,7 @@ impl RootShell {
                     _ => {}
                 }
             }
-            if self.global_hud.read(cx).active_drawer() == Some(GlobalDrawer::Settings)
-                && !self
-                    .global_hud
-                    .read(cx)
-                    .settings_panel()
-                    .read(cx)
-                    .is_local_game_guide_lightbox_open()
-                && let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd)
-            {
+            if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
                 let res = dolphin_components::focus::FocusEngine::dispatch_command(
                     focus_cmd, input_mode, window, cx,
                 );
@@ -1266,14 +1258,7 @@ impl RootShell {
                     return true;
                 }
             }
-            let handled = self
-                .global_hud
-                .update(cx, |hud, cx| hud.handle_gamepad_command(cmd, window, cx));
-            if !self.global_hud.read(cx).is_drawer_open() {
-                let overlay = self.last_active_overlay.clone();
-                self.focus_active_overlay(&overlay, window, cx);
-            }
-            return handled;
+            return false;
         }
 
         if self.navigation.read(cx).context_menu_open {
@@ -1885,14 +1870,14 @@ impl Render for RootShell {
                         && active_popup == ActivePopup::None
                         && this.global_hud.read(cx).is_drawer_open()
                     {
-                        let handled = this
-                            .global_hud
-                            .update(cx, |hud, cx| hud.handle_escape(window, cx));
+                        let handled = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Back,
+                            dolphin_components::focus::FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        )
+                        .handled;
                         if handled {
-                            if !this.global_hud.read(cx).is_drawer_open() {
-                                let overlay = this.last_active_overlay.clone();
-                                this.focus_active_overlay(&overlay, window, cx);
-                            }
                             cx.stop_propagation();
                         }
                     }
