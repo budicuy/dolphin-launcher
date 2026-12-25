@@ -247,10 +247,14 @@ pub enum SettingsRow {
     CheckForUpdates,
     InstallOrRestart,
     RepairLauncher,
-    OpenGamePrefix(String),
-    DeleteGamePrefix(String),
-    OpenLegacyPrefix(String),
-    DeleteLegacyPrefix(String),
+    StorageRefresh,
+    StorageGamesCard,
+    StorageGamesChangeDir,
+    StoragePrefixesCard,
+    StoragePrefixesChangeDir,
+    StorageGameRow(String),
+    StoragePrefixRow(String),
+    StorageLegacyPrefixRow(String),
     XxmiMasterToggle,
     XxmiCheckUpdates,
     XxmiDelete,
@@ -343,6 +347,7 @@ pub struct SettingsPanel {
     pub(super) storage_summaries: Vec<dolphin_domain::InstallStorageSummary>,
     pub(super) storage_is_refreshing: bool,
     pub(super) storage_open_row_menu: Option<String>,
+    pub(super) storage_menu_index: usize,
     pub(super) storage_confirm_uninstall_id: Option<String>,
     pub(super) on_open_game_settings: Option<OpenGameSettingsCallback>,
 }
@@ -647,6 +652,7 @@ impl SettingsPanel {
             storage_summaries: Vec::new(),
             storage_is_refreshing: false,
             storage_open_row_menu: None,
+            storage_menu_index: 0,
             storage_confirm_uninstall_id: None,
             on_open_game_settings: None,
         }
@@ -700,7 +706,9 @@ impl SettingsPanel {
 
     /// Returns `true` when an inline destructive confirmation or choice banner is active.
     pub fn has_inline_confirmation(&self) -> bool {
-        self.state.has_any_delete_or_reinstall_prompt() || self.local_game_uninstall_prompt.is_some()
+        self.state.has_any_delete_or_reinstall_prompt()
+            || self.local_game_uninstall_prompt.is_some()
+            || self.storage_confirm_uninstall_id.is_some()
     }
 
     fn inline_prompt_choice_count(&self, cx: &App) -> usize {
@@ -732,6 +740,7 @@ impl SettingsPanel {
             || self.language_dropdown.read(cx).is_open()
             || self.local_game_default_proton_dropdown.read(cx).is_open()
             || self.local_game_default_steamrt_dropdown.read(cx).is_open()
+            || self.storage_open_row_menu.is_some()
             || self.has_inline_confirmation()
             || self.active_zone == SettingsFocusZone::Content
     }
@@ -845,6 +854,9 @@ impl SettingsPanel {
         self.text_edit.reset();
         self.state.clear_all_delete_prompts();
         self.local_game_uninstall_prompt = None;
+        self.storage_open_row_menu = None;
+        self.storage_menu_index = 0;
+        self.storage_confirm_uninstall_id = None;
         self.reset_content_scroll();
         cx.notify();
     }
@@ -933,26 +945,7 @@ impl SettingsPanel {
                 SettingsRow::SpeedLimit,
                 SettingsRow::AllowWhilePlaying,
             ],
-            SettingsCategory::Storage => {
-                let mut rows = vec![
-                    SettingsRow::DefaultInstallDir,
-                    SettingsRow::DefaultPrefixDir,
-                ];
-                let prefixes = &self.session.read(cx).prefixes;
-                for pfx in prefixes {
-                    if !pfx.is_legacy {
-                        rows.push(SettingsRow::OpenGamePrefix(pfx.name.clone()));
-                        rows.push(SettingsRow::DeleteGamePrefix(pfx.name.clone()));
-                    }
-                }
-                for pfx in prefixes {
-                    if pfx.is_legacy {
-                        rows.push(SettingsRow::OpenLegacyPrefix(pfx.name.clone()));
-                        rows.push(SettingsRow::DeleteLegacyPrefix(pfx.name.clone()));
-                    }
-                }
-                rows
-            }
+            SettingsCategory::Storage => self.storage_focus_rows(cx),
             SettingsCategory::Proton => {
                 let sess = self.session.read(cx);
                 let op_active = Self::proton_operation_active(&sess.native_proton);
@@ -1145,6 +1138,9 @@ impl SettingsPanel {
         if self.handle_local_game_dropdown_gamepad(cmd, window, cx) {
             return true;
         }
+        if self.handle_storage_dropdown_gamepad(cmd, cx) {
+            return true;
+        }
         if self.text_edit.is_editing() {
             if matches!(cmd, GamepadCommand::Back) {
                 return self.exit_text_edit(window, cx);
@@ -1233,6 +1229,14 @@ impl SettingsPanel {
                         if row.is_horizontal_control() {
                             self.step_horizontal_row(&row, -1, cx);
                             cx.notify();
+                        } else if matches!(row, SettingsRow::StoragePrefixesCard) {
+                            self.focused_row = Some(SettingsRow::StorageGamesCard);
+                            self.pending_scroll_to_focus = true;
+                            cx.notify();
+                        } else if matches!(row, SettingsRow::StoragePrefixesChangeDir) {
+                            self.focused_row = Some(SettingsRow::StorageGamesChangeDir);
+                            self.pending_scroll_to_focus = true;
+                            cx.notify();
                         } else if let Some(group) = self.local_game_horizontal_group(&row, cx)
                             && let Some(idx) = group.iter().position(|r| r == &row)
                             && idx > 0
@@ -1258,6 +1262,14 @@ impl SettingsPanel {
                     if let Some(row) = self.current_content_row(cx) {
                         if row.is_horizontal_control() {
                             self.step_horizontal_row(&row, 1, cx);
+                            cx.notify();
+                        } else if matches!(row, SettingsRow::StorageGamesCard) {
+                            self.focused_row = Some(SettingsRow::StoragePrefixesCard);
+                            self.pending_scroll_to_focus = true;
+                            cx.notify();
+                        } else if matches!(row, SettingsRow::StorageGamesChangeDir) {
+                            self.focused_row = Some(SettingsRow::StoragePrefixesChangeDir);
+                            self.pending_scroll_to_focus = true;
                             cx.notify();
                         } else if let Some(group) = self.local_game_horizontal_group(&row, cx)
                             && let Some(idx) = group.iter().position(|r| r == &row)
@@ -1312,6 +1324,7 @@ impl SettingsPanel {
             self.state.clear_all_delete_prompts();
             self.local_game_uninstall_prompt = None;
             self.storage_open_row_menu = None;
+            self.storage_menu_index = 0;
             self.storage_confirm_uninstall_id = None;
             self.inline_prompt_choice = 0;
             self.reset_content_scroll();
@@ -1346,6 +1359,7 @@ impl SettingsPanel {
             self.state.clear_all_delete_prompts();
             self.local_game_uninstall_prompt = None;
             self.storage_open_row_menu = None;
+            self.storage_menu_index = 0;
             self.storage_confirm_uninstall_id = None;
             self.inline_prompt_choice = 0;
             self.reset_content_scroll();
@@ -1767,57 +1781,47 @@ impl SettingsPanel {
             SettingsRow::RepairLauncher => {
                 self.repair_app_update(cx);
             }
-            SettingsRow::OpenGamePrefix(prefix_name) => {
-                if let Some(path) = self
-                    .session
-                    .read(cx)
-                    .prefixes
-                    .iter()
-                    .find(|p| p.name == prefix_name && !p.is_legacy)
-                    .map(|p| p.path.clone())
-                {
-                    self.open_external_dir(path, cx);
-                }
+            SettingsRow::StorageRefresh => {
+                self.refresh_storage_summary_async(cx);
             }
-            SettingsRow::DeleteGamePrefix(prefix_name) => {
-                if let Some(pfx) = self
-                    .session
-                    .read(cx)
-                    .prefixes
-                    .iter()
-                    .find(|p| p.name == prefix_name && !p.is_legacy)
-                    .cloned()
-                {
-                    self.state.request_delete_prefix(pfx);
-                    self.inline_prompt_choice = 0;
-                    self.pending_scroll_to_focus = true;
-                }
+            SettingsRow::StorageGamesCard => {
+                self.storage_active_tab = storage::StorageActiveTab::Games;
+                self.storage_open_row_menu = None;
+                self.storage_menu_index = 0;
+                self.storage_confirm_uninstall_id = None;
+                self.state.clear_all_delete_prompts();
             }
-            SettingsRow::OpenLegacyPrefix(prefix_name) => {
-                if let Some(path) = self
-                    .session
-                    .read(cx)
-                    .prefixes
-                    .iter()
-                    .find(|p| p.name == prefix_name && p.is_legacy)
-                    .map(|p| p.path.clone())
-                {
-                    self.open_external_dir(path, cx);
-                }
+            SettingsRow::StoragePrefixesCard => {
+                self.storage_active_tab = storage::StorageActiveTab::Prefixes;
+                self.storage_open_row_menu = None;
+                self.storage_menu_index = 0;
+                self.storage_confirm_uninstall_id = None;
+                self.state.clear_all_delete_prompts();
             }
-            SettingsRow::DeleteLegacyPrefix(prefix_name) => {
-                if let Some(pfx) = self
-                    .session
-                    .read(cx)
-                    .prefixes
-                    .iter()
-                    .find(|p| p.name == prefix_name && p.is_legacy)
-                    .cloned()
-                {
-                    self.state.request_delete_prefix(pfx);
-                    self.inline_prompt_choice = 0;
-                    self.pending_scroll_to_focus = true;
+            SettingsRow::StorageGamesChangeDir => {
+                self.browse_directory(true, cx);
+            }
+            SettingsRow::StoragePrefixesChangeDir => {
+                self.browse_directory(false, cx);
+            }
+            SettingsRow::StorageGameRow(install_id) => {
+                let key = format!("game_{install_id}");
+                if self.storage_open_row_menu.as_deref() == Some(key.as_str()) {
+                    self.storage_open_row_menu = None;
+                } else {
+                    self.storage_open_row_menu = Some(key);
                 }
+                self.storage_menu_index = 0;
+            }
+            SettingsRow::StoragePrefixRow(prefix_name)
+            | SettingsRow::StorageLegacyPrefixRow(prefix_name) => {
+                let key = format!("pfx_{prefix_name}");
+                if self.storage_open_row_menu.as_deref() == Some(key.as_str()) {
+                    self.storage_open_row_menu = None;
+                } else {
+                    self.storage_open_row_menu = Some(key);
+                }
+                self.storage_menu_index = 0;
             }
             SettingsRow::AboutBugReport => open_external_url(BUG_REPORT_ISSUE_URL),
             SettingsRow::AboutGameRequest => open_external_url(GAME_REQUEST_ISSUE_URL),
@@ -1859,7 +1863,8 @@ impl SettingsPanel {
 
     fn cancel_inline_confirmation(&mut self, cx: &mut Context<Self>) -> bool {
         let mut cancelled = false;
-        if self.local_game_uninstall_prompt.take().is_some()
+        if self.storage_confirm_uninstall_id.take().is_some()
+            || self.local_game_uninstall_prompt.take().is_some()
             || self.state.step_back_xxmi_delete_prompt()
         {
             cancelled = true;
@@ -1890,7 +1895,16 @@ impl SettingsPanel {
     fn execute_inline_confirmation(&mut self, cx: &mut Context<Self>) {
         let choice = self.inline_prompt_choice;
         self.inline_prompt_choice = 0;
-        if let Some(target) = self.local_game_uninstall_prompt.take() {
+        if let Some(install_id) = self.storage_confirm_uninstall_id.take() {
+            let is_local = self
+                .library
+                .read(cx)
+                .installs
+                .iter()
+                .find(|i| i.id == install_id)
+                .is_some_and(|i| i.is_local_game);
+            self.execute_storage_uninstall(install_id, is_local, cx);
+        } else if let Some(target) = self.local_game_uninstall_prompt.take() {
             self.execute_local_game_uninstall(target, cx);
         } else if let Some(target) = self.state.confirm_delete_prefix().cloned() {
             self.delete_prefix_confirmed(target.name, cx);
@@ -3518,20 +3532,34 @@ impl Render for SettingsPanel {
                     cx.tr("settings.storage_refresh")
                 };
                 el.child(
-                    Button::new(label)
-                        .id("gp_st_refresh_btn")
-                        .tone(ButtonTone::Secondary)
-                        .size(ButtonSize::Sm)
-                        .disabled(refreshing)
-                        .icon(
-                            svg()
-                                .path("icons/refresh.svg")
-                                .size(t.scale.icon_sm())
-                                .text_color(t.colors.text_primary),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.refresh_storage_summary_async(cx);
-                        })),
+                    self.focus_button_wrap(&SettingsRow::StorageRefresh, &t, cx)
+                        .id("gp_st_refresh_focus_wrap")
+                        .on_prepaint({
+                            let bounds_map = Rc::clone(&self.focus_bounds);
+                            move |info, _, _| {
+                                record_focus_bounds(
+                                    &bounds_map,
+                                    SettingsRow::StorageRefresh,
+                                    info.bounds,
+                                );
+                            }
+                        })
+                        .child(
+                            Button::new(label)
+                                .id("gp_st_refresh_btn")
+                                .tone(ButtonTone::Secondary)
+                                .size(ButtonSize::Sm)
+                                .disabled(refreshing)
+                                .icon(
+                                    svg()
+                                        .path("icons/refresh.svg")
+                                        .size(t.scale.icon_sm())
+                                        .text_color(t.colors.text_primary),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_storage_summary_async(cx);
+                                })),
+                        ),
                 )
             });
 
@@ -3555,6 +3583,9 @@ impl Render for SettingsPanel {
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
             .p(t.scale.space_lg())
+            .when(self.active_category == SettingsCategory::Storage, |el| {
+                el.pb(t.scale.pixels(120.0))
+            })
             .flex()
             .flex_col()
             .gap(t.scale.space_md())

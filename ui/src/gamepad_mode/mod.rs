@@ -1170,6 +1170,59 @@ impl GamepadShell {
         }
     }
 
+    /// Opens an installed game's Detail View directly on its settings tab (`Launch` for catalog
+    /// games, `LocalRuntime` for local games) and closes any active drawers/overlays.
+    pub fn open_settings_for_install(&mut self, install_id: &str, cx: &mut Context<Self>) {
+        self.reset_overlays(cx);
+        let cards = build_card_refs(self.library.read(cx));
+        let Some(idx) = cards
+            .iter()
+            .position(|c| matches!(c, GamepadCardRef::Installed(id) if id == install_id))
+        else {
+            return;
+        };
+        let (is_installed, is_local_game) = self
+            .library
+            .read(cx)
+            .installs
+            .iter()
+            .find(|i| i.id == install_id)
+            .map(|i| (i.is_local_game || i.installed_version != "0.0.0", i.is_local_game))
+            .unwrap_or((false, false));
+
+        let prev = self.controller.focused_index();
+        self.controller.set_focused_index(idx, cards.len());
+        self.note_focus_changed(prev, idx);
+
+        let card = GamepadCardRef::Installed(install_id.to_string());
+        if self.controller.surface() != GamepadSurface::Detail {
+            let res = self.controller.enter_detail_for(cards.len(), is_installed);
+            self.play_sfx(res.sfx);
+            self.open_detail_for_card(&card, cx);
+        } else {
+            self.opened_target = Some(card.clone());
+            self.sync_selected_card(&card, cx);
+            self.controller.set_opened_is_installed(is_installed);
+        }
+
+        let target_tab = if is_local_game {
+            GamepadDetailTab::LocalRuntime
+        } else {
+            GamepadDetailTab::Launch
+        };
+        let modal_tab = if is_local_game {
+            GameSettingTab::LocalRuntime
+        } else {
+            GameSettingTab::Launch
+        };
+        self.controller.set_detail_tab(target_tab);
+        self.detail_focus = DetailFocusZone::Tab(target_tab);
+        self.game_settings_modal.update(cx, |modal, cx| {
+            modal.sync_for_install(install_id, modal_tab, cx);
+        });
+        cx.notify();
+    }
+
     fn open_detail_for_card(&mut self, card: &GamepadCardRef, cx: &mut Context<Self>) {
         self.prev_focused_index = self.controller.focused_index();
         self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);

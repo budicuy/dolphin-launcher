@@ -257,19 +257,6 @@ impl RootShell {
                 cx,
             );
             hud.set_mode_layout(displayed_gamepad_mode, cx);
-            let nav_for_game_settings = navigation.clone();
-            hud.set_on_open_game_settings(
-                std::rc::Rc::new(move |install_id, cx| {
-                    NavigationEntity::update_and_notify(&nav_for_game_settings, cx, |nav| {
-                        nav.dismiss_top_layer();
-                        nav.open_popup(ActivePopup::GameSettings {
-                            install_id,
-                            initial_tab: dolphin_domain::GameSettingTab::Launch,
-                        });
-                    });
-                }),
-                cx,
-            );
             hud
         });
         cx.observe(&global_hud, |_, _, cx| cx.notify()).detach();
@@ -376,6 +363,49 @@ impl RootShell {
             shell.set_classic_restore_focus(focus_handle.clone());
             shell
         });
+
+        {
+            let nav_for_game_settings = navigation.clone();
+            let sess_for_game_settings = session.clone();
+            let lib_for_game_settings = library.clone();
+            let shell_for_game_settings = gamepad_shell.clone();
+            global_hud.update(cx, |hud, cx| {
+                hud.set_on_open_game_settings(
+                    std::rc::Rc::new(move |install_id, cx| {
+                        let in_gamepad_mode =
+                            sess_for_game_settings.read(cx).global_settings.gamepad_mode_ui;
+                        if in_gamepad_mode {
+                            NavigationEntity::update_and_notify(&nav_for_game_settings, cx, |nav| {
+                                nav.dismiss_top_layer();
+                            });
+                            shell_for_game_settings.update(cx, |shell, cx| {
+                                shell.open_settings_for_install(&install_id, cx);
+                            });
+                        } else {
+                            let is_local_game = lib_for_game_settings
+                                .read(cx)
+                                .installs
+                                .iter()
+                                .find(|i| i.id == install_id)
+                                .is_some_and(|i| i.is_local_game);
+                            let initial_tab = if is_local_game {
+                                dolphin_domain::GameSettingTab::LocalRuntime
+                            } else {
+                                dolphin_domain::GameSettingTab::Launch
+                            };
+                            NavigationEntity::update_and_notify(&nav_for_game_settings, cx, |nav| {
+                                nav.dismiss_top_layer();
+                                nav.open_popup(ActivePopup::GameSettings {
+                                    install_id,
+                                    initial_tab,
+                                });
+                            });
+                        }
+                    }),
+                    cx,
+                );
+            });
+        }
 
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();

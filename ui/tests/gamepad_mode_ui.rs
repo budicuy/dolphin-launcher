@@ -1697,7 +1697,7 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                         assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
 
-                        // Navigate Down 2x to SettingsCategory::Storage (merged Prefixes)
+                        // Navigate Down 2x to SettingsCategory::Storage
                         for _ in 0..2 {
                             assert!(shell.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
@@ -1711,15 +1711,18 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                             assert_eq!(
                                 panel.focus_rows(app),
                                 vec![
-                                    SettingsRow::DefaultInstallDir,
-                                    SettingsRow::DefaultPrefixDir,
-                                    SettingsRow::OpenGamePrefix("genshin".to_string()),
-                                    SettingsRow::DeleteGamePrefix("genshin".to_string()),
+                                    SettingsRow::StorageRefresh,
+                                    SettingsRow::StorageGamesCard,
+                                    SettingsRow::StorageGamesChangeDir,
+                                    SettingsRow::StoragePrefixesCard,
+                                    SettingsRow::StoragePrefixesChangeDir,
+                                    SettingsRow::StorageGameRow("genshin".to_string()),
+                                    SettingsRow::StorageGameRow("hsr".to_string()),
                                 ]
                             );
                         }
 
-                        // Enter Content, move down to DeleteGamePrefix, and trigger inline delete confirmation
+                        // Enter Content, move to Prefixes card (Down x3), activate it, then open row menu -> Delete
                         assert!(shell.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
                             win,
@@ -1736,6 +1739,24 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                             shell.settings_panel().read(app).active_zone(),
                             SettingsFocusZone::Content
                         );
+                        // Activate StoragePrefixesCard
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        // Down x2: StoragePrefixesChangeDir -> StoragePrefixRow("genshin")
+                        for _ in 0..2 {
+                            assert!(shell.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                win,
+                                app
+                            ));
+                        }
+                        // Open row dropdown
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        // Select Delete Prefix (index 1) and confirm
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            win,
+                            app
+                        ));
                         assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
                         assert!(shell.settings_panel().read(app).has_inline_confirmation());
 
@@ -2678,6 +2699,92 @@ fn gamepad_mode_compatibility_hud_preview_lightbox_closes_on_back_without_exitin
                     "Closing lightbox with Back must NOT collapse Detail back to Home"
                 );
 
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn gamepad_shell_open_settings_for_install_opens_launch_or_local_runtime_tab() {
+    use dolphin_domain::InstallCard;
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+            let shell_window = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    let catalog_card = InstallCard {
+                        id: "genshin".to_string(),
+                        game_id: "genshin".to_string(),
+                        display_name: "Genshin Impact".to_string(),
+                        icon_path: None,
+                        background_image_path: None,
+                        installed_version: "5.0.0".to_string(),
+                        latest_version: "5.0.0".to_string(),
+                        sort_order: 0,
+                        is_local_game: false,
+                        has_custom_background: false,
+                        last_played_at: None,
+                    };
+                    let local_card = InstallCard {
+                        id: "local-demo".to_string(),
+                        game_id: "local-demo".to_string(),
+                        display_name: "Local Demo".to_string(),
+                        icon_path: None,
+                        background_image_path: None,
+                        installed_version: "1.0.0".to_string(),
+                        latest_version: "1.0.0".to_string(),
+                        sort_order: 1,
+                        is_local_game: true,
+                        has_custom_background: false,
+                        last_played_at: None,
+                    };
+                    lib.installs = vec![catalog_card, local_card];
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| {
+                    let mut sess = SessionEntity::default();
+                    sess.global_settings.setup_completed = true;
+                    sess.global_settings.gamepad_mode_ui = true;
+                    sess
+                });
+
+                cx.open_window(WindowOptions::default(), move |_window, cx| {
+                    cx.new(|cx| {
+                        GamepadShell::new(
+                            Arc::clone(&backend),
+                            navigation,
+                            library,
+                            queue,
+                            session,
+                            Arc::new(UiSfxEngine::noop()),
+                            cx,
+                        )
+                    })
+                })
+                .expect("headless GamepadShell window opens")
+            });
+
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, _win, app| {
+                        shell.open_settings_for_install("genshin", app);
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Launch);
+
+                        shell.open_settings_for_install("local-demo", app);
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::LocalRuntime);
+                    })
+                    .unwrap();
                 cx.quit();
             });
         })

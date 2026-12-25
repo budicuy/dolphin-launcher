@@ -484,13 +484,16 @@
                         ));
                         assert_eq!(panel.active_category(), SettingsCategory::DolphinHud);
 
-                        // Storage always has the two default folder rows even with no prefixes
+                        // Storage starts with Refresh + both hero cards + Change buttons
                         panel.select_category(SettingsCategory::Storage, cx);
                         assert_eq!(
                             panel.focus_rows(cx),
                             vec![
-                                SettingsRow::DefaultInstallDir,
-                                SettingsRow::DefaultPrefixDir,
+                                SettingsRow::StorageRefresh,
+                                SettingsRow::StorageGamesCard,
+                                SettingsRow::StorageGamesChangeDir,
+                                SettingsRow::StoragePrefixesCard,
+                                SettingsRow::StoragePrefixesChangeDir,
                             ]
                         );
                     })
@@ -554,7 +557,7 @@
                         assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
                         assert!(!panel.is_capturing_back(cx));
 
-                        // Navigate to Storage (merged Prefixes), enter Content, trigger inline confirmation
+                        // Navigate to Storage, switch to Prefixes card, open prefix dropdown, trigger Delete
                         panel.select_category(SettingsCategory::Storage, cx);
                         assert_eq!(panel.active_category(), SettingsCategory::Storage);
                         panel.handle_gamepad_command(
@@ -563,14 +566,18 @@
                             cx,
                         );
                         assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
-                        // Step from DefaultInstallDir -> DefaultPrefixDir -> OpenGamePrefix -> DeleteGamePrefix
-                        for _ in 0..3 {
-                            panel.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Down),
-                                window,
-                                cx,
-                            );
-                        }
+                        // Activate StoragePrefixesCard
+                        panel.focused_row = Some(SettingsRow::StoragePrefixesCard);
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        // Focus prefix row, open dropdown, select Delete Prefix (index 1), confirm
+                        panel.focused_row = Some(SettingsRow::StoragePrefixRow("genshin".into()));
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert!(panel.is_capturing_back(cx));
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx,
+                        );
                         panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
                         assert!(panel.has_inline_confirmation());
                         assert!(panel.is_capturing_back(cx));
@@ -637,19 +644,23 @@
                 cx.update(|cx| {
                     let (win, _) =
                         open_test_panel(cx, backend, vec![game_pfx, legacy_shared], Vec::new());
-                    win.update(cx, |panel, _window, cx| {
+                    win.update(cx, |panel, window, cx| {
                         panel.select_category(SettingsCategory::Storage, cx);
                         assert_eq!(panel.active_category(), SettingsCategory::Storage);
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::StoragePrefixesCard);
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
                         let rows = panel.focus_rows(cx);
                         assert_eq!(
                             rows,
                             vec![
-                                SettingsRow::DefaultInstallDir,
-                                SettingsRow::DefaultPrefixDir,
-                                SettingsRow::OpenGamePrefix("genshin".into()),
-                                SettingsRow::DeleteGamePrefix("genshin".into()),
-                                SettingsRow::OpenLegacyPrefix("SHARED".into()),
-                                SettingsRow::DeleteLegacyPrefix("SHARED".into()),
+                                SettingsRow::StorageRefresh,
+                                SettingsRow::StorageGamesCard,
+                                SettingsRow::StorageGamesChangeDir,
+                                SettingsRow::StoragePrefixesCard,
+                                SettingsRow::StoragePrefixesChangeDir,
+                                SettingsRow::StoragePrefixRow("genshin".into()),
+                                SettingsRow::StorageLegacyPrefixRow("SHARED".into()),
                             ]
                         );
                     })
@@ -791,19 +802,16 @@
                     let (win, _) = open_test_panel(cx, backend, vec![game_pfx], Vec::new());
                     win.update(cx, |panel, window, cx| {
                         panel.select_category(SettingsCategory::Storage, cx);
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::StoragePrefixesCard);
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        panel.focused_row = Some(SettingsRow::StoragePrefixRow("genshin".into()));
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
                         panel.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Right),
+                            GamepadCommand::Navigate(Direction::Down),
                             window,
                             cx,
                         );
-                        // DefaultInstallDir -> DefaultPrefixDir -> OpenGamePrefix -> DeleteGamePrefix
-                        for _ in 0..3 {
-                            panel.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Down),
-                                window,
-                                cx,
-                            );
-                        }
                         panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
                         panel.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
@@ -2005,24 +2013,34 @@
                 cx.update(|cx| {
                     win.update(cx, |panel, window, cx| {
                         panel.select_category(SettingsCategory::Storage, cx);
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::StoragePrefixesCard);
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
                         assert_eq!(
                             panel.focus_rows(cx),
                             vec![
-                                SettingsRow::DefaultInstallDir,
-                                SettingsRow::DefaultPrefixDir,
-                                SettingsRow::OpenGamePrefix("genshin".into()),
-                                SettingsRow::DeleteGamePrefix("genshin".into()),
-                                SettingsRow::OpenLegacyPrefix("SHARED".into()),
-                                SettingsRow::DeleteLegacyPrefix("SHARED".into()),
+                                SettingsRow::StorageRefresh,
+                                SettingsRow::StorageGamesCard,
+                                SettingsRow::StorageGamesChangeDir,
+                                SettingsRow::StoragePrefixesCard,
+                                SettingsRow::StoragePrefixesChangeDir,
+                                SettingsRow::StoragePrefixRow("genshin".into()),
+                                SettingsRow::StorageLegacyPrefixRow("SHARED".into()),
                             ]
                         );
 
-                        panel.active_zone = SettingsFocusZone::Content;
                         for row in [
-                            SettingsRow::OpenGamePrefix("genshin".into()),
-                            SettingsRow::OpenLegacyPrefix("SHARED".into()),
+                            SettingsRow::StoragePrefixRow("genshin".into()),
+                            SettingsRow::StorageLegacyPrefixRow("SHARED".into()),
                         ] {
                             panel.focused_row = Some(row);
+                            // Confirm #1 opens row dropdown (index 0 = Open Prefix Folder)
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Confirm,
+                                window,
+                                cx
+                            ));
+                            // Confirm #2 executes Open Prefix Folder
                             assert!(panel.handle_gamepad_command(
                                 GamepadCommand::Confirm,
                                 window,
@@ -2698,4 +2716,110 @@ fn storage_split_size_value_unit_splits_formatted_bytes() {
     let (num2, unit2) = storage::split_size_value_unit(556 * 1024 * 1024 * 1024);
     assert_eq!(unit2, "GB");
     assert!(num2.starts_with("556"));
+}
+
+#[test]
+fn storage_menu_flips_upward_for_last_two_rows_on_longer_lists() {
+    assert!(!storage::should_open_menu_upward(0, 1));
+    assert!(!storage::should_open_menu_upward(1, 2));
+    assert!(!storage::should_open_menu_upward(0, 3));
+    assert!(storage::should_open_menu_upward(1, 3));
+    assert!(storage::should_open_menu_upward(2, 3));
+    assert!(!storage::should_open_menu_upward(7, 10));
+    assert!(storage::should_open_menu_upward(8, 10));
+    assert!(storage::should_open_menu_upward(9, 10));
+}
+
+#[test]
+fn storage_dropdown_captures_back_steps_items_and_executes_confirm() {
+    let backend = Arc::new(MockSettingsBackend::new());
+    let card = InstallCard {
+        id: "genshin".into(),
+        game_id: "genshin".into(),
+        display_name: "Genshin Impact".into(),
+        icon_path: None,
+        background_image_path: None,
+        installed_version: "5.0.0".into(),
+        latest_version: "5.0.0".into(),
+        sort_order: 0,
+        is_local_game: false,
+        has_custom_background: false,
+        last_played_at: None,
+    };
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let (win, _) = cx.update(|cx| open_test_panel(cx, backend, Vec::new(), vec![card]));
+            cx.update(|cx| {
+                win.update(cx, |panel, window, cx| {
+                    panel.select_category(SettingsCategory::Storage, cx);
+                    panel.active_zone = SettingsFocusZone::Content;
+                    panel.focused_row = Some(SettingsRow::StorageGameRow("genshin".into()));
+
+                    // Open dropdown
+                    assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                    assert!(panel.is_capturing_back(cx));
+                    assert_eq!(panel.storage_menu_index, 0);
+
+                    // Down moves to next item (Uninstall Game since no callback wired in test panel)
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Down),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(panel.storage_menu_index, 1);
+
+                    // Up moves back to Open Game Folder
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Up),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(panel.storage_menu_index, 0);
+
+                    // Back closes only dropdown and keeps focus in Content
+                    assert!(panel.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                    assert!(panel.storage_open_row_menu.is_none());
+                    assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+
+                    // Reopen, move to Uninstall, confirm -> opens inline uninstall confirmation
+                    assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Down),
+                        window,
+                        cx
+                    ));
+                    assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                    assert!(panel.has_inline_confirmation());
+                    assert!(panel.is_capturing_back(cx));
+
+                    // Up/Down trapped, Left/Right toggle Cancel(0) <-> Confirm(1), Back cancels
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Down),
+                        window,
+                        cx
+                    ));
+                    assert!(panel.has_inline_confirmation());
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Right),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(panel.inline_prompt_choice, 1);
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Left),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(panel.inline_prompt_choice, 0);
+                    assert!(panel.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                    assert!(!panel.has_inline_confirmation());
+                    assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                })
+                .unwrap();
+                cx.quit();
+            });
+        })
+        .detach();
+    });
 }

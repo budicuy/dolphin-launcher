@@ -134,6 +134,13 @@ pub(super) fn build_prefix_breakdown(
     (total, segments)
 }
 
+/// Returns `true` when a Storage row `⋯` dropdown should flip upward to avoid bottom clipping.
+/// Leaves short 1–2 row lists opening downward (backed by generous bottom scroll padding)
+/// and flips the last 2 rows upward on lists with 3 or more rows.
+pub(super) fn should_open_menu_upward(row_index: usize, total_rows: usize) -> bool {
+    total_rows >= 3 && row_index + 2 >= total_rows
+}
+
 fn short_legend_label(label: &str) -> String {
     let mut chars = label.chars();
     let preview: String = chars.by_ref().take(15).collect();
@@ -144,7 +151,225 @@ fn short_legend_label(label: &str) -> String {
     }
 }
 
+pub(super) fn effective_game_summaries_static(
+    stored: &[InstallStorageSummary],
+    backend: &dyn LauncherBackend,
+    library: &LibraryEntity,
+) -> Vec<InstallStorageSummary> {
+    if !stored.is_empty() {
+        return stored.to_vec();
+    }
+    let cached = backend.cached_storage_summary();
+    if !cached.is_empty() {
+        return cached;
+    }
+    let installs = &library.installs;
+    let active_details = library.active_details();
+    let mut fallback: Vec<InstallStorageSummary> = installs
+        .iter()
+        .map(|c| {
+            let (install_path, size_bytes) = active_details
+                .filter(|d| d.id == c.id)
+                .map(|d| (d.install_path.clone(), d.installed_size_bytes))
+                .unwrap_or_default();
+            InstallStorageSummary {
+                install_id: c.id.clone(),
+                display_name: c.display_name.clone(),
+                install_path,
+                size_bytes,
+                is_local_game: c.is_local_game,
+            }
+        })
+        .collect();
+    fallback.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+    });
+    fallback
+}
+
 impl SettingsPanel {
+    pub(super) fn storage_focus_rows(&self, cx: &App) -> Vec<SettingsRow> {
+        let mut rows = vec![
+            SettingsRow::StorageRefresh,
+            SettingsRow::StorageGamesCard,
+            SettingsRow::StorageGamesChangeDir,
+            SettingsRow::StoragePrefixesCard,
+            SettingsRow::StoragePrefixesChangeDir,
+        ];
+        match self.storage_active_tab {
+            StorageActiveTab::Games => {
+                for s in self.effective_game_summaries(cx) {
+                    rows.push(SettingsRow::StorageGameRow(s.install_id));
+                }
+            }
+            StorageActiveTab::Prefixes => {
+                let prefixes = &self.session.read(cx).prefixes;
+                for pfx in prefixes {
+                    if !pfx.is_legacy {
+                        rows.push(SettingsRow::StoragePrefixRow(pfx.name.clone()));
+                    }
+                }
+                for pfx in prefixes {
+                    if pfx.is_legacy {
+                        rows.push(SettingsRow::StorageLegacyPrefixRow(pfx.name.clone()));
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    pub(super) fn storage_game_menu_items(
+        &self,
+        summary: &InstallStorageSummary,
+        cx: &App,
+    ) -> Vec<RowMenuItem> {
+        let open_path = summary.install_path.clone();
+        let settings_id = summary.install_id.clone();
+        let uninstall_id = summary.install_id.clone();
+        let is_local = summary.is_local_game;
+
+        let mut menu_items: Vec<RowMenuItem> = vec![(
+            "icons/folder.svg",
+            cx.tr("settings.storage_open_game_folder"),
+            false,
+            Rc::new(move |this, cx| {
+                if !open_path.trim().is_empty() {
+                    this.open_external_dir(open_path.clone(), cx);
+                }
+            }),
+        )];
+
+        if self.on_open_game_settings.is_some() {
+            menu_items.push((
+                "icons/settings.svg",
+                cx.tr("settings.storage_game_settings"),
+                false,
+                Rc::new(move |this, cx| {
+                    if let Some(cb) = this.on_open_game_settings.clone() {
+                        cb(settings_id.clone(), cx);
+                    }
+                }),
+            ));
+        }
+
+        menu_items.push((
+            "icons/trash.svg",
+            if is_local {
+                cx.tr("settings.storage_remove_local_game")
+            } else {
+                cx.tr("settings.storage_uninstall_game")
+            },
+            true,
+            Rc::new(move |this, _cx| {
+                this.state.clear_all_delete_prompts();
+                this.storage_confirm_uninstall_id = Some(uninstall_id.clone());
+                this.inline_prompt_choice = 0;
+                this.pending_scroll_to_focus = true;
+            }),
+        ));
+
+        menu_items
+    }
+
+    pub(super) fn storage_prefix_menu_items(
+        &self,
+        pfx: &PrefixEntryInfo,
+        cx: &App,
+    ) -> Vec<RowMenuItem> {
+        let open_path = pfx.path.clone();
+        let pfx_clone = pfx.clone();
+        vec![
+            (
+                "icons/folder.svg",
+                cx.tr("settings.storage_open_prefix_folder"),
+                false,
+                Rc::new(move |this, cx| {
+                    this.open_external_dir(open_path.clone(), cx);
+                }),
+            ),
+            (
+                "icons/trash.svg",
+                cx.tr("settings.storage_delete_prefix"),
+                true,
+                Rc::new(move |this, _cx| {
+                    this.storage_confirm_uninstall_id = None;
+                    this.state.request_delete_prefix(pfx_clone.clone());
+                    this.inline_prompt_choice = 0;
+                    this.pending_scroll_to_focus = true;
+                }),
+            ),
+        ]
+    }
+
+    fn storage_menu_items_for_key(&self, menu_key: &str, cx: &App) -> Vec<RowMenuItem> {
+        if let Some(install_id) = menu_key.strip_prefix("game_") {
+            self.effective_game_summaries(cx)
+                .into_iter()
+                .find(|s| s.install_id == install_id)
+                .map(|s| self.storage_game_menu_items(&s, cx))
+                .unwrap_or_default()
+        } else if let Some(prefix_name) = menu_key.strip_prefix("pfx_") {
+            self.session
+                .read(cx)
+                .prefixes
+                .iter()
+                .find(|p| p.name == prefix_name)
+                .cloned()
+                .map(|p| self.storage_prefix_menu_items(&p, cx))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(super) fn handle_storage_dropdown_gamepad(
+        &mut self,
+        cmd: GamepadCommand,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(menu_key) = self.storage_open_row_menu.clone() else {
+            return false;
+        };
+        let items = self.storage_menu_items_for_key(&menu_key, cx);
+        if items.is_empty() {
+            self.storage_open_row_menu = None;
+            self.storage_menu_index = 0;
+            return false;
+        }
+        let count = items.len();
+        match cmd {
+            GamepadCommand::Navigate(Direction::Up) => {
+                self.storage_menu_index = (self.storage_menu_index + count - 1) % count;
+                cx.notify();
+                true
+            }
+            GamepadCommand::Navigate(Direction::Down) => {
+                self.storage_menu_index = (self.storage_menu_index + 1) % count;
+                cx.notify();
+                true
+            }
+            GamepadCommand::Navigate(Direction::Left | Direction::Right) => true,
+            GamepadCommand::Confirm => {
+                let idx = self.storage_menu_index.min(count - 1);
+                self.storage_open_row_menu = None;
+                self.storage_menu_index = 0;
+                (items[idx].3)(self, cx);
+                cx.notify();
+                true
+            }
+            GamepadCommand::Back => {
+                self.storage_open_row_menu = None;
+                self.storage_menu_index = 0;
+                cx.notify();
+                true
+            }
+            _ => true,
+        }
+    }
+
     pub(super) fn refresh_storage_summary_async(&mut self, cx: &mut Context<Self>) {
         if self.storage_summaries.is_empty() {
             let cached = self.backend.cached_storage_summary();
@@ -199,37 +424,11 @@ impl SettingsPanel {
     }
 
     fn effective_game_summaries(&self, cx: &App) -> Vec<InstallStorageSummary> {
-        if !self.storage_summaries.is_empty() {
-            return self.storage_summaries.clone();
-        }
-        let cached = self.backend.cached_storage_summary();
-        if !cached.is_empty() {
-            return cached;
-        }
-        let installs = &self.library.read(cx).installs;
-        let active_details = self.library.read(cx).active_details();
-        let mut fallback: Vec<InstallStorageSummary> = installs
-            .iter()
-            .map(|c| {
-                let (install_path, size_bytes) = active_details
-                    .filter(|d| d.id == c.id)
-                    .map(|d| (d.install_path.clone(), d.installed_size_bytes))
-                    .unwrap_or_default();
-                InstallStorageSummary {
-                    install_id: c.id.clone(),
-                    display_name: c.display_name.clone(),
-                    install_path,
-                    size_bytes,
-                    is_local_game: c.is_local_game,
-                }
-            })
-            .collect();
-        fallback.sort_by(|a, b| {
-            b.size_bytes
-                .cmp(&a.size_bytes)
-                .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
-        });
-        fallback
+        effective_game_summaries_static(
+            &self.storage_summaries,
+            self.backend.as_ref(),
+            self.library.read(cx),
+        )
     }
 
     fn render_icon_stack(
@@ -371,8 +570,22 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = self.storage_active_tab == target_tab;
+        let card_row = if is_install_dir {
+            SettingsRow::StorageGamesCard
+        } else {
+            SettingsRow::StoragePrefixesCard
+        };
+        let change_row = if is_install_dir {
+            SettingsRow::StorageGamesChangeDir
+        } else {
+            SettingsRow::StoragePrefixesChangeDir
+        };
+        let card_focused = self.is_row_focused(&card_row, cx);
+        let bounds_map = Rc::clone(&self.focus_bounds);
         let (size_num, size_unit) = split_size_value_unit(total_bytes);
-        let border_col = if active {
+        let border_col = if card_focused {
+            t.colors.border_focus
+        } else if active {
             accent_hex.opacity(0.78)
         } else {
             t.colors.border_subtle
@@ -383,7 +596,7 @@ impl SettingsPanel {
             t.colors.bg_surface
         };
 
-        div()
+        let mut card = div()
             .id(card_id)
             .relative()
             .overflow_hidden()
@@ -393,11 +606,13 @@ impl SettingsPanel {
             .p(t.scale.pixels(12.0))
             .rounded(t.radius.lg)
             .bg(bg_col)
-            .border_1()
+            .border_2()
             .border_color(border_col)
             .cursor_pointer()
             .hover(|s| {
-                s.border_color(if active {
+                s.border_color(if card_focused {
+                    t.colors.border_focus
+                } else if active {
                     accent_hex.opacity(0.9)
                 } else {
                     t.colors.border_divider
@@ -406,13 +621,22 @@ impl SettingsPanel {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.storage_active_tab = target_tab;
                 this.storage_open_row_menu = None;
+                this.storage_menu_index = 0;
                 this.storage_confirm_uninstall_id = None;
                 this.state.clear_all_delete_prompts();
                 cx.notify();
             }))
+            .on_prepaint(move |info, _, _| {
+                record_focus_bounds(&bounds_map, card_row.clone(), info.bounds);
+            })
             .flex()
             .flex_col()
-            .gap(t.scale.pixels(10.0))
+            .gap(t.scale.pixels(10.0));
+        if card_focused {
+            card = card.shadow(focus_glow_shadow(t));
+        }
+
+        card
             // Faint corner watermark
             .child(
                 div()
@@ -559,8 +783,16 @@ impl SettingsPanel {
                             ),
                     )
                     .child(
-                        div()
+                        self.focus_button_wrap(&change_row, t, cx)
+                            .id(SharedString::from(format!("{change_btn_id}_focus_wrap")))
                             .flex_shrink_0()
+                            .on_prepaint({
+                                let bounds_map = Rc::clone(&self.focus_bounds);
+                                let r = change_row.clone();
+                                move |info, _, _| {
+                                    record_focus_bounds(&bounds_map, r.clone(), info.bounds);
+                                }
+                            })
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
@@ -583,6 +815,7 @@ impl SettingsPanel {
         &self,
         menu_key: String,
         button_id: String,
+        open_upward: bool,
         items: Vec<RowMenuItem>,
         t: &DesignTokens,
         cx: &mut Context<Self>,
@@ -613,8 +846,10 @@ impl SettingsPanel {
                     cx.stop_propagation();
                     if this.storage_open_row_menu.as_deref() == Some(menu_key_toggle.as_str()) {
                         this.storage_open_row_menu = None;
+                        this.storage_menu_index = 0;
                     } else {
                         this.storage_open_row_menu = Some(menu_key_toggle.clone());
+                        this.storage_menu_index = 0;
                     }
                     cx.notify();
                 })),
@@ -624,7 +859,8 @@ impl SettingsPanel {
             let mut popup = div()
                 .absolute()
                 .right_0()
-                .top(t.scale.pixels(32.0))
+                .when(open_upward, |el| el.bottom(t.scale.pixels(32.0)))
+                .when(!open_upward, |el| el.top(t.scale.pixels(32.0)))
                 .w(t.scale.pixels(196.0))
                 .p(t.scale.pixels(4.0))
                 .rounded(t.radius.md)
@@ -642,6 +878,16 @@ impl SettingsPanel {
                 } else {
                     t.colors.text_primary
                 };
+                let highlighted = idx == self.storage_menu_index && should_show_focus_ring(cx);
+                let base_bg = if highlighted {
+                    if is_danger {
+                        t.colors.danger.opacity(0.18)
+                    } else {
+                        t.colors.bg_surface
+                    }
+                } else {
+                    t.colors.transparent
+                };
                 popup = popup.child(
                     div()
                         .id(SharedString::from(format!("gp_st_mi_{menu_key}_{idx}")))
@@ -649,6 +895,13 @@ impl SettingsPanel {
                         .px(t.scale.space_sm())
                         .py(t.scale.pixels(7.0))
                         .rounded(t.radius.sm)
+                        .bg(base_bg)
+                        .border_1()
+                        .border_color(if highlighted {
+                            t.colors.border_focus
+                        } else {
+                            t.colors.transparent
+                        })
                         .flex()
                         .flex_row()
                         .items_center()
@@ -664,6 +917,7 @@ impl SettingsPanel {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.storage_open_row_menu = None;
+                            this.storage_menu_index = 0;
                             action(this, cx);
                             cx.notify();
                         }))
@@ -751,72 +1005,44 @@ impl SettingsPanel {
                 .into_any_element();
         }
 
-        for summary in summaries {
+        let total_games = summaries.len();
+        for (row_idx, summary) in summaries.iter().enumerate() {
             let icon_path = installs
                 .iter()
                 .find(|c| c.id == summary.install_id)
                 .and_then(|c| c.icon_path.clone());
-            let open_path = summary.install_path.clone();
-            let settings_id = summary.install_id.clone();
-            let uninstall_id = summary.install_id.clone();
             let is_local = summary.is_local_game;
-
-            let open_label = cx.tr("settings.storage_open_game_folder");
-            let settings_label = cx.tr("settings.storage_game_settings");
-            let uninstall_label = if is_local {
-                cx.tr("settings.storage_remove_local_game")
-            } else {
-                cx.tr("settings.storage_uninstall_game")
-            };
-
-            let mut menu_items: Vec<RowMenuItem> = vec![(
-                "icons/folder.svg",
-                open_label,
-                false,
-                Rc::new(move |this, cx| {
-                    if !open_path.trim().is_empty() {
-                        this.open_external_dir(open_path.clone(), cx);
-                    }
-                }),
-            )];
-
-            if self.on_open_game_settings.is_some() {
-                menu_items.push((
-                    "icons/settings.svg",
-                    settings_label,
-                    false,
-                    Rc::new(move |this, cx| {
-                        if let Some(cb) = this.on_open_game_settings.clone() {
-                            cb(settings_id.clone(), cx);
-                        }
-                    }),
-                ));
-            }
-
-            menu_items.push((
-                "icons/trash.svg",
-                uninstall_label,
-                true,
-                Rc::new(move |this, _cx| {
-                    this.state.clear_all_delete_prompts();
-                    this.storage_confirm_uninstall_id = Some(uninstall_id.clone());
-                }),
-            ));
+            let menu_items = self.storage_game_menu_items(summary, cx);
+            let row_id = SettingsRow::StorageGameRow(summary.install_id.clone());
+            let row_focused = self.is_row_focused(&row_id, cx);
+            let row_bounds_map = Rc::clone(&self.focus_bounds);
 
             let row_key = format!("game_{}", summary.install_id);
+            let mut row_el = div()
+                .id(SharedString::from(format!("gp_st_game_row_{}", summary.install_id)))
+                .w_full()
+                .p(t.scale.space_sm())
+                .rounded(t.radius.md)
+                .bg(t.colors.bg_surface_elevated.opacity(0.45))
+                .border_2()
+                .border_color(if row_focused {
+                    t.colors.border_focus
+                } else {
+                    t.colors.border_subtle
+                })
+                .on_prepaint(move |info, _, _| {
+                    record_focus_bounds(&row_bounds_map, row_id.clone(), info.bounds);
+                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_sm());
+            if row_focused {
+                row_el = row_el.shadow(focus_glow_shadow(t));
+            }
             panel = panel.child(
-                div()
-                    .w_full()
-                    .p(t.scale.space_sm())
-                    .rounded(t.radius.md)
-                    .bg(t.colors.bg_surface_elevated.opacity(0.45))
-                    .border_1()
-                    .border_color(t.colors.border_subtle)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_sm())
+                row_el
                     .child(
                         div()
                             .flex_1()
@@ -873,6 +1099,7 @@ impl SettingsPanel {
                             .child(self.render_row_menu_button(
                                 row_key,
                                 format!("gp_st_game_menu_{}", summary.install_id),
+                                should_open_menu_upward(row_idx, total_games),
                                 menu_items,
                                 t,
                                 cx,
@@ -931,33 +1158,62 @@ impl SettingsPanel {
                                 .items_center()
                                 .gap(t.scale.space_xs())
                                 .child(
-                                    Button::new(cx.tr("common.cancel"))
-                                        .id(format!(
-                                            "gp_st_cancel_uninstall_{}",
-                                            summary.install_id
-                                        ))
-                                        .tone(ButtonTone::Secondary)
-                                        .size(ButtonSize::Sm)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.storage_confirm_uninstall_id = None;
-                                            cx.notify();
-                                        })),
+                                    div()
+                                        .rounded(t.radius.sm)
+                                        .border_2()
+                                        .border_color(
+                                            if should_show_focus_ring(cx)
+                                                && self.inline_prompt_choice == 0
+                                            {
+                                                t.colors.border_focus
+                                            } else {
+                                                t.colors.transparent
+                                            },
+                                        )
+                                        .child(
+                                            Button::new(cx.tr("common.cancel"))
+                                                .id(format!(
+                                                    "gp_st_cancel_uninstall_{}",
+                                                    summary.install_id
+                                                ))
+                                                .tone(ButtonTone::Secondary)
+                                                .size(ButtonSize::Sm)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.storage_confirm_uninstall_id = None;
+                                                    this.inline_prompt_choice = 0;
+                                                    cx.notify();
+                                                })),
+                                        ),
                                 )
                                 .child(
-                                    Button::new(confirm_label)
-                                        .id(format!(
-                                            "gp_st_exec_uninstall_{}",
-                                            summary.install_id
-                                        ))
-                                        .tone(ButtonTone::Danger)
-                                        .size(ButtonSize::Sm)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.execute_storage_uninstall(
-                                                confirm_id.clone(),
-                                                is_local,
-                                                cx,
-                                            );
-                                        })),
+                                    div()
+                                        .rounded(t.radius.sm)
+                                        .border_2()
+                                        .border_color(
+                                            if should_show_focus_ring(cx)
+                                                && self.inline_prompt_choice == 1
+                                            {
+                                                t.colors.border_focus
+                                            } else {
+                                                t.colors.transparent
+                                            },
+                                        )
+                                        .child(
+                                            Button::new(confirm_label)
+                                                .id(format!(
+                                                    "gp_st_exec_uninstall_{}",
+                                                    summary.install_id
+                                                ))
+                                                .tone(ButtonTone::Danger)
+                                                .size(ButtonSize::Sm)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.execute_storage_uninstall(
+                                                        confirm_id.clone(),
+                                                        is_local,
+                                                        cx,
+                                                    );
+                                                })),
+                                        ),
                                 ),
                         ),
                 );
@@ -1035,14 +1291,15 @@ impl SettingsPanel {
                 .into_any_element();
         }
 
+        let total_prefixes = active_prefixes.len() + legacy_prefixes.len();
         let mut prefix_els: Vec<AnyElement> = Vec::new();
         let append_prefix_rows = |out: &mut Vec<AnyElement>,
                                   rows: &[&PrefixEntryInfo],
+                                  base_index: usize,
                                   is_legacy_group: bool,
                                   cx: &mut Context<Self>| {
-            for pfx in rows {
-                let pfx_clone = (*pfx).clone();
-                let open_path = pfx.path.clone();
+            for (local_idx, pfx) in rows.iter().enumerate() {
+                let open_upward = should_open_menu_upward(base_index + local_idx, total_prefixes);
                 let matched_install = pfx
                     .used_by_install_ids
                     .first()
@@ -1051,28 +1308,14 @@ impl SettingsPanel {
                     .map(|c| c.display_name.clone())
                     .unwrap_or_else(|| pfx.name.clone());
                 let icon_path = matched_install.and_then(|c| c.icon_path.clone());
-
-                let open_label = cx.tr("settings.storage_open_prefix_folder");
-                let delete_label = cx.tr("settings.storage_delete_prefix");
-                let menu_items: Vec<RowMenuItem> = vec![
-                    (
-                        "icons/folder.svg",
-                        open_label,
-                        false,
-                        Rc::new(move |this, cx| {
-                            this.open_external_dir(open_path.clone(), cx);
-                        }),
-                    ),
-                    (
-                        "icons/trash.svg",
-                        delete_label,
-                        true,
-                        Rc::new(move |this, _cx| {
-                            this.storage_confirm_uninstall_id = None;
-                            this.state.request_delete_prefix(pfx_clone.clone());
-                        }),
-                    ),
-                ];
+                let menu_items = self.storage_prefix_menu_items(pfx, cx);
+                let row_id = if is_legacy_group {
+                    SettingsRow::StorageLegacyPrefixRow(pfx.name.clone())
+                } else {
+                    SettingsRow::StoragePrefixRow(pfx.name.clone())
+                };
+                let row_focused = self.is_row_focused(&row_id, cx);
+                let row_bounds_map = Rc::clone(&self.focus_bounds);
 
                 let leading_icon: AnyElement = if is_legacy_group {
                     div()
@@ -1104,19 +1347,31 @@ impl SettingsPanel {
                 };
 
                 let row_key = format!("pfx_{}", pfx.name);
+                let mut row_el = div()
+                    .id(SharedString::from(format!("gp_st_pfx_row_{}", pfx.name)))
+                    .w_full()
+                    .p(t.scale.space_sm())
+                    .rounded(t.radius.md)
+                    .bg(t.colors.bg_surface_elevated.opacity(0.45))
+                    .border_2()
+                    .border_color(if row_focused {
+                        t.colors.border_focus
+                    } else {
+                        t.colors.border_subtle
+                    })
+                    .on_prepaint(move |info, _, _| {
+                        record_focus_bounds(&row_bounds_map, row_id.clone(), info.bounds);
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm());
+                if row_focused {
+                    row_el = row_el.shadow(focus_glow_shadow(t));
+                }
                 out.push(
-                    div()
-                        .w_full()
-                        .p(t.scale.space_sm())
-                        .rounded(t.radius.md)
-                        .bg(t.colors.bg_surface_elevated.opacity(0.45))
-                        .border_1()
-                        .border_color(t.colors.border_subtle)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_sm())
+                    row_el
                         .child(
                             div()
                                 .flex_1()
@@ -1166,6 +1421,7 @@ impl SettingsPanel {
                                 .child(self.render_row_menu_button(
                                     row_key,
                                     format!("gp_st_pfx_menu_{}", pfx.name),
+                                    open_upward,
                                     menu_items,
                                     t,
                                     cx,
@@ -1194,7 +1450,7 @@ impl SettingsPanel {
             }
         };
 
-        append_prefix_rows(&mut prefix_els, &active_prefixes, false, cx);
+        append_prefix_rows(&mut prefix_els, &active_prefixes, 0, false, cx);
 
         if !legacy_prefixes.is_empty() {
             prefix_els.push(
@@ -1224,7 +1480,13 @@ impl SettingsPanel {
                     )
                     .into_any_element(),
             );
-            append_prefix_rows(&mut prefix_els, &legacy_prefixes, true, cx);
+            append_prefix_rows(
+                &mut prefix_els,
+                &legacy_prefixes,
+                active_prefixes.len(),
+                true,
+                cx,
+            );
         }
 
         for el in prefix_els {
