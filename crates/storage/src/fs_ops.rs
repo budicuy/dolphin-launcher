@@ -7,12 +7,54 @@ use std::path::{Component, Path, PathBuf};
 use dolphin_domain::BackendError;
 use walkdir::WalkDir;
 
+/// Resolves the directory containing `destination`, mapping bare filenames like
+/// `"config.json"` (whose `Path::parent()` returns `Some("")`) to `"."`.
+fn resolve_parent_dir(destination: &Path) -> &Path {
+    match destination.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+/// Flushes directory metadata after an atomic rename so the updated entry survives
+/// sudden power loss on POSIX filesystems. Ignores only OS error codes indicating that
+/// directory fsync is unsupported on the underlying filesystem.
+fn sync_parent_dir(parent: &Path) -> io::Result<()> {
+    let dir = match fs::File::open(parent) {
+        Ok(file) => file,
+        Err(err) if is_dir_sync_unsupported(&err) => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    match dir.sync_all() {
+        Ok(()) => Ok(()),
+        Err(err) if is_dir_sync_unsupported(&err) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn is_dir_sync_unsupported(err: &io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput | io::ErrorKind::ReadOnlyFilesystem
+    ) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Linux errno values for EINVAL (22), EROFS (30), EBADF (9), and ENOTSUP/EOPNOTSUPP (95).
+        // Kept as local constants so `dolphin-storage` stays free of an extra `libc` dependency.
+        matches!(err.raw_os_error(), Some(9 | 22 | 30 | 95))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// Atomically writes content to a file using the pattern:
-/// write to temp file in same directory -> sync_all() -> rename.
+/// write to temp file in same directory -> sync_all() -> rename -> sync parent directory.
 pub fn atomic_write_bytes(destination: &Path, content: &[u8]) -> io::Result<()> {
-    let parent = destination
-        .parent()
-        .unwrap_or_else(|| Path::new("."));
+    let parent = resolve_parent_dir(destination);
     fs::create_dir_all(parent)?;
 
     let mut temp_file = tempfile::NamedTempFile::new_in(parent)?;
@@ -24,6 +66,7 @@ pub fn atomic_write_bytes(destination: &Path, content: &[u8]) -> io::Result<()> 
         .persist(destination)
         .map_err(|err| err.error)?;
 
+    sync_parent_dir(parent)?;
     Ok(())
 }
 
@@ -254,5 +297,12 @@ mod tests {
                 "expected Validation error for '{invalid}'"
             );
         }
+    }
+
+    #[test]
+    fn resolve_parent_dir_handles_bare_and_nested_filenames() {
+        assert_eq!(resolve_parent_dir(Path::new("config.json")), Path::new("."));
+        assert_eq!(resolve_parent_dir(Path::new("/a/b/c.json")), Path::new("/a/b"));
+        assert_eq!(resolve_parent_dir(Path::new("dir/c.json")), Path::new("dir"));
     }
 }

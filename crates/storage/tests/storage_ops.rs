@@ -97,6 +97,16 @@ fn test_is_safe_user_subdir_for_removal() {
 }
 
 #[test]
+fn test_atomic_write_bytes_persists_and_overwrites() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let target = tmp.path().join("nested/config.json");
+    dolphin_storage::atomic_write_bytes(&target, b"first").expect("initial atomic write");
+    assert_eq!(std::fs::read(&target).unwrap(), b"first");
+    dolphin_storage::atomic_write_bytes(&target, b"second").expect("overwrite atomic write");
+    assert_eq!(std::fs::read(&target).unwrap(), b"second");
+}
+
+#[test]
 fn test_after_launch_persisted_migration_and_default() {
     let default_persisted = PersistedGlobalSettings::default();
     assert_eq!(
