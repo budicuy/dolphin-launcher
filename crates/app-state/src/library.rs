@@ -130,6 +130,9 @@ impl LibraryState {
             if let Some(details) = self.details.get_mut(&card.id) {
                 details.version = card.installed_version.clone();
                 details.latest_version = Some(card.latest_version.clone());
+                // Keep `version_synced` derived from the latest card version marker.
+                details.version_synced =
+                    dolphin_domain::is_version_synced(&card.installed_version);
             }
         }
         self.settings
@@ -343,6 +346,39 @@ mod tests {
         assert!(!lib.select_install_optimistic("unknown-id"));
         assert_eq!(lib.active_install_id.as_deref(), Some("i3"));
         assert_eq!(lib.selected_catalog_game_id, None);
+    }
+
+    #[test]
+    fn update_installs_recomputes_version_synced() {
+        let mut lib = LibraryState::default();
+        lib.details.insert(
+            "g1".into(),
+            InstallDetails {
+                id: "g1".into(),
+                game_id: "g1".into(),
+                display_name: "Game 1".into(),
+                version: "Local".into(),
+                latest_version: Some("1.2.3".into()),
+                icon_url: None,
+                background_image_path: None,
+                version_synced: false,
+                install_path: "/games/g1".into(),
+                installed_size_bytes: 100,
+                selected_optional_packages: Vec::new(),
+                is_local_game: false,
+                has_custom_background: false,
+            },
+        );
+
+        let mut synced = make_card("g1", "g1", 0, None);
+        synced.installed_version = "1.2.3".into();
+        lib.update_installs(vec![synced]);
+        assert!(lib.details.get("g1").unwrap().version_synced);
+
+        let mut local = make_card("g1", "g1", 0, None);
+        local.installed_version = "Local".into();
+        lib.update_installs(vec![local]);
+        assert!(!lib.details.get("g1").unwrap().version_synced);
     }
 
 }

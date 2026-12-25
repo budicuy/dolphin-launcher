@@ -1,4 +1,9 @@
 //! Background sync and disk cache management for remote `dolphin-proton` game rules.
+//!
+//! Intended flow: fetch compatibility rule defaults from `budicuy/dolphin-proton`'s
+//! `rules-dist/bundle.json` (with 15-minute ETag caching and compile-time embedded fallback),
+//! while always respecting explicit user overrides (`User > Rule`). See
+//! `dolphin_game_launcher::game_rules` for the full precedence and env-key contract.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,8 +40,8 @@ pub fn load_initial_game_rules_catalog(cache_dir: &Path) -> GameRulesCatalog {
         match GameRulesCatalog::from_bundle_json(&raw) {
             Ok(catalog) => return catalog,
             Err(err) => {
-                eprintln!(
-                    "[dolphin-launcher] cached game-rules.json invalid ({err}); using embedded fallback"
+                tracing::warn!(
+                    "cached game-rules.json invalid ({err}); using embedded fallback"
                 );
             }
         }
@@ -45,6 +50,9 @@ pub fn load_initial_game_rules_catalog(cache_dir: &Path) -> GameRulesCatalog {
 }
 
 /// Resolves the remote rules URL from `DOLPHIN_GAME_RULES_URL` or [`DEFAULT_GAME_RULES_URL`].
+///
+/// This env override is intentional for staging and local loopback tests. If scheme
+/// restriction is added later, keep `https://` and loopback `http://` allowed.
 pub fn resolve_game_rules_url() -> String {
     std::env::var("DOLPHIN_GAME_RULES_URL")
         .ok()
@@ -83,7 +91,7 @@ pub async fn sync_game_rules_from_url(inner: Arc<LinuxBackendInner>, url: &str) 
     let response = match req.send().await {
         Ok(resp) => resp,
         Err(err) => {
-            eprintln!("[dolphin-launcher] game rules fetch failed: {err}");
+            tracing::warn!("game rules fetch failed: {err}");
             return;
         }
     };
@@ -102,15 +110,15 @@ pub async fn sync_game_rules_from_url(inner: Arc<LinuxBackendInner>, url: &str) 
     }
 
     if !status.is_success() {
-        eprintln!("[dolphin-launcher] game rules fetch returned HTTP {status}");
+        tracing::warn!("game rules fetch returned HTTP {status}");
         return;
     }
 
     if let Some(len) = response.content_length()
         && len as usize > MAX_GAME_RULES_BUNDLE_BYTES
     {
-        eprintln!(
-            "[dolphin-launcher] game rules bundle exceeded {MAX_GAME_RULES_BUNDLE_BYTES} bytes (content-length {len})"
+        tracing::warn!(
+            "game rules bundle exceeded {MAX_GAME_RULES_BUNDLE_BYTES} bytes (content-length {len})"
         );
         return;
     }
@@ -124,7 +132,7 @@ pub async fn sync_game_rules_from_url(inner: Arc<LinuxBackendInner>, url: &str) 
     let bytes = match read_bounded_body(response, MAX_GAME_RULES_BUNDLE_BYTES).await {
         Ok(b) => b,
         Err(err) => {
-            eprintln!("[dolphin-launcher] game rules body read rejected: {err}");
+            tracing::warn!("game rules body read rejected: {err}");
             return;
         }
     };
@@ -132,7 +140,7 @@ pub async fn sync_game_rules_from_url(inner: Arc<LinuxBackendInner>, url: &str) 
     let raw = match std::str::from_utf8(&bytes) {
         Ok(s) => s,
         Err(err) => {
-            eprintln!("[dolphin-launcher] game rules bundle is not valid UTF-8: {err}");
+            tracing::warn!("game rules bundle is not valid UTF-8: {err}");
             return;
         }
     };
@@ -140,7 +148,7 @@ pub async fn sync_game_rules_from_url(inner: Arc<LinuxBackendInner>, url: &str) 
     let new_catalog = match GameRulesCatalog::from_bundle_json(raw) {
         Ok(cat) => cat,
         Err(err) => {
-            eprintln!("[dolphin-launcher] game rules bundle rejected: {err}");
+            tracing::warn!("game rules bundle rejected: {err}");
             return;
         }
     };
@@ -159,7 +167,7 @@ pub async fn sync_game_rules_from_url(inner: Arc<LinuxBackendInner>, url: &str) 
         .collect();
 
     if let Err(err) = dolphin_storage::atomic_write_bytes(&cache_path, &bytes) {
-        eprintln!("[dolphin-launcher] failed to persist game-rules.json: {err}");
+        tracing::warn!("failed to persist game-rules.json: {err}");
         return;
     }
 

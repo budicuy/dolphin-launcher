@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,9 +12,13 @@ const CARD_FOCAL_ZOOM: f32 = 1.15;
 const CARD_VERTICAL_CENTER: f32 = 0.40;
 
 /// In-memory cache of decoded GPU poster textures (`Arc<RenderImage>`) for 16:10 carousel cards.
+///
+/// Eviction uses deterministic FIFO insertion order via `order` rather than arbitrary
+/// `HashMap` iteration order so visible recently-loaded posters are not randomly churned.
 #[derive(Default)]
 pub struct PosterCache {
     handles: HashMap<String, CachedImageHandle>,
+    order: VecDeque<String>,
     in_flight: HashSet<String>,
     failed: HashSet<String>,
     max_entries: usize,
@@ -24,6 +28,7 @@ impl PosterCache {
     pub fn new(max_entries: usize) -> Self {
         Self {
             handles: HashMap::new(),
+            order: VecDeque::new(),
             in_flight: HashSet::new(),
             failed: HashSet::new(),
             max_entries: max_entries.max(8),
@@ -48,17 +53,25 @@ impl PosterCache {
     }
 
     /// Stores a decoded GPU poster handle (or marks the key as failed) once background work finishes.
+    ///
+    /// Evicts the oldest inserted entry when capacity is reached.
     pub fn finish_load(&mut self, key: &str, result: Option<CachedImageHandle>) {
         self.in_flight.remove(key);
         match result {
             Some(handle) => {
-                if self.handles.len() >= self.max_entries
-                    && let Some(oldest_key) = self.handles.keys().next().cloned()
-                {
-                    self.handles.remove(&oldest_key);
+                if self.handles.contains_key(key) {
+                    self.order.retain(|existing| existing != key);
+                } else {
+                    while self.handles.len() >= self.max_entries {
+                        let Some(oldest_key) = self.order.pop_front() else {
+                            break;
+                        };
+                        self.handles.remove(&oldest_key);
+                    }
                 }
                 self.failed.remove(key);
                 self.handles.insert(key.to_string(), handle);
+                self.order.push_back(key.to_string());
             }
             None => {
                 self.failed.insert(key.to_string());
@@ -68,6 +81,7 @@ impl PosterCache {
 
     pub fn clear(&mut self) {
         self.handles.clear();
+        self.order.clear();
         self.in_flight.clear();
         self.failed.clear();
     }
@@ -190,6 +204,38 @@ mod tests {
             assert!(w >= 1 && h >= 1);
             assert!(x + w <= src_w, "x+w out of bounds for {src_w}x{src_h}");
             assert!(y + h <= src_h, "y+h out of bounds for {src_w}x{src_h}");
+        }
+    }
+
+    fn dummy_handle() -> CachedImageHandle {
+        let frame = image::Frame::new(image::RgbaImage::new(1, 1));
+        Arc::new(gpui::RenderImage::new(vec![frame]))
+    }
+
+    #[test]
+    fn finish_load_evicts_oldest_inserted_key_fifo() {
+        // PosterCache enforces a minimum capacity of 8 entries. Run multiple key sets
+        // so random HashMap iteration order reliably fails without FIFO tracking.
+        for round in 0..20 {
+            let mut cache = PosterCache::new(8);
+            for i in 0..8 {
+                let key = format!("r{round}_k{i}");
+                assert!(cache.begin_load(&key));
+                cache.finish_load(&key, Some(dummy_handle()));
+            }
+
+            let ninth = format!("r{round}_k8");
+            assert!(cache.begin_load(&ninth));
+            cache.finish_load(&ninth, Some(dummy_handle()));
+            let oldest = format!("r{round}_k0");
+            assert!(
+                cache.get(&oldest).is_none(),
+                "oldest key {oldest} must be evicted first"
+            );
+            for i in 1..=8 {
+                let k = format!("r{round}_k{i}");
+                assert!(cache.get(&k).is_some(), "{k} must remain cached");
+            }
         }
     }
 }

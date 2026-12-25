@@ -55,6 +55,9 @@ impl JobControl {
     }
 
     /// Waits while the job is paused. Returns `false` if cancelled, `true` if active/resumed.
+    ///
+    /// Pins and enables the `Notify` waiter before re-checking atomic flags so a `resume()`
+    /// or `cancel()` issued between creating `notified()` and the first poll cannot be lost.
     pub async fn wait_if_paused(&self) -> bool {
         loop {
             if self.is_cancelled() {
@@ -64,6 +67,8 @@ impl JobControl {
                 return true;
             }
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.is_cancelled() {
                 return false;
             }
@@ -75,12 +80,17 @@ impl JobControl {
     }
 
     /// Resolves once the job is cancelled.
+    ///
+    /// Pins and enables the `Notify` waiter before re-checking `cancelled` to prevent
+    /// lost wakeups if `cancel()` runs before the future is first polled.
     pub async fn cancelled(&self) {
         loop {
             if self.is_cancelled() {
                 return;
             }
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.is_cancelled() {
                 return;
             }
@@ -918,5 +928,34 @@ mod tests {
         let ids: Vec<_> = snap.queued.iter().map(|j| j.id.as_str()).collect();
         assert_eq!(ids, vec!["job-3", "job-2", "job-1"]);
         assert!(!c3.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn wait_if_paused_resumes_and_cancels_without_lost_wakeup() {
+        for _ in 0..25 {
+            let ctrl = Arc::new(JobControl::default());
+            ctrl.set_paused(true);
+
+            let c_wait = Arc::clone(&ctrl);
+            let waiter = tokio::spawn(async move { c_wait.wait_if_paused().await });
+            tokio::task::yield_now().await;
+            ctrl.set_paused(false);
+
+            let resumed = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+                .await
+                .expect("wait_if_paused must not hang on resume")
+                .expect("waiter join");
+            assert!(resumed);
+
+            let c_cancel = Arc::clone(&ctrl);
+            let cancel_waiter = tokio::spawn(async move { c_cancel.cancelled().await });
+            tokio::task::yield_now().await;
+            ctrl.cancel();
+
+            tokio::time::timeout(std::time::Duration::from_secs(2), cancel_waiter)
+                .await
+                .expect("cancelled waiter must not hang")
+                .expect("cancel waiter join");
+        }
     }
 }

@@ -287,6 +287,8 @@ impl DownloadWizardState {
         self.preflight = None;
         self.preflight_error = None;
         self.is_loading_preflight = false;
+        // Bump generation so any in-flight preflight started for the previous game is ignored.
+        self.preflight_generation = self.preflight_generation.wrapping_add(1);
 
         (install_path, prefix_path)
     }
@@ -679,5 +681,28 @@ mod tests {
             req_packs,
             HashSet::from(["uhd".to_string(), "ja-jp".to_string()])
         );
+    }
+
+    #[test]
+    fn reset_for_game_invalidates_inflight_preflight_generation() {
+        let mut wiz = DownloadWizardState::new();
+        wiz.reset_for_game("game_a", "/games", "/prefixes");
+        let gen_a = wiz.begin_preflight();
+
+        wiz.reset_for_game("game_b", "/games", "/prefixes");
+        let stale = GamePreflightInfo {
+            game_id: "game_a".into(),
+            latest_version: "1.0.0".into(),
+            supports_direct_download: true,
+            download_size_bytes: 123,
+            required_disk_bytes: 456,
+            available_disk_bytes: 999,
+            total_disk_bytes: 2000,
+            optional_packages: Vec::new(),
+        };
+
+        let applied = wiz.apply_preflight_result(gen_a, Ok(stale));
+        assert!(!applied, "stale preflight from game_a must be rejected");
+        assert!(wiz.preflight.is_none());
     }
 }
