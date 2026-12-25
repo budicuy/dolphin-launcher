@@ -103,7 +103,7 @@ fn apply_cached_entry_to_status(
 /// `DOLPHIN_UPDATE_MANIFEST_URL` is set).
 enum LauncherCheckOutcome {
     Fetched {
-        manifest: ReleaseManifest,
+        manifest: Box<ReleaseManifest>,
         changelog: Vec<dolphin_domain::ReleaseChangelogEntry>,
     },
     RateLimited {
@@ -125,7 +125,7 @@ async fn fetch_launcher_manifest_and_changelog(
         let changelog = crate::ops::changelog_cache::load_cached_changelog(cache_path);
         return match fetch_manifest(http, channel).await {
             Ok(manifest) => LauncherCheckOutcome::Fetched {
-                manifest,
+                manifest: Box::new(manifest),
                 changelog,
             },
             Err(err) => LauncherCheckOutcome::Failed { err, changelog },
@@ -182,7 +182,7 @@ async fn fetch_launcher_manifest_and_changelog(
 
     match fetch_manifest_from_url(http, &asset_url).await {
         Ok(manifest) => LauncherCheckOutcome::Fetched {
-            manifest,
+            manifest: Box::new(manifest),
             changelog: cached.entries,
         },
         Err(err) => LauncherCheckOutcome::Failed {
@@ -264,6 +264,7 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
             manifest,
             mut changelog,
         } => {
+            let manifest = *manifest;
             let eval = evaluate_update(&build, channel, &manifest);
             *inner
                 .cached_app_manifest
@@ -374,6 +375,7 @@ impl LinuxBackend {
                     manifest,
                     mut changelog,
                 } => {
+                    let manifest = *manifest;
                     let eval = evaluate_update(&build, channel, &manifest);
                     *inner
                         .cached_app_manifest
