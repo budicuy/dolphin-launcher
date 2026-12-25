@@ -188,30 +188,18 @@ pub fn render_downloads_drawer(
         .into_any_element()
 }
 
-/// Layout and animation state for [`render_settings_drawer`].
-pub struct SettingsDrawerLayout {
-    pub anim_gen: usize,
-    pub closing: bool,
-    pub bottom_inset: Pixels,
-    pub viewport_width: Pixels,
-}
-
-/// Left edge slide-in Settings Sidebar Overlay (responsive 85% viewport width).
+/// Left edge slide-in Settings Sidebar Overlay.
 pub fn render_settings_drawer(
     panel: &Entity<SettingsPanel>,
-    layout: SettingsDrawerLayout,
+    anim_gen: usize,
+    closing: bool,
+    bottom_inset: Pixels,
     on_close: impl Fn(&mut gpui::Window, &mut gpui::App) + Clone + 'static,
     t: &DesignTokens,
     cx: &gpui::App,
 ) -> AnyElement {
-    let SettingsDrawerLayout {
-        anim_gen,
-        closing,
-        bottom_inset,
-        viewport_width,
-    } = layout;
     let slide_dur = t.motion.drawer_slide();
-    let drawer_w = (f32::from(viewport_width) * 0.85).max(f32::from(t.scale.gamepad_settings_rail_width()));
+    let drawer_w = f32::from(t.scale.gamepad_settings_drawer_width());
     let on_close_btn = on_close.clone();
 
     div()
@@ -244,8 +232,7 @@ pub fn render_settings_drawer(
             div()
                 .id("global-settings-drawer-sheet")
                 .relative()
-                .w(gpui::relative(0.85))
-                .max_w_full()
+                .w(t.scale.gamepad_settings_drawer_width())
                 .h_full()
                 .max_h_full()
                 .bg(t.colors.bg_canvas)

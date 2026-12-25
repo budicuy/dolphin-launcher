@@ -136,7 +136,7 @@ pub(super) fn build_prefix_breakdown(
 
 fn short_legend_label(label: &str) -> String {
     let mut chars = label.chars();
-    let preview: String = chars.by_ref().take(22).collect();
+    let preview: String = chars.by_ref().take(15).collect();
     if chars.next().is_some() {
         format!("{preview}…")
     } else {
@@ -244,24 +244,24 @@ impl SettingsPanel {
         for (i, path) in icon_paths.into_iter().take(4).enumerate() {
             let mut badge = crate::render_game_icon_badge(
                 path.as_deref(),
-                t.scale.pixels(28.0),
+                t.scale.pixels(24.0),
                 t.radius.sm,
-                t.scale.pixels(14.0),
+                t.scale.pixels(12.0),
                 t.colors.bg_surface_elevated,
                 t,
             )
             .border_2()
             .border_color(t.colors.bg_surface);
             if i > 0 {
-                badge = badge.ml(t.scale.pixels(-8.0));
+                badge = badge.ml(t.scale.pixels(-6.0));
             }
             row = row.child(badge);
         }
         if overflow > 0 {
             row = row.child(
                 div()
-                    .ml(t.scale.pixels(-8.0))
-                    .size(t.scale.pixels(28.0))
+                    .ml(t.scale.pixels(-6.0))
+                    .size(t.scale.pixels(24.0))
                     .rounded(t.radius.sm)
                     .bg(t.colors.bg_surface_elevated)
                     .border_2()
@@ -269,7 +269,7 @@ impl SettingsPanel {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(t.scale.pixels(10.0))
+                    .text_size(t.scale.pixels(9.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(t.colors.text_primary)
                     .child(format!("+{overflow}")),
@@ -282,7 +282,7 @@ impl SettingsPanel {
         let sum: u64 = segments.iter().map(|s| s.size_bytes).sum();
         let mut bar = div()
             .w_full()
-            .h(t.scale.pixels(8.0))
+            .h(t.scale.pixels(6.0))
             .rounded_full()
             .bg(t.colors.bg_surface_elevated)
             .overflow_hidden()
@@ -313,8 +313,8 @@ impl SettingsPanel {
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap_x(t.scale.space_sm())
-            .gap_y(t.scale.pixels(4.0));
+            .gap_x(t.scale.pixels(8.0))
+            .gap_y(t.scale.pixels(3.0));
 
         for seg in segments {
             legend = legend.child(
@@ -322,17 +322,17 @@ impl SettingsPanel {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(t.scale.pixels(5.0))
+                    .gap(t.scale.pixels(4.0))
                     .child(
                         div()
-                            .size(t.scale.pixels(7.0))
+                            .size(t.scale.pixels(6.0))
                             .flex_shrink_0()
                             .rounded_full()
                             .bg(seg.color),
                     )
                     .child(
                         div()
-                            .text_size(t.scale.pixels(11.0))
+                            .text_size(t.scale.pixels(10.0))
                             .text_color(t.colors.text_muted)
                             .whitespace_nowrap()
                             .child(short_legend_label(&seg.label)),
@@ -344,7 +344,7 @@ impl SettingsPanel {
             .w_full()
             .flex()
             .flex_col()
-            .gap(t.scale.pixels(8.0))
+            .gap(t.scale.pixels(6.0))
             .child(bar)
             .child(legend)
             .into_any_element()
@@ -390,7 +390,7 @@ impl SettingsPanel {
             .flex_1()
             .min_w_0()
             .h_full()
-            .p(t.scale.space_md())
+            .p(t.scale.pixels(12.0))
             .rounded(t.radius.lg)
             .bg(bg_col)
             .border_1()
@@ -412,7 +412,7 @@ impl SettingsPanel {
             }))
             .flex()
             .flex_col()
-            .gap(t.scale.space_sm())
+            .gap(t.scale.pixels(10.0))
             // Faint corner watermark
             .child(
                 div()
@@ -423,7 +423,7 @@ impl SettingsPanel {
                     .child(
                         svg()
                             .path(icon_path)
-                            .size(t.scale.pixels(88.0))
+                            .size(t.scale.pixels(76.0))
                             .text_color(accent_hex),
                     ),
             )
@@ -433,10 +433,10 @@ impl SettingsPanel {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(t.scale.space_sm())
+                    .gap(t.scale.pixels(10.0))
                     .child(
                         div()
-                            .size(t.scale.pixels(36.0))
+                            .size(t.scale.pixels(32.0))
                             .rounded(t.radius.md)
                             .bg(accent_hex.opacity(0.16))
                             .border_1()
@@ -447,7 +447,7 @@ impl SettingsPanel {
                             .child(
                                 svg()
                                     .path(icon_path)
-                                    .size(t.scale.pixels(18.0))
+                                    .size(t.scale.pixels(16.0))
                                     .text_color(accent_hex),
                             ),
                     )
@@ -487,18 +487,18 @@ impl SettingsPanel {
                             .flex()
                             .flex_row()
                             .items_baseline()
-                            .gap(t.scale.pixels(6.0))
+                            .gap(t.scale.pixels(5.0))
                             .child(
                                 div()
-                                    .text_size(t.scale.pixels(30.0))
-                                    .line_height(t.scale.pixels(34.0))
+                                    .text_size(t.scale.pixels(26.0))
+                                    .line_height(t.scale.pixels(30.0))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(t.colors.text_primary)
                                     .child(size_num),
                             )
                             .child(
                                 div()
-                                    .text_size(t.scale.pixels(13.0))
+                                    .text_size(t.scale.pixels(12.0))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(accent_hex)
                                     .child(size_unit),
@@ -530,7 +530,7 @@ impl SettingsPanel {
                             .gap(t.scale.pixels(2.0))
                             .child(
                                 div()
-                                    .text_size(t.scale.pixels(10.0))
+                                    .text_size(t.scale.pixels(9.0))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(t.colors.text_muted)
                                     .child(footer_label.to_uppercase()),
@@ -540,18 +540,18 @@ impl SettingsPanel {
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(t.scale.pixels(5.0))
+                                    .gap(t.scale.pixels(4.0))
                                     .child(
                                         svg()
                                             .path("icons/folder.svg")
-                                            .size(t.scale.pixels(12.0))
+                                            .size(t.scale.pixels(11.0))
                                             .text_color(t.colors.text_muted),
                                     )
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(t.typography.xs())
+                                            .text_size(t.scale.pixels(11.0))
                                             .text_color(t.colors.text_secondary)
                                             .truncate()
                                             .child(footer_path),

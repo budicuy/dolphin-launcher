@@ -31,8 +31,7 @@ pub use self::downloads_panel::{DownloadsFocusTarget, DownloadsPanel};
 pub use self::notifications_panel::{NotificationsFocusTarget, NotificationsPanel};
 pub use self::settings_panel::{SettingsCategory, SettingsFocusZone, SettingsPanel, SettingsRow};
 use self::drawers::{
-    SettingsDrawerLayout, render_downloads_drawer, render_notifications_drawer,
-    render_settings_drawer,
+    render_downloads_drawer, render_notifications_drawer, render_settings_drawer,
 };
 use self::top_bar::{
     GITHUB_REPO_URL, OFFICIAL_WEBSITE_URL, compute_download_ring_progress, pending_download_count,
@@ -675,15 +674,11 @@ impl Render for GlobalHud {
         if show_settings {
             let closing = self.closing_drawer == Some(GlobalDrawer::Settings);
             let hud_close = cx.entity();
-            let viewport_width = window.viewport_size().width;
             root = root.child(render_settings_drawer(
                 &self.settings_panel,
-                SettingsDrawerLayout {
-                    anim_gen: self.drawer_anim_gen,
-                    closing,
-                    bottom_inset,
-                    viewport_width,
-                },
+                self.drawer_anim_gen,
+                closing,
+                bottom_inset,
                 move |_, cx| {
                     hud_close.update(cx, |this, cx| {
                         this.close_drawer(cx);
