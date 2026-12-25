@@ -2823,3 +2823,62 @@ fn storage_dropdown_captures_back_steps_items_and_executes_confirm() {
         .detach();
     });
 }
+
+#[test]
+fn storage_vertical_nav_skips_sibling_hero_card_straight_to_list() {
+    let backend = Arc::new(MockSettingsBackend::new());
+    let card = InstallCard {
+        id: "genshin".into(),
+        game_id: "genshin".into(),
+        display_name: "Genshin Impact".into(),
+        icon_path: None,
+        background_image_path: None,
+        installed_version: "5.0.0".into(),
+        latest_version: "5.0.0".into(),
+        sort_order: 0,
+        is_local_game: false,
+        has_custom_background: false,
+        last_played_at: None,
+    };
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let (win, _) = cx.update(|cx| open_test_panel(cx, backend, Vec::new(), vec![card]));
+            cx.update(|cx| {
+                win.update(cx, |panel, window, cx| {
+                    panel.select_category(SettingsCategory::Storage, cx);
+                    panel.active_zone = SettingsFocusZone::Content;
+                    panel.focused_row = Some(SettingsRow::StorageRefresh);
+
+                    // Down: Refresh -> GamesCard -> GamesChangeDir -> first game row (skips Prefixes card!)
+                    panel.handle_gamepad_command(GamepadCommand::Navigate(Direction::Down), window, cx);
+                    assert_eq!(panel.focused_row_for_test(), Some(&SettingsRow::StorageGamesCard));
+                    panel.handle_gamepad_command(GamepadCommand::Navigate(Direction::Down), window, cx);
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::StorageGamesChangeDir)
+                    );
+                    panel.handle_gamepad_command(GamepadCommand::Navigate(Direction::Down), window, cx);
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::StorageGameRow("genshin".into()))
+                    );
+
+                    // Up from first game row returns to GamesChangeDir -> GamesCard -> Refresh
+                    panel.handle_gamepad_command(GamepadCommand::Navigate(Direction::Up), window, cx);
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::StorageGamesChangeDir)
+                    );
+                    panel.handle_gamepad_command(GamepadCommand::Navigate(Direction::Up), window, cx);
+                    assert_eq!(panel.focused_row_for_test(), Some(&SettingsRow::StorageGamesCard));
+                    panel.handle_gamepad_command(GamepadCommand::Navigate(Direction::Up), window, cx);
+                    assert_eq!(panel.focused_row_for_test(), Some(&SettingsRow::StorageRefresh));
+                })
+                .unwrap();
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}

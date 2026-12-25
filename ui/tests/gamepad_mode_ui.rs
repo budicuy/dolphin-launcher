@@ -1722,19 +1722,22 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                             );
                         }
 
-                        // Enter Content, move to Prefixes card (Down x3), activate it, then open row menu -> Delete
+                        // Enter Content (Refresh), Down to GamesCard, Right to PrefixesCard
                         assert!(shell.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
                             win,
                             app
                         ));
-                        for _ in 0..3 {
-                            assert!(shell.handle_gamepad_command(
-                                GamepadCommand::Navigate(Direction::Down),
-                                win,
-                                app
-                            ));
-                        }
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            win,
+                            app
+                        ));
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
                         assert_eq!(
                             shell.settings_panel().read(app).active_zone(),
                             SettingsFocusZone::Content

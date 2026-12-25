@@ -1400,6 +1400,37 @@ impl SettingsPanel {
             .unwrap_or(0);
         let max_idx = (rows.len() - 1) as isize;
         let current_row = &rows[current_idx];
+        if self.active_category == SettingsCategory::Storage && delta != 0 {
+            let next_row = match (current_row, delta > 0) {
+                (SettingsRow::StorageRefresh, true) => Some(SettingsRow::StorageGamesCard),
+                (SettingsRow::StorageRefresh, false) => Some(SettingsRow::StorageRefresh),
+                (SettingsRow::StorageGamesCard, false)
+                | (SettingsRow::StoragePrefixesCard, false) => Some(SettingsRow::StorageRefresh),
+                (SettingsRow::StorageGamesCard, true) => Some(SettingsRow::StorageGamesChangeDir),
+                (SettingsRow::StoragePrefixesCard, true) => {
+                    Some(SettingsRow::StoragePrefixesChangeDir)
+                }
+                (SettingsRow::StorageGamesChangeDir, false) => Some(SettingsRow::StorageGamesCard),
+                (SettingsRow::StoragePrefixesChangeDir, false) => {
+                    Some(SettingsRow::StoragePrefixesCard)
+                }
+                (SettingsRow::StorageGamesChangeDir, true)
+                | (SettingsRow::StoragePrefixesChangeDir, true) => rows.get(5).cloned(),
+                (_, false) if current_idx == 5 => match self.storage_active_tab {
+                    storage::StorageActiveTab::Games => Some(SettingsRow::StorageGamesChangeDir),
+                    storage::StorageActiveTab::Prefixes => {
+                        Some(SettingsRow::StoragePrefixesChangeDir)
+                    }
+                },
+                _ => None,
+            };
+            if let Some(target) = next_row {
+                self.focused_row = Some(target);
+                self.pending_scroll_to_focus = true;
+                cx.notify();
+                return;
+            }
+        }
         let next_idx = if delta > 0 {
             let group_end = self
                 .local_game_horizontal_group(current_row, cx)

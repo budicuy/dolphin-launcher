@@ -19,6 +19,13 @@ pub(super) enum StorageActiveTab {
     Prefixes,
 }
 
+/// Forces a color token to full opacity (`alpha = 1.0`) so outer `focus_glow_shadow`
+/// never bleeds through focused cards or rows.
+fn opaque(mut color: Hsla) -> Hsla {
+    color.alpha = 1.0;
+    color
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct BreakdownSegment {
     pub label: String,
@@ -590,11 +597,11 @@ impl SettingsPanel {
         } else {
             t.colors.border_subtle
         };
-        let bg_col = if active {
-            accent_hex.opacity(0.08)
+        let bg_col = opaque(if active {
+            t.colors.bg_surface_elevated
         } else {
             t.colors.bg_surface
-        };
+        });
 
         let mut card = div()
             .id(card_id)
@@ -634,6 +641,15 @@ impl SettingsPanel {
             .gap(t.scale.pixels(10.0));
         if card_focused {
             card = card.shadow(focus_glow_shadow(t));
+        }
+
+        if active {
+            card = card.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(accent_hex.opacity(0.08)),
+            );
         }
 
         card
@@ -1023,7 +1039,7 @@ impl SettingsPanel {
                 .w_full()
                 .p(t.scale.space_sm())
                 .rounded(t.radius.md)
-                .bg(t.colors.bg_surface_elevated.opacity(0.45))
+                .bg(opaque(t.colors.bg_surface_elevated))
                 .border_2()
                 .border_color(if row_focused {
                     t.colors.border_focus
@@ -1352,7 +1368,7 @@ impl SettingsPanel {
                     .w_full()
                     .p(t.scale.space_sm())
                     .rounded(t.radius.md)
-                    .bg(t.colors.bg_surface_elevated.opacity(0.45))
+                    .bg(opaque(t.colors.bg_surface_elevated))
                     .border_2()
                     .border_color(if row_focused {
                         t.colors.border_focus
