@@ -360,10 +360,11 @@ impl<T: Clone + 'static> SelectDropdown<T> {
                 cx.stop_propagation();
             }
             "tab" => {
-                // Close cleanly and let Tab continue/bubble for focus traversal.
+                // Close cleanly and consume Tab so an enclosing Settings drawer stays open.
                 self.close(cx);
                 crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
                 self.fire_on_close(window, cx);
+                cx.stop_propagation();
             }
             "up" => {
                 let prev = self.highlighted_index;
@@ -696,6 +697,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
         let popup_entity = cx.entity().downgrade();
         let popup_scope_id = FocusScopeId::new(format!("dropdown_popup_{}", focus_id.as_str()));
         let popup_scope_close = popup_scope_id.clone();
+        let popup_text_filter = self.focus_handle.is_focused(window);
         let popup_panel = FocusScope::new(
             popup_scope_id,
             ScopeLayer::Popup,
@@ -744,6 +746,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                     .children(filter_hint)
                     .child(menu_body),
             )
+            .popup_text_filter(popup_text_filter)
             .popup_handler(Rc::new(move |cmd, window, cx| {
                 let Some(entity) = popup_entity.upgrade() else {
                     return FocusHandlerOutcome::Ignored;
@@ -1189,12 +1192,13 @@ mod tests {
                                 .expect("dispatch keystroke succeeds");
                         };
 
-                        // 5. `enter` opens, `tab` closes, defers on_close, AND bubbles to parent.
+                        // 5. `enter` opens, `tab` closes, defers on_close, and consumes Tab so
+                        // an enclosing Settings drawer stays open.
                         dispatch_key(cx, "enter", None);
                         assert!(dropdown.read(cx).is_open());
                         dispatch_key(cx, "tab", None);
                         assert!(!dropdown.read(cx).is_open());
-                        assert_eq!(bubbled_keys.borrow().as_slice(), &["tab".to_string()]);
+                        assert!(bubbled_keys.borrow().is_empty());
                         (window, dropdown)
                     });
                     cx.background_executor()

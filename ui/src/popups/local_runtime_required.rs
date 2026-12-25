@@ -1393,6 +1393,11 @@ impl LocalRuntimeRequiredModal {
                 FocusDirection::Up,
                 "wizard.proton_tabs",
                 SpilloverPolicy::LastFocusedOrNearest,
+            )
+            .spillover(
+                FocusDirection::Down,
+                "wizard.footer",
+                SpilloverPolicy::LastFocusedOrNearest,
             );
 
         div()
@@ -1595,14 +1600,70 @@ impl Render for LocalRuntimeRequiredModal {
             );
             stepper = stepper.child(item);
         }
-        let stepper_group = FocusGroup::new("wizard.stepper", stepper);
+        let stepper_down_target = if self.active_step == WizardStep::Proton {
+            "wizard.proton_tabs"
+        } else {
+            "wizard.body"
+        };
+        let footer_up_target = if self.active_step == WizardStep::Proton {
+            "wizard.proton_list"
+        } else {
+            "wizard.body"
+        };
+        let stepper_group = FocusGroup::new("wizard.stepper", stepper).spillover(
+            FocusDirection::Down,
+            stepper_down_target,
+            SpilloverPolicy::LastFocusedOrNearest,
+        );
 
         // Active step body
-        let step_body = match self.active_step {
-            WizardStep::Bridge => self.render_step_bridge(status, op_active, &t, cx),
-            WizardStep::SteamRt => self.render_step_steamrt(status, op_active, &t, cx),
-            WizardStep::Proton => self.render_step_proton(&overview, op_active, &t, cx),
-            WizardStep::Addons => self.render_step_addons(status, op_active, &t, cx),
+        let step_body: AnyElement = match self.active_step {
+            WizardStep::Bridge => FocusGroup::new(
+                "wizard.body",
+                self.render_step_bridge(status, op_active, &t, cx),
+            )
+            .spillover(
+                FocusDirection::Up,
+                "wizard.stepper",
+                SpilloverPolicy::LastFocusedOrNearest,
+            )
+            .spillover(
+                FocusDirection::Down,
+                "wizard.footer",
+                SpilloverPolicy::LastFocusedOrNearest,
+            )
+            .into_any_element(),
+            WizardStep::SteamRt => FocusGroup::new(
+                "wizard.body",
+                self.render_step_steamrt(status, op_active, &t, cx),
+            )
+            .spillover(
+                FocusDirection::Up,
+                "wizard.stepper",
+                SpilloverPolicy::LastFocusedOrNearest,
+            )
+            .spillover(
+                FocusDirection::Down,
+                "wizard.footer",
+                SpilloverPolicy::LastFocusedOrNearest,
+            )
+            .into_any_element(),
+            WizardStep::Proton => self.render_step_proton(&overview, op_active, &t, cx).into_any_element(),
+            WizardStep::Addons => FocusGroup::new(
+                "wizard.body",
+                self.render_step_addons(status, op_active, &t, cx),
+            )
+            .spillover(
+                FocusDirection::Up,
+                "wizard.stepper",
+                SpilloverPolicy::LastFocusedOrNearest,
+            )
+            .spillover(
+                FocusDirection::Down,
+                "wizard.footer",
+                SpilloverPolicy::LastFocusedOrNearest,
+            )
+            .into_any_element(),
         };
 
         let op_banner = self.render_op_banner(&overview.op_state, &t, cx);
@@ -1770,16 +1831,24 @@ impl Render for LocalRuntimeRequiredModal {
                                 el.child(div().flex_shrink_0().child(banner))
                             })
                             .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .pt(t.scale.space_sm())
-                                    .border_t_1()
-                                    .border_color(t.colors.border_subtle)
-                                    .child(left_btn)
-                                    .child(right_btn),
+                                FocusGroup::new(
+                                    "wizard.footer",
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .pt(t.scale.space_sm())
+                                        .border_t_1()
+                                        .border_color(t.colors.border_subtle)
+                                        .child(left_btn)
+                                        .child(right_btn),
+                                )
+                                .spillover(
+                                    FocusDirection::Up,
+                                    footer_up_target,
+                                    SpilloverPolicy::LastFocusedOrNearest,
+                                ),
                             ),
                     ),
             );

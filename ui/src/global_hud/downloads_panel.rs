@@ -659,11 +659,9 @@ impl Render for DownloadsPanel {
         }
 
         let body = FocusGroup::new("downloads.body", root).scroll_handle(self.scroll_handle.clone());
-        if !self.scope_active {
-            return body.into_any_element();
-        }
         let on_dismiss = self.on_request_close.clone();
-        let mut scope = FocusScope::new("downloads_panel", ScopeLayer::Drawer, body);
+        let mut scope = FocusScope::new("downloads_panel", ScopeLayer::Drawer, body)
+            .active(self.scope_active);
         if let Some(cb) = on_dismiss {
             scope = scope.on_dismiss(move |window, cx| cb(window, cx));
         }

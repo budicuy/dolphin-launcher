@@ -130,33 +130,45 @@ impl ScopeState {
             return;
         }
 
+        // When repairing a previously focused node (not initial mount), stay in the
+        // same group if it still has surviving nodes so disabling/unmounting a row in
+        // `settings.content` never teleports focus back to the rail. If the entire
+        // group unmounted (e.g., switching wizard steps), fall back to `default_node` first.
+        if let Some(prev_rect) = self.last_active_rect {
+            if let Some(ref gid) = self.last_active_group {
+                if let Some(last_id) = self.group_last_focus.get(gid)
+                    && let Some(node) = self.find_node(last_id).cloned()
+                {
+                    self.set_active(&node);
+                    return;
+                }
+                if let Some(nearest_in_group) = self
+                    .nodes
+                    .iter()
+                    .filter(|n| n.group_id.as_ref() == Some(gid))
+                    .min_by(|a, b| {
+                        dist_sq(prev_rect, a.rect).total_cmp(&dist_sq(prev_rect, b.rect))
+                    })
+                    .cloned()
+                {
+                    self.set_active(&nearest_in_group);
+                    return;
+                }
+            } else if let Some(nearest) = self
+                .nodes
+                .iter()
+                .min_by(|a, b| dist_sq(prev_rect, a.rect).total_cmp(&dist_sq(prev_rect, b.rect)))
+                .cloned()
+            {
+                self.set_active(&nearest);
+                return;
+            }
+        }
+
         if let Some(ref def_id) = self.default_node
             && let Some(node) = self.find_node(def_id).cloned()
         {
             self.set_active(&node);
-            return;
-        }
-
-        if let Some(ref gid) = self.last_active_group
-            && let Some(last_id) = self.group_last_focus.get(gid)
-            && let Some(node) = self.find_node(last_id).cloned()
-        {
-            self.set_active(&node);
-            return;
-        }
-
-        if let Some(prev_rect) = self.last_active_rect
-            && let Some(nearest) = self
-                .nodes
-                .iter()
-                .min_by(|a, b| {
-                    let da = dist_sq(prev_rect, a.rect);
-                    let db = dist_sq(prev_rect, b.rect);
-                    da.total_cmp(&db)
-                })
-                .cloned()
-        {
-            self.set_active(&nearest);
             return;
         }
 
@@ -220,9 +232,11 @@ pub struct FocusEngine {
     scopes: HashMap<FocusScopeId, ScopeState>,
     next_push_seq: u64,
     seen_scopes_this_frame: HashSet<FocusScopeId>,
+    popup_text_filter_scopes: HashSet<FocusScopeId>,
     frame_finalize_scheduled: bool,
+    suppress_depth: usize,
     prepaint_scope_stack: Vec<FocusScopeId>,
-    prepaint_group_stack: Vec<GroupConfig>,
+    prepaint_group_stack: Vec<(FocusScopeId, GroupConfig)>,
     current_frame_nodes: HashMap<FocusScopeId, Vec<RegisteredNode>>,
     current_frame_groups: HashMap<FocusScopeId, HashMap<FocusGroupId, GroupConfig>>,
     pending_scroll: Option<(FocusScopeId, FocusNodeId)>,
@@ -416,45 +430,102 @@ impl FocusEngine {
         self.frame_finalize_scheduled
     }
 
+    /// Pushes an ambient registration-suppression guard so closing subtrees keep painting
+    /// without registering descendant groups or nodes into enclosing scopes.
+    pub fn push_suppress(&mut self) {
+        self.suppress_depth += 1;
+    }
+
+    /// Pops an ambient registration-suppression guard started by [`Self::push_suppress`].
+    pub fn pop_suppress(&mut self) {
+        self.suppress_depth = self.suppress_depth.saturating_sub(1);
+    }
+
+    /// Marks whether `scope_id` (when topmost `ScopeLayer::Popup`) accepts `Space` for text filtering.
+    pub fn set_popup_text_filter(&mut self, scope_id: FocusScopeId, active: bool) {
+        if active {
+            self.popup_text_filter_scopes.insert(scope_id);
+        } else {
+            self.popup_text_filter_scopes.remove(&scope_id);
+        }
+    }
+
+    /// Returns `true` when the topmost scope is a `Popup` whose text filter currently accepts `Space`.
+    pub fn top_popup_accepts_text_filter(&self) -> bool {
+        let Some(top_id) = self.top_scope_id() else {
+            return false;
+        };
+        self.scopes
+            .get(top_id)
+            .is_some_and(|s| s.layer == ScopeLayer::Popup)
+            && self.popup_text_filter_scopes.contains(top_id)
+    }
+
     /// Pushes a [`super::FocusGroup`] context onto the transient prepaint stack.
     pub fn push_group_prepaint(&mut self, group: GroupConfig) {
+        if self.suppress_depth > 0 {
+            return;
+        }
         if let Some(scope_id) = self.prepaint_scope_stack.last().cloned() {
             self.current_frame_groups
-                .entry(scope_id)
+                .entry(scope_id.clone())
                 .or_default()
                 .insert(group.id.clone(), group.clone());
+            self.prepaint_group_stack.push((scope_id, group));
         }
-        self.prepaint_group_stack.push(group);
     }
 
     /// Pops the current [`super::FocusGroup`] context from the transient prepaint stack.
     pub fn pop_group_prepaint(&mut self) {
-        self.prepaint_group_stack.pop();
+        if self.suppress_depth > 0 {
+            return;
+        }
+        if let Some(scope_id) = self.prepaint_scope_stack.last()
+            && self
+                .prepaint_group_stack
+                .last()
+                .is_some_and(|(owner, _)| owner == scope_id)
+        {
+            self.prepaint_group_stack.pop();
+        }
     }
 
     /// Returns the ambient scope, group ID, and scroll handle at the top of the prepaint stack.
+    /// Only groups owned by the innermost active scope are visible so nested dialog scopes never
+    /// inherit an enclosing pane's group or scroll handle.
     pub fn ambient_prepaint_context(
         &self,
     ) -> Option<(FocusScopeId, Option<FocusGroupId>, Option<ScrollHandle>)> {
+        if self.suppress_depth > 0 {
+            return None;
+        }
         let scope_id = self.prepaint_scope_stack.last()?.clone();
-        let (group_id, scroll_handle) = self
+        let scoped_groups = self
             .prepaint_group_stack
             .iter()
             .rev()
-            .find_map(|g| g.scroll_handle.clone())
-            .map(|sh| {
-                let gid = self.prepaint_group_stack.last().map(|g| g.id.clone());
-                (gid, Some(sh))
-            })
-            .unwrap_or_else(|| {
-                let gid = self.prepaint_group_stack.last().map(|g| g.id.clone());
-                (gid, None)
-            });
+            .take_while(|(owner, _)| owner == &scope_id);
+        let mut group_id = None;
+        let mut scroll_handle = None;
+        for (_, g) in scoped_groups {
+            if group_id.is_none() {
+                group_id = Some(g.id.clone());
+            }
+            if scroll_handle.is_none() {
+                scroll_handle = g.scroll_handle.clone();
+            }
+            if group_id.is_some() && scroll_handle.is_some() {
+                break;
+            }
+        }
         Some((scope_id, group_id, scroll_handle))
     }
 
     /// Registers an interactive node inside the currently prepainting scope and group.
     pub fn register_node(&mut self, node: RegisteredNode) {
+        if self.suppress_depth > 0 {
+            return;
+        }
         self.current_frame_nodes
             .entry(node.scope_id.clone())
             .or_default()
@@ -509,6 +580,7 @@ impl FocusEngine {
     /// `return_target` on the underlying scope without waiting for the next deferred prune.
     pub fn unmount_scope(&mut self, scope_id: &FocusScopeId) {
         self.seen_scopes_this_frame.remove(scope_id);
+        self.popup_text_filter_scopes.remove(scope_id);
         if let Some(removed) = self.scopes.remove(scope_id)
             && let Some((ret_scope_id, ret_node_id)) = removed.return_target
             && let Some(scope) = self.scopes.get_mut(&ret_scope_id)
@@ -533,6 +605,7 @@ impl FocusEngine {
         let mut highest_removed: Option<(ScopeLayer, u64)> = None;
 
         for id in stale_ids {
+            self.popup_text_filter_scopes.remove(&id);
             if let Some(removed) = self.scopes.remove(&id) {
                 let rank = (removed.layer, removed.push_seq);
                 if highest_removed.is_none_or(|prev| rank > prev) {
@@ -1896,5 +1969,208 @@ mod tests {
                 ]
             );
         });
+    }
+
+    #[test]
+    fn repair_active_prefers_same_group_and_nearest_rect_over_default_node() {
+        let mut engine = FocusEngine::new();
+        let scope_id = FocusScopeId::from("settings_panel");
+        engine.begin_scope_prepaint(
+            scope_id.clone(),
+            ScopeConfig {
+                layer: ScopeLayer::Drawer,
+                default_node: Some(FocusNodeId::from("rail_general")),
+                on_dismiss: None,
+                on_cycle_tab: None,
+                popup_handler: None,
+            },
+        );
+        engine.push_group_prepaint(GroupConfig {
+            id: FocusGroupId::from("rail"),
+            scroll_handle: None,
+            spillovers: Vec::new(),
+            back_target_group: None,
+            virtual_handler: None,
+        });
+        engine.register_node(make_node(
+            "settings_panel",
+            Some("rail"),
+            "rail_general",
+            FocusRect::new(0.0, 0.0, 180.0, 40.0),
+            FocusRole::Tab,
+            FocusNodeCallbacks::default(),
+        ));
+        engine.pop_group_prepaint();
+        engine.push_group_prepaint(GroupConfig {
+            id: FocusGroupId::from("content"),
+            scroll_handle: None,
+            spillovers: Vec::new(),
+            back_target_group: Some(FocusGroupId::from("rail")),
+            virtual_handler: None,
+        });
+        engine.register_node(make_node(
+            "settings_panel",
+            Some("content"),
+            "row_a",
+            FocusRect::new(220.0, 40.0, 300.0, 40.0),
+            FocusRole::Action,
+            FocusNodeCallbacks::default(),
+        ));
+        engine.register_node(make_node(
+            "settings_panel",
+            Some("content"),
+            "row_b",
+            FocusRect::new(220.0, 120.0, 300.0, 40.0),
+            FocusRole::Action,
+            FocusNodeCallbacks::default(),
+        ));
+        engine.pop_group_prepaint();
+        engine.end_scope_prepaint(&scope_id);
+
+        assert!(engine.set_active_node(&scope_id, &FocusNodeId::from("row_b")));
+
+        // Frame 2: `row_b` unmounts/disables while `rail_general` (default_node) remains mounted.
+        engine.begin_scope_prepaint(
+            scope_id.clone(),
+            ScopeConfig {
+                layer: ScopeLayer::Drawer,
+                default_node: Some(FocusNodeId::from("rail_general")),
+                on_dismiss: None,
+                on_cycle_tab: None,
+                popup_handler: None,
+            },
+        );
+        engine.push_group_prepaint(GroupConfig {
+            id: FocusGroupId::from("rail"),
+            scroll_handle: None,
+            spillovers: Vec::new(),
+            back_target_group: None,
+            virtual_handler: None,
+        });
+        engine.register_node(make_node(
+            "settings_panel",
+            Some("rail"),
+            "rail_general",
+            FocusRect::new(0.0, 0.0, 180.0, 40.0),
+            FocusRole::Tab,
+            FocusNodeCallbacks::default(),
+        ));
+        engine.pop_group_prepaint();
+        engine.push_group_prepaint(GroupConfig {
+            id: FocusGroupId::from("content"),
+            scroll_handle: None,
+            spillovers: Vec::new(),
+            back_target_group: Some(FocusGroupId::from("rail")),
+            virtual_handler: None,
+        });
+        engine.register_node(make_node(
+            "settings_panel",
+            Some("content"),
+            "row_a",
+            FocusRect::new(220.0, 40.0, 300.0, 40.0),
+            FocusRole::Action,
+            FocusNodeCallbacks::default(),
+        ));
+        engine.pop_group_prepaint();
+        engine.end_scope_prepaint(&scope_id);
+
+        assert_eq!(
+            engine.active_node(&scope_id),
+            Some(&FocusNodeId::from("row_a"))
+        );
+    }
+
+    #[test]
+    fn nested_scope_does_not_inherit_outer_group_or_scroll_handle() {
+        let mut engine = FocusEngine::new();
+        let outer = FocusScopeId::from("outer");
+        let inner = FocusScopeId::from("inner_dialog");
+        let outer_scroll = ScrollHandle::new();
+
+        engine.begin_scope_prepaint(
+            outer,
+            ScopeConfig {
+                layer: ScopeLayer::Drawer,
+                default_node: None,
+                on_dismiss: None,
+                on_cycle_tab: None,
+                popup_handler: None,
+            },
+        );
+        engine.push_group_prepaint(GroupConfig {
+            id: FocusGroupId::from("settings.content"),
+            scroll_handle: Some(outer_scroll),
+            spillovers: Vec::new(),
+            back_target_group: None,
+            virtual_handler: None,
+        });
+        engine.begin_scope_prepaint(
+            inner,
+            ScopeConfig {
+                layer: ScopeLayer::Dialog,
+                default_node: None,
+                on_dismiss: None,
+                on_cycle_tab: None,
+                popup_handler: None,
+            },
+        );
+
+        let ctx = engine
+            .ambient_prepaint_context()
+            .expect("inner scope active");
+        assert_eq!(ctx.0, FocusScopeId::from("inner_dialog"));
+        assert_eq!(ctx.1, None);
+        assert!(ctx.2.is_none());
+    }
+
+    #[test]
+    fn suppress_blocks_closing_subtree_from_leaking_nodes_into_base_scope() {
+        let mut engine = FocusEngine::new();
+        let base = FocusScopeId::from("base");
+        engine.begin_scope_prepaint(
+            base.clone(),
+            ScopeConfig {
+                layer: ScopeLayer::Base,
+                default_node: Some(FocusNodeId::from("home_btn")),
+                on_dismiss: None,
+                on_cycle_tab: None,
+                popup_handler: None,
+            },
+        );
+        engine.register_node(make_node(
+            "base",
+            None,
+            "home_btn",
+            FocusRect::new(0.0, 0.0, 100.0, 40.0),
+            FocusRole::Action,
+            FocusNodeCallbacks::default(),
+        ));
+        engine.push_suppress();
+        engine.push_group_prepaint(GroupConfig {
+            id: FocusGroupId::from("closing.group"),
+            scroll_handle: None,
+            spillovers: Vec::new(),
+            back_target_group: None,
+            virtual_handler: None,
+        });
+        assert!(engine.ambient_prepaint_context().is_none());
+        engine.register_node(make_node(
+            "base",
+            Some("closing.group"),
+            "closing_btn",
+            FocusRect::new(200.0, 0.0, 100.0, 40.0),
+            FocusRole::Action,
+            FocusNodeCallbacks::default(),
+        ));
+        engine.pop_group_prepaint();
+        engine.pop_suppress();
+        engine.end_scope_prepaint(&base);
+
+        let ids: Vec<&str> = engine
+            .scope_nodes(&base)
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["home_btn"]);
     }
 }

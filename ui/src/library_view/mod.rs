@@ -1020,14 +1020,12 @@ impl Render for LibraryView {
                     ),
             );
 
-        if !self.scope_active
-            || (!self.gamepad_overlay_mode
-                && self.navigation.read(cx).main_view != dolphin_domain::MainView::Library)
-        {
-            return root.into_any_element();
-        }
+        let scope_active = self.scope_active
+            && (self.gamepad_overlay_mode
+                || self.navigation.read(cx).main_view == dolphin_domain::MainView::Library);
 
         FocusScope::new(LIBRARY_SCOPE_ID, ScopeLayer::Overlay, root)
+            .active(scope_active)
             .default_node(default_node)
             .on_dismiss(move |window, cx| {
                 if let Some(ref cb) = on_request_close {

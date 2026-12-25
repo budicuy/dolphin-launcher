@@ -2331,10 +2331,16 @@ impl Render for SettingsPanel {
         self.editing_text = input_focused;
         if let Some(target_node) = self.pending_focus_node.take() {
             window.defer(cx, move |_window, cx| {
-                if let Some(_engine) = cx.try_global::<dolphin_components::focus::FocusEngine>() {
+                if cx
+                    .try_global::<dolphin_components::focus::FocusEngine>()
+                    .is_some()
+                {
                     let _ = cx
                         .global_mut::<dolphin_components::focus::FocusEngine>()
-                        .sync_pointer_focus(&target_node);
+                        .set_active_node(
+                            &dolphin_components::focus::FocusScopeId::from("settings_panel"),
+                            &target_node,
+                        );
                 }
             });
         }
@@ -2519,12 +2525,10 @@ impl Render for SettingsPanel {
             .child(rail_group)
             .child(content_group);
 
-        if !self.scope_active {
-            return root.into_any_element();
-        }
         let on_close = self.on_request_close.clone();
         let weak_cycle = cx.entity().downgrade();
         let mut scope = FocusScope::new("settings_panel", ScopeLayer::Drawer, root)
+            .active(self.scope_active)
             .default_node("settings_rail_general")
             .on_cycle_tab(move |delta, _window, cx| {
                 let _ = weak_cycle.update(cx, |this, cx| {

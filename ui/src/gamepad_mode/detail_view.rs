@@ -857,10 +857,8 @@ pub fn render_detail_view(
     let default_tab_id = FocusNodeId::from(detail_tab_focus_id(props.active_tab));
 
     let wrap_scope = move |shell: AnyElement| -> AnyElement {
-        if is_collapsing {
-            return shell;
-        }
         FocusScope::new(GAMEPAD_DETAIL_SCOPE, ScopeLayer::Overlay, shell)
+            .active(!is_collapsing)
             .default_node(default_tab_id)
             .on_cycle_tab(on_cycle_tab)
             .on_dismiss(move |window, cx| on_back_cb(window, cx))

@@ -904,6 +904,7 @@ impl GameSettingsModal {
                         };
 
                         let node_id = FocusNodeId::new(format!("gs_appearance_result_{idx}"));
+                        let click_node_id = node_id.clone();
                         let is_focused = is_node_visually_focused(cx, &node_id);
                         let opt_for_click = opt_clone.clone();
                         let item_card = div()
@@ -932,12 +933,18 @@ impl GameSettingsModal {
                             .flex()
                             .flex_col()
                             .gap(t.scale.space_xxs())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_appearance_search_option(
-                                    kind,
-                                    opt_for_click.clone(),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !dolphin_components::focus::FocusEngine::activate_from_pointer(
+                                    click_node_id.clone(),
+                                    window,
                                     cx,
-                                );
+                                ) {
+                                    this.select_appearance_search_option(
+                                        kind,
+                                        opt_for_click.clone(),
+                                        cx,
+                                    );
+                                }
                             }))
                             .child(
                                 div()

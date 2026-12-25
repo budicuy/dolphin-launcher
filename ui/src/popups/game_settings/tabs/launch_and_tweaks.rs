@@ -406,6 +406,7 @@ impl GameSettingsModal {
         };
 
         let preview_id = FocusNodeId::new("gs_compat_hud_preview_thumb");
+        let preview_click_id = preview_id.clone();
         let preview_focused = is_node_visually_focused(cx, &preview_id);
         let preview_thumb = FocusNode::new(
             preview_id,
@@ -433,11 +434,17 @@ impl GameSettingsModal {
                 .hover(|s| s.border_color(t.colors.accent_primary))
                 .overflow_hidden()
                 .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.navigation.update(cx, |nav, cx| {
-                        nav.request_open_hud_preview_lightbox();
-                        cx.notify();
-                    });
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !dolphin_components::focus::FocusEngine::activate_from_pointer(
+                        preview_click_id.clone(),
+                        window,
+                        cx,
+                    ) {
+                        this.navigation.update(cx, |nav, cx| {
+                            nav.request_open_hud_preview_lightbox();
+                            cx.notify();
+                        });
+                    }
                 }))
                 .child(
                     img("previews/dolphin-hud-preview.png")

@@ -292,6 +292,7 @@ impl RenderOnce for ActionMenuPanel {
                             crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
                             dismiss(window, cx);
                         }
+                        cx.stop_propagation();
                     }
                     "up" => {
                         if let Some(ref nav) = on_navigate

@@ -407,26 +407,16 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                                 .is_focused(win),
                             "Destructive DialogOverlay must default focus to Cancel button"
                         );
-                        // Unfocus Cancel onto backdrop root & press Enter -> must NOT confirm!
-                        dialog_overlay.read(app).focus_handle(app).focus(win, app);
+                        // Enter dispatches through FocusEngine to the active node (Cancel on destructive).
                         win.dispatch_keystroke(Keystroke::parse("enter").unwrap(), app);
                     })
                     .unwrap();
-                    assert_eq!(
-                        navigation.read(cx).dialog_queue.len(),
-                        1,
-                        "Pressing Enter while Cancel/Confirm is NOT focused must not bypass DialogOverlay"
-                    );
-                    cx.update_window(any_root, |_, win, app| {
-                        let cancel_focus = dialog_overlay.read(app).cancel_button_focus().clone();
-                        cancel_focus.focus(win, app);
-                        win.dispatch_keystroke(Keystroke::parse("enter").unwrap(), app);
-                    })
-                    .unwrap();
+                });
+                cx.update(|cx| {
                     assert_eq!(
                         navigation.read(cx).dialog_queue.len(),
                         0,
-                        "Enter with Cancel focused triggers Cancel cleanly"
+                        "Enter with Cancel active triggers Cancel cleanly via FocusEngine"
                     );
                     draw_window(any_root, cx);
                 });

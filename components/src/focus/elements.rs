@@ -22,6 +22,8 @@ use super::{
 pub struct FocusScope {
     id: FocusScopeId,
     config: ScopeConfig,
+    active: bool,
+    popup_text_filter: bool,
     child: AnyElement,
 }
 
@@ -41,8 +43,24 @@ impl FocusScope {
                 on_cycle_tab: None,
                 popup_handler: None,
             },
+            active: true,
+            popup_text_filter: false,
             child: child.into_any_element(),
         }
+    }
+
+    /// Controls whether this scope and its descendants register into [`FocusEngine`].
+    /// Setting `false` during closing animations keeps painting while suppressing all nested
+    /// `FocusGroup` and `FocusNode` registrations so nothing leaks into an enclosing base scope.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    /// Marks whether this `ScopeLayer::Popup` scope currently accepts `Space` for text filtering.
+    pub fn popup_text_filter(mut self, active: bool) -> Self {
+        self.popup_text_filter = active;
+        self
     }
 
     /// Sets the preferred initial focus node when the scope mounts or repairs focus.
@@ -110,9 +128,18 @@ impl Element for FocusScope {
         cx: &mut App,
     ) -> Self::PrepaintState {
         init_focus_engine(cx);
-        let schedule_finalize = cx
-            .global_mut::<FocusEngine>()
-            .begin_scope_prepaint(self.id.clone(), self.config.clone());
+        if !self.active {
+            cx.global_mut::<FocusEngine>().push_suppress();
+            self.child.prepaint(window, cx);
+            cx.global_mut::<FocusEngine>().pop_suppress();
+            return;
+        }
+        let schedule_finalize = {
+            let engine = cx.global_mut::<FocusEngine>();
+            let schedule = engine.begin_scope_prepaint(self.id.clone(), self.config.clone());
+            engine.set_popup_text_filter(self.id.clone(), self.popup_text_filter);
+            schedule
+        };
         if schedule_finalize {
             window.defer(cx, |_window, cx| {
                 if let Some(engine) = cx.try_global::<FocusEngine>()

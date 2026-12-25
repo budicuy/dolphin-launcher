@@ -1997,7 +1997,10 @@ impl GamepadShell {
         }
         let library_capturing = self.controller.surface() == GamepadSurface::LibraryOverlay
             && self.library_view.read(cx).is_capturing_back(window, cx);
-        let is_editing = self.is_editing_any_text(cx) || library_capturing;
+        let engine_capturing = cx
+            .try_global::<FocusEngine>()
+            .is_some_and(|e| e.is_capturing_text_or_grab());
+        let is_editing = self.is_editing_any_text(cx) || library_capturing || engine_capturing;
         let dropdown_focused = self.has_focused_open_embedded_dropdown(window, cx);
         if (is_editing || dropdown_focused) && key != "escape" {
             return;

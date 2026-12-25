@@ -1672,14 +1672,6 @@ impl Render for RootShell {
                         cx.stop_propagation();
                         return;
                     }
-                    if key == "tab" {
-                        let delta = if event.keystroke.modifiers.shift { -1 } else { 1 };
-                        this.setup_screen
-                            .update(cx, |s, cx| s.focus_next_target(delta, window, cx));
-                        cx.notify();
-                        cx.stop_propagation();
-                        return;
-                    }
                     if editing {
                         if matches!(key, "escape" | "enter") {
                             let exited = this
@@ -1698,6 +1690,14 @@ impl Render for RootShell {
                         }
                         return;
                     }
+                    if key == "tab" {
+                        let delta = if event.keystroke.modifiers.shift { -1 } else { 1 };
+                        this.setup_screen
+                            .update(cx, |s, cx| s.focus_next_target(delta, window, cx));
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
                     let focus_cmd = match key {
                         "up" => Some(dolphin_components::focus::FocusCommand::Navigate(
                             dolphin_components::focus::FocusDirection::Up,
@@ -1711,7 +1711,14 @@ impl Render for RootShell {
                         "right" => Some(dolphin_components::focus::FocusCommand::Navigate(
                             dolphin_components::focus::FocusDirection::Right,
                         )),
-                        "enter" | "space" => Some(dolphin_components::focus::FocusCommand::Activate),
+                        "enter" => Some(dolphin_components::focus::FocusCommand::Activate),
+                        "space"
+                            if !cx
+                                .try_global::<dolphin_components::focus::FocusEngine>()
+                                .is_some_and(|e| e.top_popup_accepts_text_filter()) =>
+                        {
+                            Some(dolphin_components::focus::FocusCommand::Activate)
+                        }
                         "escape" => Some(dolphin_components::focus::FocusCommand::Back),
                         _ => None,
                     };
@@ -1921,7 +1928,14 @@ impl Render for RootShell {
                         "right" => Some(dolphin_components::focus::FocusCommand::Navigate(
                             dolphin_components::focus::FocusDirection::Right,
                         )),
-                        "enter" | "space" => Some(dolphin_components::focus::FocusCommand::Activate),
+                        "enter" => Some(dolphin_components::focus::FocusCommand::Activate),
+                        "space"
+                            if !cx
+                                .try_global::<dolphin_components::focus::FocusEngine>()
+                                .is_some_and(|e| e.top_popup_accepts_text_filter()) =>
+                        {
+                            Some(dolphin_components::focus::FocusCommand::Activate)
+                        }
                         "escape" => Some(dolphin_components::focus::FocusCommand::Back),
                         _ => None,
                     };
@@ -1966,8 +1980,12 @@ impl Render for RootShell {
                 }
                 if event.keystroke.key == "escape" {
                     if this.global_hud.read(cx).is_hud_preview_lightbox_open(cx) {
-                        this.global_hud
-                            .update(cx, |hud, cx| hud.close_hud_preview_lightbox(cx));
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Back,
+                            dolphin_components::focus::FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
                         let overlay = this.last_active_overlay.clone();
                         this.focus_active_overlay(&overlay, window, cx);
                         cx.stop_propagation();
@@ -2130,7 +2148,7 @@ impl Render for RootShell {
                             "down" => Some(GamepadCommand::Navigate(Direction::Down)),
                             "left" => Some(GamepadCommand::Navigate(Direction::Left)),
                             "right" => Some(GamepadCommand::Navigate(Direction::Right)),
-                            "enter" => Some(GamepadCommand::Confirm),
+                            "enter" | "space" => Some(GamepadCommand::Confirm),
                             _ => None,
                         };
                         if let Some(cmd) = cmd {

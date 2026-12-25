@@ -740,6 +740,7 @@ impl SettingsPanel {
             .or_default()
             .clone();
 
+        let focus_id_click = focus_id.clone();
         let mut trigger = div()
             .id(SharedString::from(button_id))
             .size(t.scale.pixels(28.0))
@@ -770,6 +771,7 @@ impl SettingsPanel {
             .child("⋯")
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
+                let _ = dolphin_components::focus::sync_pointer_focus(cx, &focus_id_click);
                 if this.storage_open_row_menu.as_deref() == Some(menu_key_toggle.as_str()) {
                     this.storage_open_row_menu = None;
                     this.storage_menu_index = 0;
