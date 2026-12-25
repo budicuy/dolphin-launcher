@@ -251,9 +251,9 @@ impl SettingsPanel {
                 Rc::new(move |this, cx| {
                     if let Some(cb) = this.on_open_game_settings.clone() {
                         let install_id = settings_id.clone();
-                        // Defer outside `SettingsPanel::update` so callbacks that close/reset
-                        // the drawer (e.g. Gamepad `open_settings_for_install`) cannot panic
-                        // with a re-entrant entity borrow.
+                        // Defer the external callback outside this `SettingsPanel` update borrow
+                        // too, since callers like Gamepad `open_settings_for_install` re-enter
+                        // `settings_panel.update(...)` to close/reset the drawer.
                         cx.defer(move |cx| {
                             cb(install_id, cx);
                         });
@@ -377,7 +377,16 @@ impl SettingsPanel {
                 let idx = self.storage_menu_index.min(count - 1);
                 self.storage_open_row_menu = None;
                 self.storage_menu_index = 0;
-                (items[idx].3)(self, cx);
+                let action = Rc::clone(&items[idx].3);
+                let entity = cx.entity();
+                // Defer every row menu action outside `SettingsPanel::update` so actions
+                // that close, reset, or navigate the drawer never panic re-entrantly.
+                cx.defer(move |cx| {
+                    let _ = entity.update(cx, |this, cx| {
+                        action(this, cx);
+                        cx.notify();
+                    });
+                });
                 cx.notify();
                 crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Confirm)
             }
@@ -917,11 +926,18 @@ impl SettingsPanel {
                 let item_id = SharedString::from(format!("gp_st_mi_{menu_key}_{idx}"));
                 ActionMenuItem::new(label, move |_, cx| {
                     let action = Rc::clone(&action);
+                    let entity = entity.clone();
                     entity.update(cx, |this, cx| {
                         this.storage_open_row_menu = None;
                         this.storage_menu_index = 0;
-                        action(this, cx);
                         cx.notify();
+                    });
+                    // Run the action after releasing `SettingsPanel`'s borrow cleanly.
+                    cx.defer(move |cx| {
+                        let _ = entity.update(cx, |this, cx| {
+                            action(this, cx);
+                            cx.notify();
+                        });
                     });
                 })
                 .id(item_id)

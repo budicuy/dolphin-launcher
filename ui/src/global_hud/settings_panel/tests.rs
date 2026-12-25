@@ -532,7 +532,7 @@
         };
         gpui_platform::headless().run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
-                cx.update(|cx| {
+                let win = cx.update(|cx| {
                     let (win, _) = open_test_panel(
                         cx,
                         backend,
@@ -592,6 +592,15 @@
                             cx,
                         );
                         panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                    })
+                    .expect("panel update succeeds");
+                    win
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(10))
+                    .await;
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
                         assert!(panel.has_inline_confirmation());
                         assert!(panel.is_capturing_back(cx));
 
@@ -811,7 +820,7 @@
         };
         gpui_platform::headless().run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
-                cx.update(|cx| {
+                let win = cx.update(|cx| {
                     let (win, _) = open_test_panel(cx, backend, vec![game_pfx], Vec::new());
                     win.update(cx, |panel, window, cx| {
                         panel.select_category(SettingsCategory::Storage, cx);
@@ -826,6 +835,15 @@
                             cx,
                         );
                         panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                    })
+                    .expect("panel update succeeds");
+                    win
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(10))
+                    .await;
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
                         panel.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
                             window,
@@ -2414,6 +2432,11 @@
                     })
                     .expect("window update succeeds");
                     assert!(!dd_entity.read(cx).is_open());
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(10))
+                    .await;
+                cx.update(|cx| {
                     assert_eq!(session.read(cx).global_settings.locale, "en_US");
                 });
 
@@ -2813,6 +2836,14 @@ fn storage_dropdown_captures_back_steps_items_and_executes_confirm() {
                         cx
                     ));
                     assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                })
+                .unwrap();
+            });
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(10))
+                .await;
+            cx.update(|cx| {
+                win.update(cx, |panel, window, cx| {
                     assert!(panel.has_inline_confirmation());
                     assert!(panel.is_capturing_back(cx));
 
@@ -3052,6 +3083,54 @@ fn storage_uninstall_error_keeps_row_and_emits_toast() {
                     toasts.iter().any(|t| t.is_error && t.message.contains("Close game first")),
                     "expected error toast, got {toasts:?}"
                 );
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn storage_row_menu_actions_defer_without_reentrant_panic() {
+    let backend = Arc::new(MockSettingsBackend::new());
+    let card = InstallCard {
+        id: "hsr".into(),
+        game_id: "hsr".into(),
+        display_name: "Honkai: Star Rail".into(),
+        icon_path: None,
+        background_image_path: None,
+        installed_version: "3.0.0".into(),
+        latest_version: "3.0.0".into(),
+        sort_order: 0,
+        is_local_game: false,
+        has_custom_background: false,
+        last_played_at: None,
+    };
+    let ran = Rc::new(std::cell::Cell::new(false));
+    let ran_cb = Rc::clone(&ran);
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let (win, _) = cx.update(|cx| open_test_panel(cx, backend, Vec::new(), vec![card]));
+            cx.update(|cx| {
+                win.update(cx, |panel, window, cx| {
+                    let panel_for_cb = cx.entity();
+                    panel.set_on_open_game_settings(Rc::new(move |_, cx| {
+                        panel_for_cb.update(cx, |p, cx| p.reset_state(cx));
+                        ran_cb.set(true);
+                    }));
+                    panel.select_category(SettingsCategory::Storage, cx);
+                    panel.storage_open_row_menu = Some("game_hsr".to_string());
+                    panel.storage_menu_index = 1;
+                    assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                })
+                .unwrap();
+            });
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(20))
+                .await;
+            cx.update(|cx| {
+                assert!(ran.get());
                 cx.quit();
             });
         })

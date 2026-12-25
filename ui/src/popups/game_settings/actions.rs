@@ -1602,12 +1602,10 @@ impl GameSettingsModal {
                     return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Confirm => {
-                    if let Some(selected_api) = self.graphics_api_dropdown.update(cx, |dd, cx| {
-                        let on_select = dd.on_select.take();
-                        let res = dd.confirm_highlighted(window, cx);
-                        dd.on_select = on_select;
-                        res
-                    }) {
+                    if let Some(selected_api) = self
+                        .graphics_api_dropdown
+                        .update(cx, |dd, cx| dd.confirm_highlighted_silent(window, cx))
+                    {
                         self.select_graphics_api(selected_api, cx);
                     }
                     return crate::PanelNavOutcome::ConsumedSilent;
@@ -1641,12 +1639,10 @@ impl GameSettingsModal {
                     return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Confirm => {
-                    if let Some(selected_gb) = self.shader_cache_size_dropdown.update(cx, |dd, cx| {
-                        let on_select = dd.on_select.take();
-                        let res = dd.confirm_highlighted(window, cx);
-                        dd.on_select = on_select;
-                        res
-                    }) {
+                    if let Some(selected_gb) = self
+                        .shader_cache_size_dropdown
+                        .update(cx, |dd, cx| dd.confirm_highlighted_silent(window, cx))
+                    {
                         self.select_shader_cache_size(selected_gb, cx);
                     }
                     return crate::PanelNavOutcome::ConsumedSilent;
@@ -1680,12 +1676,10 @@ impl GameSettingsModal {
                     return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Confirm => {
-                    if let Some(selected) = self.local_proton_dropdown.update(cx, |dd, cx| {
-                        let on_select = dd.on_select.take();
-                        let res = dd.confirm_highlighted(window, cx);
-                        dd.on_select = on_select;
-                        res
-                    }) {
+                    if let Some(selected) = self
+                        .local_proton_dropdown
+                        .update(cx, |dd, cx| dd.confirm_highlighted_silent(window, cx))
+                    {
                         let mut next = self.active_local_runtime_settings(cx);
                         next.proton_name = selected;
                         self.save_local_runtime_setting(next, cx);
@@ -1721,12 +1715,10 @@ impl GameSettingsModal {
                     return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Confirm => {
-                    if let Some(selected) = self.local_steamrt_dropdown.update(cx, |dd, cx| {
-                        let on_select = dd.on_select.take();
-                        let res = dd.confirm_highlighted(window, cx);
-                        dd.on_select = on_select;
-                        res
-                    }) {
+                    if let Some(selected) = self
+                        .local_steamrt_dropdown
+                        .update(cx, |dd, cx| dd.confirm_highlighted_silent(window, cx))
+                    {
                         let mut next = self.active_local_runtime_settings(cx);
                         next.steamrt = selected;
                         self.save_local_runtime_setting(next, cx);

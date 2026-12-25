@@ -1761,6 +1761,19 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                             app
                         ));
                         assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                    })
+                    .expect("open prefixes and confirm delete succeeds");
+            });
+
+            // Row menu actions execute via cx.defer to prevent re-entrant entity updates.
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(10))
+                .await;
+
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                shell_window
+                    .update(cx, |shell, win, app| {
                         assert!(shell.settings_panel().read(app).has_inline_confirmation());
 
                         // Submit must be blocked from closing SettingsDrawer while inline confirmation is active
@@ -1768,7 +1781,7 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
                         assert!(shell.settings_panel().read(app).has_inline_confirmation());
                     })
-                    .expect("open prefixes and trigger inline confirm succeeds");
+                    .expect("inline confirmation blocks submit");
 
                 // "tab", "d", "n" must all be blocked while inline confirmation is active
                 for key in ["tab", "d", "n"] {

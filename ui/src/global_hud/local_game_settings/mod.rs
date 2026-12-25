@@ -337,14 +337,9 @@ impl SettingsPanel {
                     crate::PanelNavOutcome::ConsumedSilent
                 }
                 GamepadCommand::Confirm => {
-                    if let Some(chosen) =
-                        self.local_game_default_proton_dropdown
-                            .update(cx, |dd, cx| {
-                                let on_select = dd.on_select.take();
-                                let res = dd.confirm_highlighted(window, cx);
-                                dd.on_select = on_select;
-                                res
-                            })
+                    if let Some(chosen) = self
+                        .local_game_default_proton_dropdown
+                        .update(cx, |dd, cx| dd.confirm_highlighted_silent(window, cx))
                     {
                         self.set_local_game_default_proton(chosen, cx);
                     }
@@ -376,14 +371,9 @@ impl SettingsPanel {
                     crate::PanelNavOutcome::ConsumedSilent
                 }
                 GamepadCommand::Confirm => {
-                    if let Some(chosen) =
-                        self.local_game_default_steamrt_dropdown
-                            .update(cx, |dd, cx| {
-                                let on_select = dd.on_select.take();
-                                let res = dd.confirm_highlighted(window, cx);
-                                dd.on_select = on_select;
-                                res
-                            })
+                    if let Some(chosen) = self
+                        .local_game_default_steamrt_dropdown
+                        .update(cx, |dd, cx| dd.confirm_highlighted_silent(window, cx))
                     {
                         self.set_local_game_default_steamrt(chosen, cx);
                     }

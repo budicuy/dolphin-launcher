@@ -1129,12 +1129,10 @@ impl SettingsPanel {
                     return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Confirm => {
-                    if let Some(chosen) = self.language_dropdown.update(cx, |dd, cx| {
-                        let on_select = dd.on_select.take();
-                        let res = dd.confirm_highlighted(window, cx);
-                        dd.on_select = on_select;
-                        res
-                    }) {
+                    if let Some(chosen) = self
+                        .language_dropdown
+                        .update(cx, |dd, cx| dd.confirm_highlighted_silent(window, cx))
+                    {
                         self.set_language(chosen, cx);
                     }
                     return crate::PanelNavOutcome::ConsumedSilent;

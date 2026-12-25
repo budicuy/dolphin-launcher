@@ -13,11 +13,11 @@ use gpui::{
 use crate::tokens::{DesignTokens, ThemeExt};
 use crate::LocaleExt;
 
-/// Selection callback handler type for `SelectDropdown`.
-pub type DropdownSelectHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut Context<SelectDropdown<T>>)>;
+/// Selection callback handler type for `SelectDropdown` (invoked via `window.defer` outside entity borrows).
+pub type DropdownSelectHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
-/// Close callback handler type for `SelectDropdown`.
-pub type DropdownCloseHandler<T> = Rc<dyn Fn(&mut Window, &mut Context<SelectDropdown<T>>)>;
+/// Close callback handler type for `SelectDropdown` (invoked via `window.defer` outside entity borrows).
+pub type DropdownCloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Localized label formatter type for `SelectDropdown`.
 pub type DropdownLocalizedLabelFn<T> = Rc<dyn Fn(&T, &App) -> SharedString>;
@@ -35,7 +35,7 @@ pub struct SelectDropdown<T: Clone + 'static> {
     pub placeholder: SharedString,
     has_custom_placeholder: bool,
     pub on_select: Option<DropdownSelectHandler<T>>,
-    pub on_close: Option<DropdownCloseHandler<T>>,
+    pub on_close: Option<DropdownCloseHandler>,
     scroll_handle: UniformListScrollHandle,
     trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     menu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -95,28 +95,26 @@ impl<T: Clone + 'static> SelectDropdown<T> {
         }
     }
 
-    /// Attaches selection callback.
-    pub fn on_select(
-        mut self,
-        handler: impl Fn(&T, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Self {
+    /// Attaches selection callback (executed via `window.defer` outside entity borrows).
+    pub fn on_select(mut self, handler: impl Fn(&T, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
         self
     }
 
     /// Attaches close callback fired when the dropdown closes via selection, Escape, Enter, Tab,
-    /// trigger toggle, or clicking outside.
-    pub fn on_close(
-        mut self,
-        handler: impl Fn(&mut Window, &mut Context<Self>) + 'static,
-    ) -> Self {
+    /// trigger toggle, or clicking outside (executed via `window.defer` outside entity borrows).
+    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(handler));
         self
     }
 
+    /// Defers `on_close` outside the current entity borrow so parent callbacks may safely
+    /// update or reset either the dropdown or its owning view.
     fn fire_on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ref handler) = self.on_close.clone() {
-            handler(window, cx);
+        if let Some(handler) = self.on_close.clone() {
+            window.defer(cx, move |window, cx| {
+                handler(window, cx);
+            });
         }
     }
 
@@ -206,13 +204,33 @@ impl<T: Clone + 'static> SelectDropdown<T> {
 
     /// Confirms the currently highlighted item if the menu is open, returning the selected item.
     pub fn confirm_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<T> {
+        self.confirm_highlighted_inner(window, cx, true)
+    }
+
+    /// Confirms the highlighted item without invoking `on_select`, for gamepad/keyboard
+    /// callers that apply the returned selection directly without temporarily clearing `on_select`.
+    /// Visual close, SFX, and deferred `on_close` still run normally.
+    pub fn confirm_highlighted_silent(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<T> {
+        self.confirm_highlighted_inner(window, cx, false)
+    }
+
+    fn confirm_highlighted_inner(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        emit_on_select: bool,
+    ) -> Option<T> {
         if !self.open {
             return None;
         }
         let indices = self.filtered_indices(cx);
         if let Some(&original_idx) = indices.get(self.highlighted_index) {
             let item = self.items[original_idx].clone();
-            self.select_filtered(self.highlighted_index, window, cx);
+            self.select_filtered_inner(self.highlighted_index, window, cx, emit_on_select);
             Some(item)
         } else {
             self.close(cx);
@@ -252,6 +270,18 @@ impl<T: Clone + 'static> SelectDropdown<T> {
     }
 
     fn select_filtered(&mut self, filtered_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_filtered_inner(filtered_idx, window, cx, true);
+    }
+
+    /// Updates local dropdown state synchronously while deferring `on_select` and `on_close`
+    /// via `window.defer` so parent callbacks cannot trigger re-entrant entity borrow panics.
+    fn select_filtered_inner(
+        &mut self,
+        filtered_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        emit_on_select: bool,
+    ) {
         let indices = self.filtered_indices(cx);
         if let Some(&original_idx) = indices.get(filtered_idx) {
             self.selected_index = Some(original_idx);
@@ -259,8 +289,10 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             self.menu_bounds.set(None);
             crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
             let item = self.items[original_idx].clone();
-            if let Some(ref handler) = self.on_select.clone() {
-                handler(&item, window, cx);
+            if emit_on_select && let Some(handler) = self.on_select.clone() {
+                window.defer(cx, move |window, cx| {
+                    handler(&item, window, cx);
+                });
             }
             self.fire_on_close(window, cx);
             cx.notify();
@@ -710,10 +742,10 @@ mod tests {
             .run(|cx| {
                 cx.set_global(DesignTokens::default());
                 cx.spawn(async move |cx| {
+                    let selected_log: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
+                    let selected_log_cb = Rc::clone(&selected_log);
+                    let selected_log_check = Rc::clone(&selected_log);
                     cx.update(|cx| {
-                        let selected_log: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
-                        let selected_log_cb = Rc::clone(&selected_log);
-
                         let window = cx
                             .open_window(WindowOptions::default(), move |_window, cx| {
                                 cx.new(|cx| {
@@ -761,14 +793,15 @@ mod tests {
                                 assert!(dropdown.move_highlight(1, cx));
                                 assert_eq!(dropdown.highlighted_index, 2);
 
-                                // Confirm highlighted selects Item 2, triggers on_select, closes menu
+                                // Confirm highlighted selects Item 2, closes menu immediately, and
+                                // defers `on_select` until after the entity borrow releases.
                                 assert_eq!(
                                     dropdown.confirm_highlighted(window, cx).as_deref(),
                                     Some("Item 2")
                                 );
                                 assert!(!dropdown.is_open());
                                 assert_eq!(dropdown.selected_index, Some(2));
-                                assert_eq!(selected_log.get(), Some(2));
+                                assert_eq!(selected_log.get(), None);
 
                                 // Reopen -> highlight starts at selected_index (2)
                                 dropdown.open_menu(cx);
@@ -780,10 +813,14 @@ mod tests {
                                 dropdown.close(cx);
                                 assert!(!dropdown.is_open());
                                 assert_eq!(dropdown.selected_index, Some(2));
-                                assert_eq!(selected_log.get(), Some(2));
                             })
                             .expect("dropdown window update succeeds");
-
+                    });
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(10))
+                        .await;
+                    cx.update(|cx| {
+                        assert_eq!(selected_log_check.get(), Some(2));
                         cx.quit();
                     });
                 })
@@ -873,7 +910,7 @@ mod tests {
                 let selected_for_dd = Rc::clone(&selected_for_dd);
                 let selected_item = Rc::clone(&selected_item);
                 cx.spawn(async move |cx| {
-                    cx.update(|cx| {
+                    let (window, dropdown) = cx.update(|cx| {
                         let dropdown_holder = Rc::new(RefCell::new(None));
                         let dropdown_holder_cb = Rc::clone(&dropdown_holder);
                         let window = cx
@@ -957,14 +994,36 @@ mod tests {
                             bubbled_keys.borrow()
                         );
 
-                        // 3. `enter` selects highlighted item, stops propagation, closes, and fires on_close.
+                        // 3. `enter` selects highlighted item, stops propagation, closes, and defers on_select/on_close.
                         dispatch_key(cx, "enter", None);
                         assert!(!dropdown.read(cx).is_open());
+                        assert!(bubbled_keys.borrow().is_empty());
+                        (window, dropdown)
+                    });
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(10))
+                        .await;
+                    let (window, dropdown) = cx.update(|cx| {
                         assert_eq!(selected_item.borrow().as_deref(), Some("Alpha"));
                         assert_eq!(close_count.get(), 1);
-                        assert!(bubbled_keys.borrow().is_empty());
 
-                        // 4. `down` opens and syncs highlight to newly selected index (0), `escape` closes & fires on_close.
+                        let dispatch_key = |cx: &mut App, key: &str, key_char: Option<&str>| {
+                            let any_window: gpui::AnyWindowHandle = window.into();
+                            any_window
+                                .update(cx, |_root, window, cx| {
+                                    window.dispatch_keystroke(
+                                        Keystroke {
+                                            modifiers: Modifiers::default(),
+                                            key: key.to_string(),
+                                            key_char: key_char.map(str::to_string),
+                                        },
+                                        cx,
+                                    );
+                                })
+                                .expect("dispatch keystroke succeeds");
+                        };
+
+                        // 4. `down` opens and syncs highlight to newly selected index (0), `escape` closes & defers on_close.
                         dispatch_key(cx, "down", None);
                         {
                             let dd = dropdown.read(cx);
@@ -973,16 +1032,44 @@ mod tests {
                         }
                         dispatch_key(cx, "escape", None);
                         assert!(!dropdown.read(cx).is_open());
-                        assert_eq!(close_count.get(), 2);
                         assert!(bubbled_keys.borrow().is_empty());
+                        (window, dropdown)
+                    });
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(10))
+                        .await;
+                    let (window, dropdown) = cx.update(|cx| {
+                        assert_eq!(close_count.get(), 2);
 
-                        // 5. `enter` opens, `tab` closes, fires on_close, AND bubbles to parent.
+                        let dispatch_key = |cx: &mut App, key: &str, key_char: Option<&str>| {
+                            let any_window: gpui::AnyWindowHandle = window.into();
+                            any_window
+                                .update(cx, |_root, window, cx| {
+                                    window.dispatch_keystroke(
+                                        Keystroke {
+                                            modifiers: Modifiers::default(),
+                                            key: key.to_string(),
+                                            key_char: key_char.map(str::to_string),
+                                        },
+                                        cx,
+                                    );
+                                })
+                                .expect("dispatch keystroke succeeds");
+                        };
+
+                        // 5. `enter` opens, `tab` closes, defers on_close, AND bubbles to parent.
                         dispatch_key(cx, "enter", None);
                         assert!(dropdown.read(cx).is_open());
                         dispatch_key(cx, "tab", None);
                         assert!(!dropdown.read(cx).is_open());
-                        assert_eq!(close_count.get(), 3);
                         assert_eq!(bubbled_keys.borrow().as_slice(), &["tab".to_string()]);
+                        (window, dropdown)
+                    });
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(10))
+                        .await;
+                    cx.update(|cx| {
+                        assert_eq!(close_count.get(), 3);
 
                         // 6. Trigger `toggle_open` also syncs highlighted_index to selected_index (0) and clamps.
                         dropdown.update(cx, |d, cx| {
@@ -992,7 +1079,7 @@ mod tests {
                         assert!(dropdown.read(cx).is_open());
                         assert_eq!(dropdown.read(cx).highlighted_index, 2);
 
-                        // 7. `select_filtered` closes menu and fires on_close.
+                        // 7. `select_filtered` closes menu and defers on_select/on_close.
                         window
                             .update(cx, |_root, window, cx| {
                                 dropdown.update(cx, |d, cx| {
@@ -1001,6 +1088,11 @@ mod tests {
                             })
                             .expect("select_filtered succeeds");
                         assert!(!dropdown.read(cx).is_open());
+                    });
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(10))
+                        .await;
+                    cx.update(|cx| {
                         assert_eq!(selected_item.borrow().as_deref(), Some("Beta"));
                         assert_eq!(close_count.get(), 4);
 
@@ -1008,6 +1100,84 @@ mod tests {
                     });
                 })
                 .detach();
+            });
+    }
+
+    #[test]
+    fn select_dropdown_on_close_can_update_parent_without_reentrant_panic() {
+        struct Host(gpui::Entity<SelectDropdown<String>>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.clone())
+            }
+        }
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx: &mut App| {
+                cx.set_global(DesignTokens::default());
+                cx.spawn(async move |cx| {
+                let closed = Rc::new(std::cell::Cell::new(false));
+                let selected = Rc::new(std::cell::RefCell::new(None::<String>));
+                let (window, dropdown) = cx.update(|cx| {
+                    let dropdown_slot: Rc<
+                        std::cell::RefCell<Option<gpui::Entity<SelectDropdown<String>>>>,
+                    > = Rc::new(std::cell::RefCell::new(None));
+                    let slot_sel = Rc::clone(&dropdown_slot);
+                    let slot_close = Rc::clone(&dropdown_slot);
+                    let closed_cb = Rc::clone(&closed);
+                    let selected_cb = Rc::clone(&selected);
+
+                    let mut created_dd = None;
+                    let window = cx
+                        .open_window(WindowOptions::default(), |_, cx| {
+                            let dd = cx.new(|cx| {
+                                SelectDropdown::new(
+                                    vec!["Alpha".to_string(), "Beta".to_string()],
+                                    |s| SharedString::from(s.clone()),
+                                    cx,
+                                )
+                                .on_select(move |val, _, cx| {
+                                    *selected_cb.borrow_mut() = Some(val.clone());
+                                    if let Some(ent) = slot_sel.borrow().as_ref() {
+                                        ent.update(cx, |d, _| d.filter_query.clear());
+                                    }
+                                })
+                                .on_close(move |_, cx| {
+                                    closed_cb.set(true);
+                                    if let Some(ent) = slot_close.borrow().as_ref() {
+                                        ent.update(cx, |d, cx| d.close(cx));
+                                    }
+                                })
+                            });
+                            *dropdown_slot.borrow_mut() = Some(dd.clone());
+                            created_dd = Some(dd.clone());
+                            cx.new(|_| Host(dd))
+                        })
+                        .expect("open window");
+                    (window, created_dd.expect("dropdown"))
+                });
+
+                cx.update(|cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            dropdown.update(cx, |d, cx| {
+                                d.open_menu(cx);
+                                d.select_filtered(1, window, cx);
+                            });
+                        })
+                        .expect("deferred callbacks must not panic re-entrantly");
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+                cx.update(|cx| {
+                    assert_eq!(selected.borrow().as_deref(), Some("Beta"));
+                    assert!(closed.get());
+                    cx.quit();
+                });
+            })
+            .detach();
             });
     }
 }
