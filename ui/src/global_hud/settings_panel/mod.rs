@@ -216,7 +216,7 @@ pub struct SettingsPanel {
     xxmi_game_toggles: std::collections::HashMap<dolphin_domain::XxmiPackageId, Entity<ToggleSwitch>>,
     nrmm_auto_launch_toggle: Entity<ToggleSwitch>,
 
-    scroll_handle: ScrollHandle,
+    pub(super) scroll_handle: ScrollHandle,
     pub(super) editing_text: bool,
     expanded_proton_changelog: Option<String>,
     expanded_hud_changelog: Option<String>,

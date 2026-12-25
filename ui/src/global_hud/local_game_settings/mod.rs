@@ -18,7 +18,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dolphin_app_state::format_bytes_compact;
-use dolphin_components::focus::{FocusNodeId, TabActivationMode};
+use dolphin_components::focus::{
+    FocusDirection, FocusGroup, FocusNodeId, SpilloverPolicy, TabActivationMode,
+};
 use dolphin_components::select_dropdown::SelectDropdown;
 use dolphin_components::tooltip::TooltipWrapper;
 use dolphin_components::{
@@ -1205,6 +1207,8 @@ impl SettingsPanel {
         }
 
         // 2. Flat underline tab bar: General | Proton | Add-ons.
+        // Separate FocusGroup ensures Down always enters the top row of `local_game.body`
+        // (e.g. Default Proton) instead of skipping to the full-width Guide card below.
         let mut main_tabs = div()
             .w_full()
             .border_b_1()
@@ -1225,11 +1229,26 @@ impl SettingsPanel {
                     })),
             );
         }
-        items.push(main_tabs.into_any_element());
+        items.push(
+            FocusGroup::new("local_game.tabs", main_tabs)
+                .scroll_handle(self.scroll_handle.clone())
+                .spillover(
+                    FocusDirection::Down,
+                    "local_game.body",
+                    SpilloverPolicy::NearestSpatial,
+                )
+                .spillover(
+                    FocusDirection::Left,
+                    "settings.rail",
+                    SpilloverPolicy::LastFocusedOrNearest,
+                )
+                .into_any_element(),
+        );
 
-        // 3. Host python3 notice & active operation banner remain visible across all tabs.
+        // 3. Host python3 notice, active operation banner (visible on all tabs), and tab body.
+        let mut body_col = div().w_full().flex().flex_col().gap(t.scale.space_md());
         if !status.has_python3 {
-            items.push(
+            body_col = body_col.child(
                 div()
                     .w_full()
                     .p(t.scale.space_sm())
@@ -1239,26 +1258,36 @@ impl SettingsPanel {
                     .border_color(t.colors.warning)
                     .text_size(t.typography.xs())
                     .text_color(t.colors.warning)
-                    .child(cx.tr("local_runtime.python3_missing_notice"))
-                    .into_any_element(),
+                    .child(cx.tr("local_runtime.python3_missing_notice")),
             );
         }
         if let Some(op_el) = self.render_active_op_banner(&overview.op_state, t, cx) {
-            items.push(op_el);
+            body_col = body_col.child(op_el);
         }
 
-        // 4. Active tab body.
-        match self.local_game_tab {
-            LocalGameTab::General => {
-                items.extend(self.render_general_tab(&overview, t, cx));
-            }
-            LocalGameTab::Proton => {
-                items.extend(self.render_proton_builds_tab(&overview, t, cx));
-            }
-            LocalGameTab::Addons => {
-                items.extend(self.render_addons_tab(&overview, t, cx));
-            }
+        let tab_children = match self.local_game_tab {
+            LocalGameTab::General => self.render_general_tab(&overview, t, cx),
+            LocalGameTab::Proton => self.render_proton_builds_tab(&overview, t, cx),
+            LocalGameTab::Addons => self.render_addons_tab(&overview, t, cx),
+        };
+        for child in tab_children {
+            body_col = body_col.child(child);
         }
+        items.push(
+            FocusGroup::new("local_game.body", body_col)
+                .scroll_handle(self.scroll_handle.clone())
+                .spillover(
+                    FocusDirection::Up,
+                    "local_game.tabs",
+                    SpilloverPolicy::LastFocusedOrNearest,
+                )
+                .spillover(
+                    FocusDirection::Left,
+                    "settings.rail",
+                    SpilloverPolicy::LastFocusedOrNearest,
+                )
+                .into_any_element(),
+        );
 
         // Extra bottom scroll space so open dropdowns in General are never clipped.
         items.push(div().h(Pixels::from(140.0)).flex_shrink_0().into_any_element());

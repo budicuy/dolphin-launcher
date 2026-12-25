@@ -161,7 +161,7 @@
                                     Some(&FocusNodeId::from("gp_set_local_game_anticheat_rm_btn"))
                                 );
                                 let _ = FocusEngine::dispatch_command(
-                                    FocusCommand::Navigate(FocusDirection::Down),
+                                    FocusCommand::Navigate(FocusDirection::Right),
                                     FocusInputMode::Keyboard,
                                     window,
                                     cx,
@@ -173,20 +173,51 @@
                                         "gp_set_local_game_anticheat_toggle"
                                     ))
                                 );
+                                let _ = FocusEngine::dispatch_command(
+                                    FocusCommand::Navigate(FocusDirection::Down),
+                                    FocusInputMode::Keyboard,
+                                    window,
+                                    cx,
+                                );
+                                assert_eq!(
+                                    cx.global::<FocusEngine>()
+                                        .active_node(&FocusScopeId::from("settings_panel")),
+                                    Some(&FocusNodeId::from("gp_set_local_game_voices_btn"))
+                                );
+                                let _ = FocusEngine::dispatch_command(
+                                    FocusCommand::Navigate(FocusDirection::Down),
+                                    FocusInputMode::Keyboard,
+                                    window,
+                                    cx,
+                                );
+                                assert_eq!(
+                                    cx.global::<FocusEngine>()
+                                        .active_node(&FocusScopeId::from("settings_panel")),
+                                    Some(&FocusNodeId::from(
+                                        "gp_set_local_game_steamrt4_rm_btn"
+                                    ))
+                                );
                                 let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
                                     &FocusNodeId::from("gp_set_local_game_tab_addons"),
                                 );
                                 let _ = FocusEngine::dispatch_command(
-                                    FocusCommand::Navigate(FocusDirection::Right),
+                                    FocusCommand::Navigate(FocusDirection::Left),
                                     FocusInputMode::Keyboard,
                                     window,
                                     cx,
+                                );
+                                assert_eq!(
+                                    cx.global::<FocusEngine>()
+                                        .active_node(&FocusScopeId::from("settings_panel")),
+                                    Some(&FocusNodeId::from("gp_set_local_game_tab_proton"))
                                 );
                             })
                             .expect("nav addons");
                         assert_eq!(
                             std::mem::take(&mut *events.lock().unwrap()),
                             vec![
+                                ComponentSfxEvent::Focus,
+                                ComponentSfxEvent::Focus,
                                 ComponentSfxEvent::Focus,
                                 ComponentSfxEvent::Focus,
                                 ComponentSfxEvent::Move,

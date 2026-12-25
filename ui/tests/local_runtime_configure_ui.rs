@@ -356,6 +356,12 @@ async fn flush_tasks(cx: &mut gpui::AsyncApp) {
 
 #[test]
 fn configure_local_game_label_and_zero_refresh_references() {
+    assert_eq!(
+        LocalGameTab::ALL,
+        [LocalGameTab::General, LocalGameTab::Proton, LocalGameTab::Addons]
+    );
+    assert_eq!(LocalGameTab::default(), LocalGameTab::General);
+
     let source = concat!(
         include_str!("../src/global_hud/local_game_settings/mod.rs"),
         include_str!("../src/global_hud/local_game_settings/helpers.rs"),
@@ -372,10 +378,11 @@ fn configure_local_game_label_and_zero_refresh_references() {
         "refresh_cooldown",
         "rate_limit_notice",
         "proton_available_empty",
+        "status_ready",
     ] {
         assert!(
             !source.contains(forbidden),
-            "local_game_settings.rs must not reference `{forbidden}`"
+            "local_game_settings must not reference `{forbidden}`"
         );
     }
 
@@ -438,7 +445,7 @@ fn umu_up_to_date_hides_update_and_outdated_shows_update() {
                     assert!(has_node(cx, "gp_set_local_game_umu_repair_btn"));
                     assert!(has_node(cx, "gp_set_local_game_umu_uninstall_btn"));
 
-                    // Now simulate outdated umu-run
+                    // Outdated umu-run shows Update alongside Repair and Uninstall.
                     sess.update(cx, |s, cx| {
                         s.local_runtime.status.umu_version = Some("1.4.3".to_string());
                         s.local_runtime.status.umu_latest_version = Some("1.4.4-patch".to_string());
@@ -449,7 +456,7 @@ fn umu_up_to_date_hides_update_and_outdated_shows_update() {
                     assert!(has_node(cx, "gp_set_local_game_umu_repair_btn"));
                     assert!(has_node(cx, "gp_set_local_game_umu_uninstall_btn"));
 
-                    // Now simulate not installed
+                    // Missing umu-run shows Install only.
                     sess.update(cx, |s, cx| {
                         s.local_runtime.status.umu_installed = false;
                         s.local_runtime.status.umu_version = None;
@@ -505,9 +512,26 @@ fn copy_path_open_folder_tabs_and_max_eight_releases() {
                 });
                 let scope = FocusScopeId::from("settings_panel");
 
-                // Copy Path via FocusEngine Activate
+                // Default tab is General, containing Copy Path, Open Folder, Guide thumb, and dropdowns.
                 cx.update(|cx| {
+                    assert_eq!(panel.read(cx).local_game_tab(), LocalGameTab::General);
                     assert!(!panel.read(cx).local_game_path_copied());
+                    let ids: Vec<_> = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&scope)
+                        .iter()
+                        .map(|n| n.id.as_str().to_string())
+                        .collect();
+                    for expected in [
+                        "gp_set_local_game_default_proton_dd",
+                        "gp_set_local_game_default_steamrt_dd",
+                        "gp_set_local_game_umu_repair_btn",
+                        "gp_set_local_game_copy_path_btn",
+                        "gp_set_local_game_open_folder_btn",
+                        "gp_set_local_game_guide_thumb",
+                    ] {
+                        assert!(ids.iter().any(|id| id == expected), "missing {expected}");
+                    }
                     let _ = cx.update_window(win.into(), |_, window, cx| {
                         let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
                             &FocusNodeId::from("gp_set_local_game_copy_path_btn"),
@@ -535,7 +559,7 @@ fn copy_path_open_folder_tabs_and_max_eight_releases() {
                 );
                 assert!(
                     source.contains("cx.write_to_clipboard(ClipboardItem::new_string(path))"),
-                    "Copy Path must call cx.write_to_clipboard(ClipboardItem::new_string(path))"
+                    "Copy must call cx.write_to_clipboard(ClipboardItem::new_string(path))"
                 );
 
                 // Open Folder via FocusEngine Activate
@@ -555,9 +579,14 @@ fn copy_path_open_folder_tabs_and_max_eight_releases() {
                 flush_tasks(cx).await;
                 assert_eq!(backend.open_dir_calls.load(Ordering::SeqCst), 1);
 
-                // Max 8 Proton releases even when backend returned 12
+                // Proton tab caps at 8 releases even when backend returned 12.
                 cx.update(|cx| {
-                    assert_eq!(panel.read(cx).local_game_tab(), LocalGameTab::ProtonBuilds);
+                    win.update(cx, |p, _, cx| {
+                        p.set_local_game_tab(LocalGameTab::Proton, cx);
+                    })
+                    .unwrap();
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                    assert_eq!(panel.read(cx).local_game_tab(), LocalGameTab::Proton);
                     let release_nodes = cx
                         .global::<FocusEngine>()
                         .scope_nodes(&scope)
@@ -571,7 +600,7 @@ fn copy_path_open_folder_tabs_and_max_eight_releases() {
                     assert_eq!(MAX_PROTON_RELEASES_UI, 8);
                 });
 
-                // Switch to Add-ons tab
+                // Add-ons tab holds Anti-Cheat, Voice Files, steamrt4, and steamrt3 together.
                 cx.update(|cx| {
                     win.update(cx, |p, _, cx| {
                         p.set_local_game_tab(LocalGameTab::Addons, cx);
@@ -591,27 +620,6 @@ fn copy_path_open_folder_tabs_and_max_eight_releases() {
                         "gp_set_local_game_voices_btn",
                         "gp_set_local_game_voices_rm_btn",
                         "gp_set_local_game_voices_toggle",
-                    ] {
-                        assert!(ids.iter().any(|id| id == expected), "missing {expected}");
-                    }
-                });
-
-                // Switch to Legacy SteamRT3 tab
-                cx.update(|cx| {
-                    win.update(cx, |p, _, cx| {
-                        p.set_local_game_tab(LocalGameTab::LegacySteamRt3, cx);
-                    })
-                    .unwrap();
-                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
-                    let ids: Vec<_> = cx
-                        .global::<FocusEngine>()
-                        .scope_nodes(&scope)
-                        .iter()
-                        .map(|n| n.id.as_str().to_string())
-                        .collect();
-                    for expected in [
-                        "gp_set_local_game_default_proton_dd",
-                        "gp_set_local_game_default_steamrt_dd",
                         "gp_set_local_game_steamrt4_repair_btn",
                         "gp_set_local_game_steamrt4_rm_btn",
                         "gp_set_local_game_steamrt3_btn",
@@ -661,8 +669,9 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
                     panel_entity.update(cx, |p, cx| p.focus_local_game(cx));
                     (win, panel_entity, sess)
                 });
+                let scope = FocusScopeId::from("settings_panel");
 
-                // Default Proton SelectDropdown items & FocusEngine Popup back capture
+                // Default Proton SelectDropdown items & FocusEngine Popup back capture.
                 cx.update(|cx| {
                     init_focus_engine(cx);
                     assert_eq!(
@@ -690,18 +699,12 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
                 cx.update(|cx| {
                     assert!(panel_entity.read(cx).local_game_default_proton_dropdown().read(cx).is_open());
                     assert!(panel_entity.read(cx).is_capturing_back(cx));
-                    let _ = cx.update_window(win.into(), |_, window, cx| {
-                        let _ = window.draw(cx);
-                        let _ = FocusEngine::dispatch_command(
-                            FocusCommand::Back,
-                            FocusInputMode::Keyboard,
-                            window,
-                            cx,
-                        );
-                    });
+                    // Switching tab closes any open dropdown (Review Focus #3).
+                    panel_entity.update(cx, |p, cx| p.set_local_game_tab(LocalGameTab::Proton, cx));
+                    assert!(!panel_entity.read(cx).local_game_default_proton_dropdown().read(cx).is_open());
+                    panel_entity.update(cx, |p, cx| p.set_local_game_tab(LocalGameTab::General, cx));
                 });
                 cx.update(|cx| {
-                    assert!(!panel_entity.read(cx).local_game_default_proton_dropdown().read(cx).is_open());
                     let _ = cx.update_window(win.into(), |_, window, cx| {
                         let _ = window.draw(cx);
                         let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
@@ -745,7 +748,7 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
                     Some("Proton-CachyOS-11.0")
                 );
 
-                // ToggleSwitches disable when addon uninstalled, enable when installed
+                // ToggleSwitches disable when addon uninstalled, enable when installed.
                 cx.update(|cx| {
                     assert!(
                         !panel_entity
@@ -789,7 +792,7 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
                 });
                 flush_tasks(cx).await;
 
-                // Uninstall confirmation: umu-run via FocusEngine button activation & Dialog Back
+                // Uninstall confirmation: focuses Cancel, Back dismisses only banner (Review Focus #4).
                 cx.update(|cx| {
                     let _ = cx.update_window(win.into(), |_, window, cx| {
                         let _ = window.draw(cx);
@@ -813,6 +816,13 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
                     assert_eq!(backend.remove_umu_calls.load(Ordering::SeqCst), 0);
                     let _ = cx.update_window(win.into(), |_, window, cx| {
                         let _ = window.draw(cx);
+                        let confirm_scope = FocusScopeId::from("settings_inline_confirm");
+                        assert_eq!(
+                            cx.global::<FocusEngine>()
+                                .active_node(&confirm_scope)
+                                .map(|n| n.as_str()),
+                            Some("gp_set_confirm_cancel_btn")
+                        );
                         let _ = FocusEngine::dispatch_command(
                             FocusCommand::Back,
                             FocusInputMode::Keyboard,
@@ -878,12 +888,30 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
                 flush_tasks(cx).await;
                 assert_eq!(backend.remove_umu_calls.load(Ordering::SeqCst), 1);
 
-                // Render smoke across all 3 tabs + active progress + failed state
-                win.update(cx, |panel, window, cx| {
-                    for tab in LocalGameTab::ALL {
-                        panel.set_local_game_tab(tab, cx);
-                        let _ = gpui::Render::render(panel, window, cx);
-                    }
+                // Removing last Proton/SteamRT reverts General to Download buttons (Review Focus #2).
+                cx.update(|cx| {
+                    sess.update(cx, |s, cx| {
+                        s.local_runtime.status.installed_protons.clear();
+                        s.local_runtime.status.steamrt4_installed = false;
+                        s.local_runtime.status.steamrt3_installed = false;
+                        s.local_runtime.status.recompute_readiness();
+                        cx.notify();
+                    });
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                    let ids: Vec<_> = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&scope)
+                        .iter()
+                        .map(|n| n.id.as_str().to_string())
+                        .collect();
+                    assert!(ids.iter().any(|id| id == "gp_set_local_game_go_proton_btn"));
+                    assert!(ids.iter().any(|id| id == "gp_set_local_game_go_steamrt_btn"));
+                    assert!(!ids.iter().any(|id| id == "gp_set_local_game_default_proton_dd"));
+                    assert!(!ids.iter().any(|id| id == "gp_set_local_game_default_steamrt_dd"));
+                });
+
+                // Active operation banner stays visible on all 3 tabs (Review Focus #5).
+                cx.update(|cx| {
                     sess.update(cx, |s, cx| {
                         s.local_runtime.op_state = LocalRuntimeOpState::Downloading {
                             target: "steamrt4".to_string(),
@@ -893,34 +921,168 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
                         };
                         cx.notify();
                     });
-                    let _ = gpui::Render::render(panel, window, cx);
+                    for tab in LocalGameTab::ALL {
+                        panel_entity.update(cx, |p, cx| p.set_local_game_tab(tab, cx));
+                        let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                        let has_cancel = cx
+                            .global::<FocusEngine>()
+                            .scope_nodes(&scope)
+                            .iter()
+                            .any(|n| n.id.as_str() == "gp_set_local_game_cancel_op_btn");
+                        assert!(
+                            has_cancel,
+                            "active op Cancel button must render on tab {tab:?}"
+                        );
+                    }
                     sess.update(cx, |s, cx| {
                         s.local_runtime.op_state = LocalRuntimeOpState::Failed {
                             message: "network error".to_string(),
                         };
                         cx.notify();
                     });
-                    let _ = gpui::Render::render(panel, window, cx);
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
                     cx.quit();
-                })
-                .unwrap();
+                });
             })
             .detach();
         });
 }
 
-
 #[test]
-fn default_proton_and_steamrt_dropdown_with_download_and_2d_left_right_nav() {
+fn general_empty_state_download_redirects_and_missing_umu_fallback() {
     gpui_platform::headless()
         .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
             let mut ov = sample_ready_overview(4);
+            ov.status.umu_installed = false;
             ov.status.installed_protons.clear();
             ov.status.steamrt4_installed = false;
             ov.status.steamrt3_installed = false;
             ov.status.recompute_readiness();
+            let backend = Arc::new(MockLocalRuntimeBackend::new(ov.clone()));
+
+            cx.spawn(async move |cx| {
+                let (win, panel, sess) = cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    init_focus_engine(cx);
+                    let lib = cx.new(|_| LibraryEntity::new());
+                    let sess = cx.new(|_| {
+                        let mut s = SessionEntity::new();
+                        s.set_local_runtime(ov);
+                        s
+                    });
+                    let mut created = None;
+                    let win = cx
+                        .open_window(test_window_options(), |_w, cx| {
+                            let e = cx.new(|cx| SettingsPanel::new(backend.clone(), lib, sess.clone(), cx));
+                            created = Some(e.clone());
+                            e
+                        })
+                        .expect("open window");
+                    let panel = created.unwrap();
+                    panel.update(cx, |p, cx| p.focus_local_game(cx));
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                    (win, panel, sess)
+                });
+                let scope = FocusScopeId::from("settings_panel");
+
+                // Empty state shows Download buttons and hides dropdowns.
+                cx.update(|cx| {
+                    let ids: Vec<_> = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&scope)
+                        .iter()
+                        .map(|n| n.id.as_str().to_string())
+                        .collect();
+                    assert!(ids.iter().any(|id| id == "gp_set_local_game_go_proton_btn"));
+                    assert!(ids.iter().any(|id| id == "gp_set_local_game_go_steamrt_btn"));
+                    assert!(!ids.iter().any(|id| id == "gp_set_local_game_default_proton_dd"));
+                    assert!(!ids.iter().any(|id| id == "gp_set_local_game_default_steamrt_dd"));
+
+                    // Activate Default Proton -> Download jumps straight to Proton tab.
+                    let _ = cx.update_window(win.into(), |_, window, cx| {
+                        let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                            &FocusNodeId::from("gp_set_local_game_go_proton_btn"),
+                        );
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
+                    assert_eq!(panel.read(cx).local_game_tab(), LocalGameTab::Proton);
+                    // Back to General, activate SteamRT -> Download while umu-run missing falls back to tab focus (Review Focus #1).
+                    panel.update(cx, |p, cx| p.set_local_game_tab(LocalGameTab::General, cx));
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                    let _ = cx.update_window(win.into(), |_, window, cx| {
+                        let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                            &FocusNodeId::from("gp_set_local_game_go_steamrt_btn"),
+                        );
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
+                    assert_eq!(panel.read(cx).local_game_tab(), LocalGameTab::Addons);
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                });
+                cx.update(|cx| {
+                    assert_eq!(
+                        cx.global::<FocusEngine>().active_node(&scope),
+                        Some(&FocusNodeId::from("gp_set_local_game_tab_addons"))
+                    );
+
+                    // Once umu-run is installed, SteamRT -> Download focuses steamrt4 Install button.
+                    sess.update(cx, |s, cx| {
+                        s.local_runtime.status.has_python3 = true;
+                        s.local_runtime.status.umu_installed = true;
+                        cx.notify();
+                    });
+                    panel.update(cx, |p, cx| p.set_local_game_tab(LocalGameTab::General, cx));
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                    let _ = cx.update_window(win.into(), |_, window, cx| {
+                        let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                            &FocusNodeId::from("gp_set_local_game_go_steamrt_btn"),
+                        );
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Activate,
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+                cx.update(|cx| {
+                    assert_eq!(panel.read(cx).local_game_tab(), LocalGameTab::Addons);
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
+                });
+                cx.update(|cx| {
+                    assert_eq!(
+                        cx.global::<FocusEngine>().active_node(&scope),
+                        Some(&FocusNodeId::from("gp_set_local_game_steamrt4_btn"))
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn default_tab_focus_and_2d_nav_across_underline_tabs() {
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            let ov = sample_ready_overview(4);
             let backend = Arc::new(MockLocalRuntimeBackend::new(ov.clone()));
 
             cx.spawn(async move |cx| {
@@ -946,91 +1108,69 @@ fn default_proton_and_steamrt_dropdown_with_download_and_2d_left_right_nav() {
                     let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
                     win
                 });
-
                 let scope = FocusScopeId::from("settings_panel");
-                win.update(cx, |panel, window, cx| {
-                    let proton_dd = panel.local_game_default_proton_dropdown().read(cx);
-                    assert!(proton_dd.items.len() <= 4);
-                    assert!(!proton_dd.items.is_empty());
 
-                    let steamrt_dd = panel.local_game_default_steamrt_dropdown().read(cx);
-                    assert_eq!(
-                        steamrt_dd.items,
-                        vec![SteamRtVariant::SteamRt4, SteamRtVariant::SteamRt3]
-                    );
-
-                    let ids: Vec<_> = cx
-                        .global::<FocusEngine>()
-                        .scope_nodes(&scope)
-                        .iter()
-                        .map(|n| n.id.as_str().to_string())
-                        .collect();
-                    for expected in [
-                        "gp_set_local_game_default_proton_dd",
-                        "gp_set_local_game_default_proton_download_btn",
-                        "gp_set_local_game_default_steamrt_dd",
-                        "gp_set_local_game_default_steamrt_download_btn",
-                        "gp_set_local_game_tab_proton_builds",
-                    ] {
-                        assert!(ids.iter().any(|id| id == expected), "missing {expected}");
-                    }
-
-                    // Verify 2D Left/Right navigation across top segmented tabs.
-                    let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
-                        &FocusNodeId::from("gp_set_local_game_tab_proton_builds"),
-                    );
-                    let _ = FocusEngine::dispatch_command(
-                        FocusCommand::Navigate(FocusDirection::Right),
-                        FocusInputMode::Keyboard,
-                        window,
-                        cx,
-                    );
+                cx.update(|cx| {
+                    let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx));
                     assert_eq!(
                         cx.global::<FocusEngine>().active_node(&scope),
-                        Some(&FocusNodeId::from("gp_set_local_game_tab_addons"))
-                    );
-                    let _ = FocusEngine::dispatch_command(
-                        FocusCommand::Navigate(FocusDirection::Right),
-                        FocusInputMode::Keyboard,
-                        window,
-                        cx,
-                    );
-                    assert_eq!(
-                        cx.global::<FocusEngine>().active_node(&scope),
-                        Some(&FocusNodeId::from("gp_set_local_game_tab_legacy_steamrt3"))
-                    );
-                    let _ = FocusEngine::dispatch_command(
-                        FocusCommand::Navigate(FocusDirection::Left),
-                        FocusInputMode::Keyboard,
-                        window,
-                        cx,
-                    );
-                    assert_eq!(
-                        cx.global::<FocusEngine>().active_node(&scope),
-                        Some(&FocusNodeId::from("gp_set_local_game_tab_addons"))
+                        Some(&FocusNodeId::from("gp_set_local_game_tab_general"))
                     );
 
-                    // Verify Left/Right navigation on Default Proton -> Download button.
-                    let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
-                        &FocusNodeId::from("gp_set_local_game_default_proton_dd"),
-                    );
-                    let _ = FocusEngine::dispatch_command(
-                        FocusCommand::Navigate(FocusDirection::Right),
-                        FocusInputMode::Keyboard,
-                        window,
-                        cx,
-                    );
-                    assert_eq!(
-                        cx.global::<FocusEngine>().active_node(&scope),
-                        Some(&FocusNodeId::from(
-                            "gp_set_local_game_default_proton_download_btn"
-                        ))
-                    );
+                    // Down from General tab lands directly on Default Proton (never Guide thumbnail).
+                    win.update(cx, |_, window, cx| {
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Down),
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope),
+                            Some(&FocusNodeId::from("gp_set_local_game_default_proton_dd"))
+                        );
+                    })
+                    .unwrap();
 
-                    let _ = gpui::Render::render(panel, window, cx);
+                    // Left/Right across underline tabs: General -> Proton -> Add-ons -> Proton.
+                    win.update(cx, |_, window, cx| {
+                        let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                            &FocusNodeId::from("gp_set_local_game_tab_general"),
+                        );
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Right),
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope),
+                            Some(&FocusNodeId::from("gp_set_local_game_tab_proton"))
+                        );
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Right),
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope),
+                            Some(&FocusNodeId::from("gp_set_local_game_tab_addons"))
+                        );
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Left),
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope),
+                            Some(&FocusNodeId::from("gp_set_local_game_tab_proton"))
+                        );
+                    })
+                    .unwrap();
                     cx.quit();
-                })
-                .unwrap();
+                });
             })
             .detach();
         });
