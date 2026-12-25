@@ -382,7 +382,7 @@ impl SettingsPanel {
                 // Defer every row menu action outside `SettingsPanel::update` so actions
                 // that close, reset, or navigate the drawer never panic re-entrantly.
                 cx.defer(move |cx| {
-                    let _ = entity.update(cx, |this, cx| {
+                    entity.update(cx, |this, cx| {
                         action(this, cx);
                         cx.notify();
                     });
@@ -934,7 +934,7 @@ impl SettingsPanel {
                     });
                     // Run the action after releasing `SettingsPanel`'s borrow cleanly.
                     cx.defer(move |cx| {
-                        let _ = entity.update(cx, |this, cx| {
+                        entity.update(cx, |this, cx| {
                             action(this, cx);
                             cx.notify();
                         });

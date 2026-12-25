@@ -652,7 +652,7 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 pan: -pan,
                 rev_amt: 0.85,
             });
-            add_air_whoosh(&mut buses, &bufs, 0.0, 420.0, 740.0, 1.5, 0.055, 0.018, 0.11, pan, 0.5);
+            add_air_whoosh(&mut buses, bufs, 0.0, 420.0, 740.0, 1.5, 0.055, 0.018, 0.11, pan, 0.5);
         }
         UiSfxKind::ToggleOn => {
             add_velvet_tone(&mut buses, 0.0, VelvetOpts {
@@ -667,7 +667,7 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 pan: 0.0,
                 rev_amt: 0.28,
             });
-            add_soft_impulse(&mut buses, &bufs, 0.0, 780.0, 1.4, 0.060, 0.018, 0.32, 0.0);
+            add_soft_impulse(&mut buses, bufs, 0.0, 780.0, 1.4, 0.060, 0.018, 0.32, 0.0);
             add_velvet_tone(&mut buses, 0.002, VelvetOpts {
                 kind: OscType::Sine,
                 start_hz: 293.66,
@@ -704,7 +704,7 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 pan: 0.0,
                 rev_amt: 0.92,
             });
-            add_air_whoosh(&mut buses, &bufs, 0.0, 360.0, 880.0, 1.35, 0.056, 0.024, 0.16, 0.0, 0.65);
+            add_air_whoosh(&mut buses, bufs, 0.0, 360.0, 880.0, 1.35, 0.056, 0.024, 0.16, 0.0, 0.65);
         }
         UiSfxKind::ToggleOff => {
             add_velvet_tone(&mut buses, 0.0, VelvetOpts {
@@ -719,7 +719,7 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 pan: 0.0,
                 rev_amt: 0.25,
             });
-            add_soft_impulse(&mut buses, &bufs, 0.0, 520.0, 1.2, 0.060, 0.016, 0.28, 0.0);
+            add_soft_impulse(&mut buses, bufs, 0.0, 520.0, 1.2, 0.060, 0.016, 0.28, 0.0);
             add_velvet_tone(&mut buses, 0.002, VelvetOpts {
                 kind: OscType::Sine,
                 start_hz: 329.63,
@@ -744,7 +744,7 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 pan: -0.12,
                 rev_amt: 0.86,
             });
-            add_air_whoosh(&mut buses, &bufs, 0.0, 680.0, 260.0, 1.3, 0.064, 0.018, 0.16, 0.0, 0.62);
+            add_air_whoosh(&mut buses, bufs, 0.0, 680.0, 260.0, 1.3, 0.064, 0.018, 0.16, 0.0, 0.62);
         }
         UiSfxKind::MenuOpen => {
             add_velvet_tone(&mut buses, 0.0, VelvetOpts {
@@ -783,7 +783,7 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 pan: 0.06,
                 rev_amt: 0.86,
             });
-            add_air_whoosh(&mut buses, &bufs, 0.0, 340.0, 820.0, 1.45, 0.065, 0.024, 0.16, 0.0, 0.62);
+            add_air_whoosh(&mut buses, bufs, 0.0, 340.0, 820.0, 1.45, 0.065, 0.024, 0.16, 0.0, 0.62);
         }
         UiSfxKind::Confirm => {
             add_velvet_tone(&mut buses, 0.0, VelvetOpts {
@@ -798,7 +798,7 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 pan: 0.0,
                 rev_amt: 0.28,
             });
-            add_soft_impulse(&mut buses, &bufs, 0.0, 780.0, 1.4, 0.14, 0.020, 0.35, 0.0);
+            add_soft_impulse(&mut buses, bufs, 0.0, 780.0, 1.4, 0.14, 0.020, 0.35, 0.0);
             add_velvet_tone(&mut buses, 0.002, VelvetOpts {
                 kind: OscType::Sine,
                 start_hz: 293.66,
@@ -835,7 +835,7 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 pan: 0.0,
                 rev_amt: 0.95,
             });
-            add_air_whoosh(&mut buses, &bufs, 0.0, 360.0, 880.0, 1.35, 0.085, 0.026, 0.20, 0.0, 0.65);
+            add_air_whoosh(&mut buses, bufs, 0.0, 360.0, 880.0, 1.35, 0.085, 0.026, 0.20, 0.0, 0.65);
         }
         UiSfxKind::Back => {
             add_velvet_tone(&mut buses, 0.0, VelvetOpts {
@@ -850,7 +850,7 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 pan: 0.0,
                 rev_amt: 0.25,
             });
-            add_soft_impulse(&mut buses, &bufs, 0.0, 520.0, 1.2, 0.11, 0.018, 0.28, 0.0);
+            add_soft_impulse(&mut buses, bufs, 0.0, 520.0, 1.2, 0.11, 0.018, 0.28, 0.0);
             add_velvet_tone(&mut buses, 0.002, VelvetOpts {
                 kind: OscType::Sine,
                 start_hz: 329.63,
@@ -875,10 +875,10 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 pan: -0.14,
                 rev_amt: 0.88,
             });
-            add_air_whoosh(&mut buses, &bufs, 0.0, 680.0, 260.0, 1.3, 0.085, 0.020, 0.20, 0.0, 0.65);
+            add_air_whoosh(&mut buses, bufs, 0.0, 680.0, 260.0, 1.3, 0.085, 0.020, 0.20, 0.0, 0.65);
         }
         UiSfxKind::Play => {
-            add_soft_impulse(&mut buses, &bufs, 0.0, 1080.0, 1.8, 0.26, 0.024, 0.35, 0.0);
+            add_soft_impulse(&mut buses, bufs, 0.0, 1080.0, 1.8, 0.26, 0.024, 0.35, 0.0);
             add_velvet_tone(&mut buses, 0.0, VelvetOpts {
                 kind: OscType::Sine,
                 start_hz: 118.0,
@@ -1027,9 +1027,9 @@ pub fn synthesize_clip(kind: UiSfxKind, move_variant: usize) -> Vec<f32> {
                 rev_amt: 1.0,
                 detune_cents: 2.0,
             });
-            add_air_whoosh(&mut buses, &bufs, 0.0, 160.0, 1120.0, 1.05, 0.16, 0.11, 0.56, 0.0, 0.88);
+            add_air_whoosh(&mut buses, bufs, 0.0, 160.0, 1120.0, 1.05, 0.16, 0.11, 0.56, 0.0, 0.88);
         }
     }
 
-    apply_master_chain(&mut buses.dry_l, &mut buses.dry_r, &buses.rev_l, &buses.rev_r, &bufs)
+    apply_master_chain(&mut buses.dry_l, &mut buses.dry_r, &buses.rev_l, &buses.rev_r, bufs)
 }
