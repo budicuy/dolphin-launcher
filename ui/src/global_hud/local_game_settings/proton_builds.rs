@@ -1,4 +1,4 @@
-//! Proton Builds segmented tab rendering for `SettingsCategory::LocalGame`.
+//! Proton Builds tab rendering for `SettingsCategory::LocalGame`.
 
 use super::*;
 
@@ -16,7 +16,7 @@ impl SettingsPanel {
 
         let mut items: Vec<AnyElement> = Vec::new();
 
-        // Full-width 4-variant sub-tab bar
+        // Compact single-row 4-variant selector strip.
         let mut sub_tabs = div()
             .w_full()
             .p(Pixels::from(3.0))
@@ -45,7 +45,6 @@ impl SettingsPanel {
         }
         items.push(sub_tabs.into_any_element());
 
-        // 2-column grid of max 8 latest releases
         let available_entries = catalog
             .map(|c| &c.entries[..c.entries.len().min(MAX_PROTON_RELEASES_UI)])
             .unwrap_or(&[]);
@@ -53,23 +52,16 @@ impl SettingsPanel {
         let mut matched_folders: Vec<String> = Vec::new();
         if available_entries.is_empty() {
             items.push(
-                div()
-                    .w_full()
+                flat_card_container("gp_set_local_game_proton_loading_card", t)
                     .p(t.scale.space_md())
-                    .rounded(t.radius.md)
-                    .bg(t.colors.bg_surface)
-                    .border_1()
-                    .border_color(t.colors.border_subtle)
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_muted)
                     .child(cx.tr("common.loading_ellipsis"))
                     .into_any_element(),
             );
         } else {
-            let mut cells: Vec<AnyElement> = Vec::with_capacity(available_entries.len());
+            let mut card = flat_card_container("gp_set_local_game_proton_list_card", t);
             for (idx, rel) in available_entries.iter().enumerate() {
-                let rank = idx + 1;
-                let is_latest = rank == 1;
                 let matched =
                     find_matching_installed_proton(status, &rel.tag_name, &rel.display_name);
                 let is_installed = matched.is_some();
@@ -107,7 +99,7 @@ impl SettingsPanel {
                         .id(btn_id.clone())
                         .focus_id(btn_id)
                         .size(ButtonSize::Sm)
-                        .tone(ButtonTone::Primary)
+                        .tone(ButtonTone::Secondary)
                         .disabled(op_active)
                         .on_activate(SettingsPanel::bind_action(cx, move |this, _, cx| {
                             this.install_proton_release_action(active_variant, tag.clone(), cx);
@@ -115,127 +107,47 @@ impl SettingsPanel {
                         .into_any_element()
                 };
 
-                let rank_badge = div()
-                    .w(Pixels::from(22.0))
-                    .h(Pixels::from(22.0))
-                    .rounded(t.radius.sm)
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(if is_latest {
-                        t.colors.accent_soft
-                    } else {
-                        t.colors.bg_surface_elevated
-                    })
-                    .border_1()
-                    .border_color(if is_latest {
-                        t.colors.accent_primary
-                    } else {
-                        t.colors.border_subtle
-                    })
-                    .text_size(t.typography.xs())
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(if is_latest {
-                        t.colors.accent_primary
-                    } else {
-                        t.colors.text_secondary
-                    })
-                    .child(rank.to_string());
+                let meta = join_meta(&[
+                    is_default.then(|| cx.tr("local_runtime.badge_default").to_string()),
+                    is_installed.then(|| cx.tr("local_runtime.action_installed").to_string()),
+                    (!is_installed && idx == 0)
+                        .then(|| cx.tr("local_runtime.badge_latest").to_string()),
+                    (rel.size_bytes > 0).then(|| format_bytes_compact(rel.size_bytes)),
+                ])
+                .map(|m| muted_subtitle(m, t));
 
-                let confirm_for_rel = folder_for_rm.clone().and_then(|folder| {
+                card = card.child(flat_row(
+                    format!(
+                        "gp_set_local_game_rel_{}_{}",
+                        active_variant.slug(),
+                        rel.tag_name
+                    ),
+                    rel.display_name.clone(),
+                    meta,
+                    action_btn,
+                    idx > 0,
+                    t,
+                ));
+
+                if let Some(confirm) = folder_for_rm.clone().and_then(|folder| {
                     self.render_inline_uninstall_confirm(
                         &LocalGameUninstallPrompt::Proton(folder),
                         t,
                         cx,
                     )
-                });
-                let size_badge = if rel.size_bytes > 0 {
-                    Some(badge_pill(
-                        format_bytes_compact(rel.size_bytes),
-                        t.colors.text_secondary,
-                        Some("icons/download.svg"),
-                        t,
-                    ))
-                } else {
-                    None
-                };
-
-                let row_card = div()
-                    .id(SharedString::from(format!(
-                        "gp_set_local_game_rel_{}_{}",
-                        active_variant.slug(),
-                        rel.tag_name
-                    )))
-                    .rounded(t.radius.md)
-                    .border_1()
-                    .flex_1()
-                    .min_w_0()
-                    .p(t.scale.space_sm())
-                    .bg(t.colors.bg_input)
-                    .border_color(if is_installed {
-                        with_alpha(t.colors.success, 0.35)
-                    } else {
-                        t.colors.border_subtle
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_sm())
-                    .child(
+                }) {
+                    card = card.child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(t.scale.space_xs())
-                            .flex_1()
-                            .min_w_0()
-                            .child(rank_badge)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(t.scale.space_xs())
-                                    .child(
-                                        div()
-                                            .text_size(t.typography.xs())
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(t.colors.text_primary)
-                                            .truncate()
-                                            .child(rel.display_name.clone()),
-                                    )
-                                    .when(is_latest, |el| el.child(badge_latest(cx, t)))
-                                    .when(is_installed, |el| el.child(badge_installed(cx, t)))
-                                    .when(is_default, |el| el.child(badge_default(cx, t)))
-                                    .when_some(size_badge, |el, b| el.child(b)),
-                            ),
-                    )
-                    .child(action_btn);
-
-                if let Some(confirm) = confirm_for_rel {
-                    cells.push(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xs())
-                            .child(row_card)
-                            .child(confirm)
-                            .into_any_element(),
+                            .px(t.scale.space_md())
+                            .pb(t.scale.space_sm())
+                            .child(confirm),
                     );
-                } else {
-                    cells.push(row_card.into_any_element());
                 }
             }
-
-            for cell in cells {
-                items.push(cell);
-            }
+            items.push(card.into_any_element());
         }
 
-        // Show any custom / older installed Proton builds belonging to this variant
+        // Custom / older installed Proton builds belonging to this variant.
         let unmatched_installed: Vec<_> = status
             .installed_protons
             .iter()
@@ -248,81 +160,63 @@ impl SettingsPanel {
             items.push(
                 div()
                     .pt(t.scale.space_xs())
+                    .px(t.scale.space_xxs())
                     .text_size(t.typography.xs())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.colors.text_secondary)
+                    .text_color(t.colors.text_muted)
                     .child(cx.tr("local_runtime.proton_installed_title"))
                     .into_any_element(),
             );
-            for p in unmatched_installed {
+            let mut installed_card =
+                flat_card_container("gp_set_local_game_proton_installed_card", t);
+            for (idx, p) in unmatched_installed.into_iter().enumerate() {
                 let folder = p.folder_name.clone();
                 let is_default = overview.settings.default_proton_name.as_deref()
                     == Some(p.folder_name.as_str());
-                let confirm_for_p = self.render_inline_uninstall_confirm(
-                    &LocalGameUninstallPrompt::Proton(folder.clone()),
+                let meta = join_meta(&[
+                    is_default.then(|| cx.tr("local_runtime.badge_default").to_string()),
+                    Some(cx.tr("local_runtime.action_installed").to_string()),
+                    (p.size_bytes > 0).then(|| format_bytes_compact(p.size_bytes)),
+                ])
+                .map(|m| muted_subtitle(m, t));
+                let rm_btn_id = format!("gp_set_local_game_rm_proton_{folder}");
+                let folder_btn = folder.clone();
+                installed_card = installed_card.child(flat_row(
+                    format!("gp_set_local_game_inst_proton_{folder}"),
+                    p.folder_name.clone(),
+                    meta,
+                    Button::new(cx.tr("local_runtime.action_uninstall"))
+                        .id(rm_btn_id.clone())
+                        .focus_id(rm_btn_id)
+                        .size(ButtonSize::Sm)
+                        .tone(ButtonTone::Danger)
+                        .disabled(op_active)
+                        .on_activate(SettingsPanel::bind_action(cx, move |this, _, cx| {
+                            this.request_local_game_uninstall(
+                                LocalGameUninstallPrompt::Proton(folder_btn.clone()),
+                                cx,
+                            );
+                        }))
+                        .into_any_element(),
+                    idx > 0,
+                    t,
+                ));
+                if let Some(confirm) = self.render_inline_uninstall_confirm(
+                    &LocalGameUninstallPrompt::Proton(folder),
                     t,
                     cx,
-                );
-                let size_badge = if p.size_bytes > 0 {
-                    Some(badge_pill(
-                        format_bytes_compact(p.size_bytes),
-                        t.colors.text_secondary,
-                        Some("icons/download.svg"),
-                        t,
-                    ))
-                } else {
-                    None
-                };
-                let rm_btn_id = format!("gp_set_local_game_rm_proton_{folder}");
-                items.push(
-                    self.passive_card(format!("gp_set_local_game_inst_proton_{folder}"), t)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_sm())
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(t.scale.space_xs())
-                                .child(
-                                    div()
-                                        .text_size(t.typography.xs())
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(t.colors.text_primary)
-                                        .truncate()
-                                        .child(p.folder_name.clone()),
-                                )
-                                .child(badge_installed(cx, t))
-                                .when(is_default, |el| el.child(badge_default(cx, t)))
-                                .when_some(size_badge, |el, b| el.child(b)),
-                        )
-                        .child(
-                            Button::new(cx.tr("local_runtime.action_uninstall"))
-                                .id(rm_btn_id.clone())
-                                .focus_id(rm_btn_id)
-                                .size(ButtonSize::Sm)
-                                .tone(ButtonTone::Danger)
-                                .disabled(op_active)
-                                .on_activate(SettingsPanel::bind_action(cx, move |this, _, cx| {
-                                    this.request_local_game_uninstall(
-                                        LocalGameUninstallPrompt::Proton(folder.clone()),
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .into_any_element(),
-                );
-                if let Some(confirm) = confirm_for_p {
-                    items.push(confirm);
+                ) {
+                    installed_card = installed_card.child(
+                        div()
+                            .px(t.scale.space_md())
+                            .pb(t.scale.space_sm())
+                            .child(confirm),
+                    );
                 }
             }
+            items.push(installed_card.into_any_element());
         }
 
         items
     }
-
 }

@@ -1,4 +1,4 @@
-//! Shared helper functions, badges, and dropdown builders for `local_game_settings`.
+//! Shared helper functions, flat row builders, and dropdown builders for `local_game_settings`.
 
 use super::*;
 
@@ -18,46 +18,135 @@ pub(super) fn is_op_active(op: &LocalRuntimeOpState) -> bool {
     )
 }
 
-const REMOTE_PROTON_PREFIX: &str = "remote:";
-
-pub(super) fn encode_remote_proton(variant: ProtonVariant, tag_name: &str) -> String {
-    format!("{REMOTE_PROTON_PREFIX}{}:{tag_name}", variant.slug())
-}
-
-pub(super) fn parse_remote_proton(raw: &str) -> Option<(ProtonVariant, String)> {
-    let rest = raw.strip_prefix(REMOTE_PROTON_PREFIX)?;
-    let (slug, tag) = rest.split_once(':')?;
-    let variant = ProtonVariant::ALL.into_iter().find(|v| v.slug() == slug)?;
-    if tag.trim().is_empty() {
-        return None;
+/// Returns the localized names of required local-runtime components that are not yet installed.
+pub(super) fn missing_required_items(
+    status: &dolphin_domain::LocalRuntimeStatus,
+    cx: &App,
+) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if !status.umu_installed {
+        missing.push(cx.tr("local_runtime.umu_title"));
     }
-    Some((variant, tag.to_string()))
+    if !status.steamrt4_installed && !status.steamrt3_installed {
+        missing.push(cx.tr("local_runtime.tab_legacy_steamrt3"));
+    }
+    if status.installed_protons.is_empty() {
+        missing.push(cx.tr("local_runtime.game_proton_label"));
+    }
+    missing
 }
 
+/// Joins non-empty metadata segments with `" · "` for compact single-line subtitles.
+pub(super) fn join_meta(parts: &[Option<String>]) -> Option<String> {
+    let joined: Vec<&str> = parts
+        .iter()
+        .filter_map(|p| p.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined.join(" · "))
+    }
+}
+
+/// Non-focusable rounded card container holding hairline-divided flat rows.
+pub(super) fn flat_card_container(
+    id: impl Into<gpui::ElementId>,
+    t: &DesignTokens,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w_full()
+        .rounded(t.radius.md)
+        .bg(t.colors.bg_surface)
+        .border_1()
+        .border_color(t.colors.border_subtle)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+}
+
+/// Renders a single non-focusable flat settings row with optional bottom divider.
+/// Interactive controls live in `controls` so `FocusEngine` lands directly on buttons,
+/// dropdowns, and toggles rather than wrapping the row.
+pub(super) fn flat_row(
+    id: impl Into<gpui::ElementId>,
+    title: impl Into<SharedString>,
+    subtitle: Option<AnyElement>,
+    controls: AnyElement,
+    show_divider: bool,
+    t: &DesignTokens,
+) -> AnyElement {
+    div()
+        .id(id)
+        .w_full()
+        .px(t.scale.space_md())
+        .py(t.scale.space_sm())
+        .when(show_divider, |el| {
+            el.border_t_1().border_color(t.colors.border_divider)
+        })
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(t.scale.space_md())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xxs())
+                .child(
+                    div()
+                        .text_size(t.typography.sm())
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.colors.text_primary)
+                        .truncate()
+                        .child(title.into()),
+                )
+                .when_some(subtitle, |el, sub| el.child(sub)),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(t.scale.space_xs())
+                .child(controls),
+        )
+        .into_any_element()
+}
+
+/// Renders a muted single-line text subtitle for [`flat_row`].
+pub(super) fn muted_subtitle(text: impl Into<SharedString>, t: &DesignTokens) -> AnyElement {
+    div()
+        .text_size(t.typography.xs())
+        .text_color(t.colors.text_muted)
+        .truncate()
+        .child(text.into())
+        .into_any_element()
+}
+
+/// Renders a warning-colored single-line subtitle for [`flat_row`].
+pub(super) fn warning_subtitle(text: impl Into<SharedString>, t: &DesignTokens) -> AnyElement {
+    div()
+        .text_size(t.typography.xs())
+        .text_color(t.colors.warning)
+        .truncate()
+        .child(text.into())
+        .into_any_element()
+}
+
+/// Lists only installed Proton builds (deduplicated), falling back to `[None]` while hidden.
 pub(super) fn build_default_proton_items(overview: &LocalRuntimeOverview) -> Vec<Option<String>> {
     let mut items: Vec<Option<String>> = Vec::new();
-    if !overview.status.installed_protons.is_empty() {
-        for p in &overview.status.installed_protons {
-            let candidate = Some(p.folder_name.clone());
-            if !items.contains(&candidate) {
-                items.push(candidate);
-            }
-        }
-    }
-    for variant in ProtonVariant::ALL {
-        if let Some(latest) = overview.releases.get(&variant).and_then(|c| c.entries.first()) {
-            if let Some(matched) = find_matching_installed_proton(
-                &overview.status,
-                &latest.tag_name,
-                &latest.display_name,
-            ) {
-                let candidate = Some(matched.folder_name.clone());
-                if !items.contains(&candidate) {
-                    items.push(candidate);
-                }
-            } else {
-                items.push(Some(encode_remote_proton(variant, &latest.tag_name)));
-            }
+    for p in &overview.status.installed_protons {
+        let candidate = Some(p.folder_name.clone());
+        if !items.contains(&candidate) {
+            items.push(candidate);
         }
     }
     if items.is_empty() {
@@ -69,14 +158,7 @@ pub(super) fn build_default_proton_items(overview: &LocalRuntimeOverview) -> Vec
 pub(super) fn build_default_proton_selected(
     items: &[Option<String>],
     overview: &LocalRuntimeOverview,
-    pending: Option<&(ProtonVariant, String)>,
 ) -> Option<usize> {
-    if let Some((variant, tag)) = pending {
-        let key = Some(encode_remote_proton(*variant, tag));
-        if let Some(idx) = items.iter().position(|opt| opt == &key) {
-            return Some(idx);
-        }
-    }
     if !overview.status.installed_protons.is_empty()
         && let Some(idx) = items
             .iter()
@@ -93,23 +175,13 @@ pub(in crate::global_hud) fn build_default_proton_dropdown(
     cx: &mut Context<SettingsPanel>,
 ) -> Entity<SelectDropdown<Option<String>>> {
     let items = build_default_proton_items(overview);
-    let selected_idx = build_default_proton_selected(&items, overview, None);
+    let selected_idx = build_default_proton_selected(&items, overview);
     cx.new(|cx| {
         let mut dd = SelectDropdown::new(items, |_| SharedString::default(), cx)
             .focus_id("gp_set_local_game_default_proton_dd")
             .with_localized_label_fn(|opt: &Option<String>, cx| match opt {
                 None => SharedString::from(cx.tr("local_runtime.default_proton_auto")),
-                Some(raw) => {
-                    if let Some((variant, tag)) = parse_remote_proton(raw) {
-                        SharedString::from(format!(
-                            "{} ({})",
-                            variant.tag_to_display(&tag),
-                            cx.tr("local_runtime.badge_latest")
-                        ))
-                    } else {
-                        SharedString::from(raw.clone())
-                    }
-                }
+                Some(name) => SharedString::from(name.clone()),
             });
         dd.set_selected_index(selected_idx, cx);
         dd.on_select = Some(Rc::new(move |chosen: &Option<String>, _window, cx| {
@@ -122,8 +194,19 @@ pub(in crate::global_hud) fn build_default_proton_dropdown(
     })
 }
 
-pub(super) fn build_default_steamrt_items(_overview: &LocalRuntimeOverview) -> Vec<SteamRtVariant> {
-    vec![SteamRtVariant::SteamRt4, SteamRtVariant::SteamRt3]
+/// Lists only installed SteamRT variants, falling back to `[SteamRt4]` while hidden.
+pub(super) fn build_default_steamrt_items(overview: &LocalRuntimeOverview) -> Vec<SteamRtVariant> {
+    let mut items = Vec::new();
+    if overview.status.steamrt4_installed {
+        items.push(SteamRtVariant::SteamRt4);
+    }
+    if overview.status.steamrt3_installed {
+        items.push(SteamRtVariant::SteamRt3);
+    }
+    if items.is_empty() {
+        items.push(SteamRtVariant::SteamRt4);
+    }
+    items
 }
 
 pub(in crate::global_hud) fn build_default_steamrt_dropdown(
@@ -154,98 +237,11 @@ pub(in crate::global_hud) fn build_default_steamrt_dropdown(
     })
 }
 
-pub(super) fn badge_pill(
-    label: impl Into<SharedString>,
-    fg: gpui::Hsla,
-    icon_path: Option<&'static str>,
-    t: &DesignTokens,
-) -> AnyElement {
-    let mut el = div()
-        .flex()
-        .items_center()
-        .gap(t.scale.space_xxs())
-        .px(t.scale.space_xs())
-        .py(t.scale.space_xxs())
-        .rounded(t.radius.sm)
-        .bg(t.colors.bg_surface_elevated)
-        .flex_shrink_0();
-    if let Some(path) = icon_path {
-        el = el
-            .border_1()
-            .border_color(t.colors.border_subtle)
-            .child(svg().path(path).size(t.scale.icon_sm()).text_color(fg));
-    }
-    el.child(
-        div()
-            .text_size(t.typography.xs())
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(fg)
-            .whitespace_nowrap()
-            .child(label.into()),
-    )
-    .into_any_element()
-}
-
-pub(super) fn with_alpha(mut color: gpui::Hsla, alpha: f32) -> gpui::Hsla {
-    color.alpha = alpha.clamp(0.0, 1.0);
-    color
-}
-
-pub(super) fn badge_up_to_date(cx: &App, t: &DesignTokens) -> AnyElement {
-    badge_pill(
-        cx.tr("local_runtime.badge_up_to_date"),
-        t.colors.success,
-        None,
-        t,
-    )
-}
-
-pub(super) fn badge_update_available(cx: &App, t: &DesignTokens) -> AnyElement {
-    badge_pill(
-        cx.tr("local_runtime.badge_update_available"),
-        t.colors.accent_primary,
-        None,
-        t,
-    )
-}
-
-pub(super) fn badge_not_installed(cx: &App, t: &DesignTokens) -> AnyElement {
-    badge_pill(
-        cx.tr("local_runtime.badge_not_installed"),
-        t.colors.text_secondary,
-        None,
-        t,
-    )
-}
-
-pub(super) fn badge_optional(cx: &App, t: &DesignTokens) -> AnyElement {
-    badge_pill(
-        cx.tr("local_runtime.badge_optional"),
-        t.colors.text_secondary,
-        None,
-        t,
-    )
-}
-
-pub(super) fn badge_installed(cx: &App, t: &DesignTokens) -> AnyElement {
-    badge_pill(
-        cx.tr("local_runtime.action_installed"),
-        t.colors.success,
-        None,
-        t,
-    )
-}
-
-pub(super) fn badge_latest(cx: &App, t: &DesignTokens) -> AnyElement {
-    badge_pill(
-        cx.tr("local_runtime.badge_latest"),
-        t.colors.success,
-        None,
-        t,
-    )
-}
-
-pub(super) fn format_steamrt_friendly_phase(variant: SteamRtVariant, raw_msg: &str, cx: &App) -> String {
+pub(super) fn format_steamrt_friendly_phase(
+    variant: SteamRtVariant,
+    raw_msg: &str,
+    cx: &App,
+) -> String {
     let lower = raw_msg.to_ascii_lowercase();
     let v = variant.folder_name();
     if lower.contains("sha256") || lower.contains("mtree") || lower.contains("verify") {
@@ -287,15 +283,6 @@ pub(super) fn render_indeterminate_progress_bar(t: &DesignTokens) -> AnyElement 
                 .bg(t.colors.accent_primary),
         )
         .into_any_element()
-}
-
-pub(super) fn badge_default(cx: &App, t: &DesignTokens) -> AnyElement {
-    badge_pill(
-        cx.tr("local_runtime.badge_default"),
-        t.colors.accent_primary,
-        None,
-        t,
-    )
 }
 
 pub(super) fn uninstall_prompt_copy(
@@ -374,63 +361,35 @@ pub(super) fn find_matching_installed_proton<'a>(
     })
 }
 
-/// Renders a plain non-focusable card surface so focus rings highlight individual controls inside.
-pub(super) fn local_game_card_surface(
-    id: impl Into<gpui::ElementId>,
-    t: &DesignTokens,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .w_full()
-        .p(t.scale.space_md())
-        .rounded(t.radius.md)
-        .bg(t.colors.bg_surface)
-        .border_1()
-        .border_color(t.colors.border_subtle)
-}
-
 pub(super) fn render_path_pill_content(
     path: String,
     _window: &mut Window,
-    cx: &mut Context<TooltipWrapper>,
+    _cx: &mut Context<TooltipWrapper>,
 ) -> AnyElement {
-    let t = *cx.global::<DesignTokens>();
+    let t = *_cx.global::<DesignTokens>();
     let label = if path.is_empty() { "—" } else { path.as_str() };
     div()
         .w_full()
         .min_w_0()
-        .flex()
-        .items_center()
-        .gap(t.scale.space_xs())
-        .px(t.scale.space_xs())
-        .py(Pixels::from(4.0))
-        .rounded(t.radius.sm)
-        .bg(t.colors.bg_input)
-        .border_1()
-        .border_color(t.colors.border_subtle)
-        .child(
-            svg()
-                .path("icons/folder.svg")
-                .size(Pixels::from(12.0))
-                .text_color(t.colors.text_muted)
-                .flex_shrink_0(),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_family(t.typography.font_mono)
-                .text_size(t.typography.xs())
-                .text_color(t.colors.text_secondary)
-                .child(label.to_string()),
-        )
+        .truncate()
+        .font_family(t.typography.font_mono)
+        .text_size(t.typography.xs())
+        .text_color(t.colors.text_muted)
+        .child(label.to_string())
         .into_any_element()
 }
 
 #[cfg(test)]
 mod extract_progress_tests {
-    use super::extract_progress_ratio_and_pct;
+    use super::{
+        build_default_proton_items, build_default_steamrt_items, extract_progress_ratio_and_pct,
+        join_meta, missing_required_items,
+    };
+    use dolphin_domain::{
+        InstalledProtonInfo, LocalRuntimeOverview, ProtonVariant, ReleaseCatalogState,
+        RemoteReleaseInfo, SteamRtVariant,
+    };
+    use gpui::{App, QuitMode};
 
     #[test]
     fn ratio_and_pct_handle_zero_normal_and_overflow_safely() {
@@ -439,5 +398,114 @@ mod extract_progress_tests {
         assert_eq!(extract_progress_ratio_and_pct(50, 100), (0.5, 50));
         assert_eq!(extract_progress_ratio_and_pct(120, 100), (1.0, 100));
     }
-}
 
+    #[test]
+    fn join_meta_skips_none_and_empty_segments() {
+        assert_eq!(
+            join_meta(&[None, Some(String::new()), Some("  ".into())]),
+            None
+        );
+        assert_eq!(
+            join_meta(&[
+                Some("Default".into()),
+                None,
+                Some(String::new()),
+                Some("Installed".into()),
+                Some("482 MB".into()),
+            ]),
+            Some("Default · Installed · 482 MB".into())
+        );
+    }
+
+    #[test]
+    fn default_dropdown_items_only_include_installed_entries() {
+        let mut ov = LocalRuntimeOverview::default();
+        ov.releases.insert(
+            ProtonVariant::Ge,
+            ReleaseCatalogState {
+                entries: vec![RemoteReleaseInfo {
+                    tag_name: "GE-Proton9-99".into(),
+                    display_name: "GE-Proton9-99".into(),
+                    asset_name: String::new(),
+                    download_url: String::new(),
+                    size_bytes: 0,
+                    published_at: String::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        // Empty installed lists fall back safely while hidden behind Download buttons.
+        assert_eq!(build_default_proton_items(&ov), vec![None]);
+        assert_eq!(
+            build_default_steamrt_items(&ov),
+            vec![SteamRtVariant::SteamRt4]
+        );
+
+        // Installed lists never leak remote-only Proton releases or uninstalled SteamRT.
+        ov.status.installed_protons.push(InstalledProtonInfo {
+            folder_name: "GE-Proton9-25".into(),
+            variant: Some(ProtonVariant::Ge),
+            version: Some("GE-Proton9-25".into()),
+            path: "/tmp/ge".into(),
+            size_bytes: 100,
+        });
+        ov.status.installed_protons.push(InstalledProtonInfo {
+            folder_name: "GE-Proton9-25".into(),
+            variant: Some(ProtonVariant::Ge),
+            version: Some("GE-Proton9-25".into()),
+            path: "/tmp/ge".into(),
+            size_bytes: 100,
+        });
+        ov.status.steamrt3_installed = true;
+        assert_eq!(
+            build_default_proton_items(&ov),
+            vec![Some("GE-Proton9-25".into())]
+        );
+        assert_eq!(
+            build_default_steamrt_items(&ov),
+            vec![SteamRtVariant::SteamRt3]
+        );
+    }
+
+    #[test]
+    fn missing_required_items_reports_missing_subsets_and_empty_when_ready() {
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx: &mut App| {
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        let mut status = dolphin_domain::LocalRuntimeStatus::default();
+                        assert_eq!(
+                            missing_required_items(&status, cx),
+                            vec!["umu-run", "SteamRT", "Proton Build"]
+                        );
+
+                        status.umu_installed = true;
+                        assert_eq!(
+                            missing_required_items(&status, cx),
+                            vec!["SteamRT", "Proton Build"]
+                        );
+
+                        status.steamrt4_installed = true;
+                        assert_eq!(missing_required_items(&status, cx), vec!["Proton Build"]);
+
+                        status.installed_protons.push(InstalledProtonInfo {
+                            folder_name: "GE-Proton9-25".into(),
+                            variant: Some(ProtonVariant::Ge),
+                            version: None,
+                            path: "/tmp/ge".into(),
+                            size_bytes: 0,
+                        });
+                        assert!(missing_required_items(&status, cx).is_empty());
+
+                        // Uninstalling steamrt4 while steamrt3 is present stays ready.
+                        status.steamrt4_installed = false;
+                        status.steamrt3_installed = true;
+                        assert!(missing_required_items(&status, cx).is_empty());
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
+    }
+}

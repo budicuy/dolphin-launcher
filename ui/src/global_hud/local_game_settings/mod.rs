@@ -1,13 +1,12 @@
-//! Isolated `Configure Local Game` settings category view (`SettingsCategory::LocalGame`).
+//! Simplified `Configure Local Game` settings category view (`SettingsCategory::LocalGame`).
 //!
-//! Matches UX Redesign v4 Section 2:
-//! - Location bar with readiness badge, visible monospaced `runtime_dir` + tooltip,
-//!   `Copy Path`, and `Open Folder`.
-//! - 3 compact cards in a row: `umu-run` | `steamrt4` | `Default Proton` (`SelectDropdown`).
-//! - Active operation progress bar + Cancel, and in-panel Uninstall confirmation banner.
-//! - Full-width segmented tabs (`Proton Builds` | `Add-ons` | `SteamRT`) with zero
-//!   Refresh buttons and zero cooldown timers.
-
+//! Renders 3 flat underline tabs directly under a dynamic status subtitle
+//! (`Required: Install ...` when incomplete, or compact disk size when ready;
+//! never `"Configuration Safe"`):
+//! - `General`: Beta notice, single hairline-divided 4-row card (`Default Proton`,
+//!   `Default SteamRT`, `umu-run`, `Runtime Folder`), and clickable Guide preview below.
+//! - `Proton`: compact 4-variant selector strip and single flat hairline-divided release card.
+//! - `Add-ons`: Anti-Cheat / Voice Files card plus `Steam Linux Runtime` card (`steamrt4`/`steamrt3`).
 
 mod addons;
 mod helpers;
@@ -19,22 +18,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dolphin_app_state::format_bytes_compact;
+use dolphin_components::focus::{FocusNodeId, TabActivationMode};
 use dolphin_components::select_dropdown::SelectDropdown;
 use dolphin_components::tooltip::TooltipWrapper;
-use dolphin_components::focus::{FocusNodeId, TabActivationMode};
 use dolphin_components::{
     ActionCard, Button, ButtonSize, ButtonTone, ComponentSfxEvent, DesignTokens, LocaleExt,
     RootPalette, SurfaceBorder, SurfacePadding, SurfaceRadius, SurfaceTone, TabItem,
-    ToggleSwitch,
+    TabItemVariant, ToggleSwitch,
 };
 use dolphin_domain::{
     LocalRuntimeOpState, LocalRuntimeOverview, LocalRuntimeSettings, ProtonVariant, SteamRtVariant,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement,
-    IntoElement, ParentElement, Pixels, SharedString, Styled,
-    StyledImage, WeakEntity, Window, div, relative, svg,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, Styled, StyledImage, WeakEntity, Window, div, relative,
 };
 
 use super::settings_panel::{SettingsCategory, SettingsPanel};
@@ -44,43 +42,41 @@ pub(in crate::global_hud) use helpers::{
     build_default_proton_dropdown, build_default_steamrt_dropdown,
 };
 use helpers::{
-    badge_default, badge_installed, badge_latest, badge_not_installed,
-    badge_optional, badge_pill, badge_up_to_date, badge_update_available,
     build_default_proton_items, build_default_proton_selected, build_default_steamrt_items,
-    find_matching_installed_proton, format_steamrt_friendly_phase,
-    is_op_active, local_game_card_surface, parse_remote_proton, proton_tab_label,
-    render_indeterminate_progress_bar,
-    render_path_pill_content, uninstall_prompt_copy, with_alpha,
+    find_matching_installed_proton, flat_card_container, flat_row, format_steamrt_friendly_phase,
+    is_op_active, join_meta, missing_required_items, muted_subtitle, proton_tab_label,
+    render_indeterminate_progress_bar, render_path_pill_content, uninstall_prompt_copy,
+    warning_subtitle,
 };
 
 /// Maximum Proton releases rendered per variant tab (matches backend `MAX_PROTON_RELEASES`).
 pub const MAX_PROTON_RELEASES_UI: usize = 8;
 
-/// Top-level segmented tabs inside `Settings → Configure Local Game`.
+/// Top-level underline tabs inside `Settings → Configure Local Game`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LocalGameTab {
     #[default]
-    ProtonBuilds,
+    General,
+    Proton,
     Addons,
-    LegacySteamRt3,
 }
 
 impl LocalGameTab {
-    pub const ALL: [Self; 3] = [Self::ProtonBuilds, Self::Addons, Self::LegacySteamRt3];
+    pub const ALL: [Self; 3] = [Self::General, Self::Proton, Self::Addons];
 
     pub const fn slug(self) -> &'static str {
         match self {
-            Self::ProtonBuilds => "proton_builds",
+            Self::General => "general",
+            Self::Proton => "proton",
             Self::Addons => "addons",
-            Self::LegacySteamRt3 => "legacy_steamrt3",
         }
     }
 
     pub fn localized_label(self, cx: &App) -> &'static str {
         match self {
-            Self::ProtonBuilds => cx.tr("local_runtime.tab_proton_builds"),
+            Self::General => cx.tr("local_runtime.tab_general"),
+            Self::Proton => cx.tr("local_runtime.tab_proton"),
             Self::Addons => cx.tr("local_runtime.tab_addons"),
-            Self::LegacySteamRt3 => cx.tr("local_runtime.tab_legacy_steamrt3"),
         }
     }
 }
@@ -94,7 +90,6 @@ pub enum LocalGameUninstallPrompt {
     Anticheat,
     Voices,
 }
-
 
 impl SettingsPanel {
     /// Returns the active top-level tab in `Configure Local Game`.
@@ -124,7 +119,7 @@ impl SettingsPanel {
         self.local_game_uninstall_prompt.as_ref()
     }
 
-    /// Returns `true` while the transient "Copied" feedback after `Copy Path` is visible.
+    /// Returns `true` while the transient "Copied" feedback after `Copy` is visible.
     pub fn local_game_path_copied(&self) -> bool {
         self.local_game_path_copied
     }
@@ -134,7 +129,7 @@ impl SettingsPanel {
         &self.local_game_default_proton_dropdown
     }
 
-    /// Returns the real `SelectDropdown` entity for `Default Steam Runtime`.
+    /// Returns the real `SelectDropdown` entity for `Default SteamRT`.
     pub fn local_game_default_steamrt_dropdown(&self) -> &Entity<SelectDropdown<SteamRtVariant>> {
         &self.local_game_default_steamrt_dropdown
     }
@@ -149,11 +144,11 @@ impl SettingsPanel {
         &self.local_game_voices_toggle
     }
 
-    /// Switches directly to the `Configure Local Game` category, focuses its content zone,
+    /// Switches directly to the `Configure Local Game` category, focuses the `General` tab,
     /// and fetches the latest local runtime overview from the backend.
     pub fn focus_local_game(&mut self, cx: &mut Context<Self>) {
         self.active_category = SettingsCategory::LocalGame;
-        self.pending_focus_node = Some(FocusNodeId::from("gp_set_local_game_guide_thumb"));
+        self.pending_focus_node = Some(FocusNodeId::from("gp_set_local_game_tab_general"));
         self.inline_prompt_choice = 0;
         self.editing_text = false;
         self.state.clear_all_delete_prompts();
@@ -167,52 +162,61 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    /// Opens the `Proton` tab from `General`'s empty-state `Download` button and focuses the
+    /// first release action (or the active variant selector when the catalog has not loaded yet).
+    fn open_proton_tab_from_general(&mut self, cx: &mut Context<Self>) {
+        let variant = self.local_game_proton_tab;
+        let target = {
+            let overview = &self.session.read(cx).local_runtime;
+            let first = overview.releases.get(&variant).and_then(|c| c.entries.first());
+            match first {
+                Some(rel) => {
+                    if let Some(matched) = find_matching_installed_proton(
+                        &overview.status,
+                        &rel.tag_name,
+                        &rel.display_name,
+                    ) {
+                        format!("gp_set_local_game_rm_proton_{}", matched.folder_name)
+                    } else {
+                        format!(
+                            "gp_set_local_game_inst_rel_{}_{}",
+                            variant.slug(),
+                            rel.tag_name
+                        )
+                    }
+                }
+                None => format!("gp_set_local_game_proton_tab_{}", variant.slug()),
+            }
+        };
+        self.set_local_game_tab(LocalGameTab::Proton, cx);
+        self.pending_focus_node = Some(FocusNodeId::from(target));
+        cx.notify();
+    }
+
+    /// Opens the `Add-ons` tab from `General`'s empty-state `Download` button and focuses the
+    /// `steamrt4` control when deps are satisfied, or the `Add-ons` tab when `steamrt4` Install
+    /// is disabled due to missing `umu-run` / `python3`.
+    fn open_steamrt_from_general(&mut self, cx: &mut Context<Self>) {
+        let target = {
+            let status = &self.session.read(cx).local_runtime.status;
+            let steamrt_ready_deps = status.has_python3 && status.umu_installed;
+            if status.steamrt4_installed {
+                "gp_set_local_game_steamrt4_repair_btn"
+            } else if steamrt_ready_deps {
+                "gp_set_local_game_steamrt4_btn"
+            } else {
+                "gp_set_local_game_tab_addons"
+            }
+        };
+        self.set_local_game_tab(LocalGameTab::Addons, cx);
+        self.pending_focus_node = Some(FocusNodeId::from(target));
+        cx.notify();
+    }
+
     pub(super) fn sync_local_game_controls_from_session(&mut self, cx: &mut Context<Self>) {
         let overview = self.session.read(cx).local_runtime.clone();
-        // Clear pending remote Proton selection once installed and persist it as the default.
-        if let Some((variant, ref tag)) = self.local_game_pending_proton_install {
-            let disp = variant.tag_to_display(tag);
-            if let Some(matched) = find_matching_installed_proton(&overview.status, tag, &disp) {
-                let installed_folder = matched.folder_name.clone();
-                self.local_game_pending_proton_install = None;
-                let mut next = overview.settings.clone();
-                if next.default_proton_name.as_deref() != Some(installed_folder.as_str()) {
-                    next.default_proton_name = Some(installed_folder);
-                    self.update_local_runtime_settings(next, cx);
-                }
-            }
-        }
-        // Clear pending SteamRT selection once installed and persist it as the default.
-        // Re-read overview first so a Proton update above isn't overwritten by a stale snapshot.
-        let overview = self.session.read(cx).local_runtime.clone();
-        if let Some(pending_rt) = self.local_game_pending_steamrt {
-            let now_installed = match pending_rt {
-                SteamRtVariant::SteamRt4 => overview.status.steamrt4_installed,
-                SteamRtVariant::SteamRt3 => overview.status.steamrt3_installed,
-            };
-            if now_installed {
-                self.local_game_pending_steamrt = None;
-                let mut next = overview.settings.clone();
-                if next.default_steamrt != pending_rt {
-                    next.default_steamrt = pending_rt;
-                    self.update_local_runtime_settings(next, cx);
-                }
-            }
-        }
-        let overview = self.session.read(cx).local_runtime.clone();
         let next_proton_items = build_default_proton_items(&overview);
-        if overview.status.installed_protons.is_empty()
-            && self.local_game_pending_proton_install.is_none()
-            && let Some(Some(raw)) = next_proton_items.first()
-            && let Some((v, tag)) = parse_remote_proton(raw)
-        {
-            self.local_game_pending_proton_install = Some((v, tag));
-        }
-        let next_proton_idx = build_default_proton_selected(
-            &next_proton_items,
-            &overview,
-            self.local_game_pending_proton_install.as_ref(),
-        );
+        let next_proton_idx = build_default_proton_selected(&next_proton_items, &overview);
         self.local_game_default_proton_dropdown
             .update(cx, |dd, cx| {
                 let mut changed = false;
@@ -233,20 +237,9 @@ impl SettingsPanel {
             });
 
         let next_steamrt_items = build_default_steamrt_items(&overview);
-        let default_rt4_missing = overview.settings.default_steamrt == SteamRtVariant::SteamRt4
-            && !overview.status.steamrt4_installed;
-        let no_steamrt_installed =
-            !overview.status.steamrt4_installed && !overview.status.steamrt3_installed;
-        if (default_rt4_missing || no_steamrt_installed) && self.local_game_pending_steamrt.is_none()
-        {
-            self.local_game_pending_steamrt = Some(SteamRtVariant::SteamRt4);
-        }
-        let active_rt_variant = self
-            .local_game_pending_steamrt
-            .unwrap_or(overview.settings.default_steamrt);
         let next_steamrt_idx = next_steamrt_items
             .iter()
-            .position(|&v| v == active_rt_variant)
+            .position(|&v| v == overview.settings.default_steamrt)
             .or(Some(0));
         self.local_game_default_steamrt_dropdown
             .update(cx, |dd, cx| {
@@ -384,11 +377,7 @@ impl SettingsPanel {
         .detach();
     }
 
-    fn update_local_runtime_settings(
-        &self,
-        next: LocalRuntimeSettings,
-        cx: &mut Context<Self>,
-    ) {
+    fn update_local_runtime_settings(&self, next: LocalRuntimeSettings, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
         let next_for_backend = next.clone();
@@ -419,14 +408,6 @@ impl SettingsPanel {
         next_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ref raw) = next_name
-            && let Some((variant, tag)) = parse_remote_proton(raw)
-        {
-            self.local_game_pending_proton_install = Some((variant, tag));
-            cx.notify();
-            return;
-        }
-        self.local_game_pending_proton_install = None;
         let mut next = self.session.read(cx).local_runtime.settings.clone();
         if next.default_proton_name != next_name {
             next.default_proton_name = next_name;
@@ -441,19 +422,6 @@ impl SettingsPanel {
         variant: SteamRtVariant,
         cx: &mut Context<Self>,
     ) {
-        let is_installed = {
-            let status = &self.session.read(cx).local_runtime.status;
-            match variant {
-                SteamRtVariant::SteamRt4 => status.steamrt4_installed,
-                SteamRtVariant::SteamRt3 => status.steamrt3_installed,
-            }
-        };
-        if !is_installed {
-            self.local_game_pending_steamrt = Some(variant);
-            cx.notify();
-            return;
-        }
-        self.local_game_pending_steamrt = None;
         let mut next = self.session.read(cx).local_runtime.settings.clone();
         if next.default_steamrt != variant {
             next.default_steamrt = variant;
@@ -463,11 +431,7 @@ impl SettingsPanel {
         }
     }
 
-    pub(super) fn set_local_game_default_anticheat(
-        &self,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn set_local_game_default_anticheat(&self, enabled: bool, cx: &mut Context<Self>) {
         let overview = &self.session.read(cx).local_runtime;
         if !overview.status.anticheat_installed {
             return;
@@ -479,11 +443,7 @@ impl SettingsPanel {
         }
     }
 
-    pub(super) fn set_local_game_default_voices(
-        &self,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn set_local_game_default_voices(&self, enabled: bool, cx: &mut Context<Self>) {
         let overview = &self.session.read(cx).local_runtime;
         if !overview.status.voices_installed {
             return;
@@ -592,10 +552,7 @@ impl SettingsPanel {
             return;
         }
         let backend = Arc::clone(&self.backend);
-        self.spawn_local_runtime_action(
-            async move { backend.install_or_update_umu().await },
-            cx,
-        );
+        self.spawn_local_runtime_action(async move { backend.install_or_update_umu().await }, cx);
     }
 
     pub(super) fn install_or_update_steamrt_action(
@@ -706,50 +663,53 @@ impl SettingsPanel {
                 };
                 Some(
                     self.passive_card("gp_set_local_game_op_progress", t)
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xs())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(t.scale.space_sm())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(t.typography.xs())
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(t.colors.text_primary)
-                                    .truncate()
-                                    .child(if message.is_empty() {
-                                        cx.tf("local_runtime.op_downloading", &[("target", target)])
-                                    } else {
-                                        message.clone()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.accent_primary)
-                                    .whitespace_nowrap()
-                                    .child(pct_label),
-                            )
-                            .child(
-                                Button::new(cx.tr("local_runtime.action_cancel"))
-                                    .id("gp_set_local_game_cancel_op_btn")
-                                    .focus_id("gp_set_local_game_cancel_op_btn")
-                                    .size(ButtonSize::Sm)
-                                    .tone(ButtonTone::Danger)
-                                    .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                        this.cancel_local_runtime_op_action(cx);
-                                    })),
-                            ),
-                    )
-                    .child(bar_el)
-                    .into_any_element(),
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(t.scale.space_sm())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(t.typography.xs())
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(t.colors.text_primary)
+                                        .truncate()
+                                        .child(if message.is_empty() {
+                                            cx.tf(
+                                                "local_runtime.op_downloading",
+                                                &[("target", target)],
+                                            )
+                                        } else {
+                                            message.clone()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(t.typography.xs())
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.colors.accent_primary)
+                                        .whitespace_nowrap()
+                                        .child(pct_label),
+                                )
+                                .child(
+                                    Button::new(cx.tr("local_runtime.action_cancel"))
+                                        .id("gp_set_local_game_cancel_op_btn")
+                                        .focus_id("gp_set_local_game_cancel_op_btn")
+                                        .size(ButtonSize::Sm)
+                                        .tone(ButtonTone::Danger)
+                                        .on_activate(Self::bind_action(cx, |this, _, cx| {
+                                            this.cancel_local_runtime_op_action(cx);
+                                        })),
+                                ),
+                        )
+                        .child(bar_el)
+                        .into_any_element(),
                 )
             }
             LocalRuntimeOpState::Extracting {
@@ -787,76 +747,76 @@ impl SettingsPanel {
                 };
                 Some(
                     self.passive_card("gp_set_local_game_op_extracting", t)
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xs())
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(t.scale.space_sm())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_primary)
-                                    .truncate()
-                                    .child(label),
-                            )
-                            .child(
-                                Button::new(cx.tr("local_runtime.action_cancel"))
-                                    .id("gp_set_local_game_cancel_extract_btn")
-                                    .focus_id("gp_set_local_game_cancel_extract_btn")
-                                    .size(ButtonSize::Sm)
-                                    .tone(ButtonTone::Danger)
-                                    .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                        this.cancel_local_runtime_op_action(cx);
-                                    })),
-                            ),
-                    )
-                    .child(bar_el)
-                    .into_any_element(),
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(t.scale.space_sm())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_primary)
+                                        .truncate()
+                                        .child(label),
+                                )
+                                .child(
+                                    Button::new(cx.tr("local_runtime.action_cancel"))
+                                        .id("gp_set_local_game_cancel_extract_btn")
+                                        .focus_id("gp_set_local_game_cancel_extract_btn")
+                                        .size(ButtonSize::Sm)
+                                        .tone(ButtonTone::Danger)
+                                        .on_activate(Self::bind_action(cx, |this, _, cx| {
+                                            this.cancel_local_runtime_op_action(cx);
+                                        })),
+                                ),
+                        )
+                        .child(bar_el)
+                        .into_any_element(),
                 )
             }
             LocalRuntimeOpState::SettingUpSteamRt { variant, message } => {
                 let text = format_steamrt_friendly_phase(*variant, message, cx);
                 Some(
                     self.passive_card("gp_set_local_game_op_steamrt", t)
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xs())
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(t.scale.space_sm())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_primary)
-                                    .truncate()
-                                    .child(text),
-                            )
-                            .child(
-                                Button::new(cx.tr("local_runtime.action_cancel"))
-                                    .id("gp_set_local_game_cancel_steamrt_btn")
-                                    .focus_id("gp_set_local_game_cancel_steamrt_btn")
-                                    .size(ButtonSize::Sm)
-                                    .tone(ButtonTone::Danger)
-                                    .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                        this.cancel_local_runtime_op_action(cx);
-                                    })),
-                            ),
-                    )
-                    .child(render_indeterminate_progress_bar(t))
-                    .into_any_element(),
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(t.scale.space_sm())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_primary)
+                                        .truncate()
+                                        .child(text),
+                                )
+                                .child(
+                                    Button::new(cx.tr("local_runtime.action_cancel"))
+                                        .id("gp_set_local_game_cancel_steamrt_btn")
+                                        .focus_id("gp_set_local_game_cancel_steamrt_btn")
+                                        .size(ButtonSize::Sm)
+                                        .tone(ButtonTone::Danger)
+                                        .on_activate(Self::bind_action(cx, |this, _, cx| {
+                                            this.cancel_local_runtime_op_action(cx);
+                                        })),
+                                ),
+                        )
+                        .child(render_indeterminate_progress_bar(t))
+                        .into_any_element(),
                 )
             }
             LocalRuntimeOpState::Failed { message } => Some(
@@ -876,109 +836,7 @@ impl SettingsPanel {
         }
     }
 
-    fn render_location_bar(
-        &self,
-        overview: &LocalRuntimeOverview,
-        t: &DesignTokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let status = &overview.status;
-        let size_str = format_bytes_compact(status.total_size_bytes);
-        let status_badge = if status.is_ready {
-            badge_pill(
-                cx.tr("local_runtime.status_ready"),
-                t.colors.success,
-                None,
-                t,
-            )
-        } else {
-            badge_pill(
-                cx.tr("local_runtime.status_incomplete"),
-                t.colors.warning,
-                None,
-                t,
-            )
-        };
-        let size_badge = badge_pill(
-            size_str,
-            t.colors.text_secondary,
-            Some("icons/hard-drive.svg"),
-            t,
-        );
-        let copy_label = if self.local_game_path_copied {
-            cx.tr("local_runtime.action_copied_path")
-        } else {
-            cx.tr("local_runtime.action_copy_path")
-        };
-        let has_path = !status.runtime_dir.trim().is_empty();
-
-        div()
-            .id("gp_set_local_game_loc_bar")
-            .w_full()
-            .p(t.scale.space_md())
-            .rounded(t.radius.md)
-            .bg(t.colors.bg_surface)
-            .border_1()
-            .border_color(if status.is_ready {
-                with_alpha(t.colors.success, 0.42)
-            } else {
-                with_alpha(t.colors.warning, 0.42)
-            })
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_sm())
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(t.scale.space_xs())
-                    .child(size_badge)
-                    .child(status_badge),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .child(self.local_game_path_tooltip.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(t.scale.space_xs())
-                    .child(
-                        Button::new(copy_label)
-                            .id("gp_set_local_game_copy_path_btn")
-                            .focus_id("gp_set_local_game_copy_path_btn")
-                            .size(ButtonSize::Sm)
-                            .tone(if self.local_game_path_copied {
-                                ButtonTone::Primary
-                            } else {
-                                ButtonTone::Secondary
-                            })
-                            .disabled(!has_path)
-                            .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                this.copy_local_runtime_path(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(cx.tr("local_runtime.open_folder"))
-                            .id("gp_set_local_game_open_folder_btn")
-                            .focus_id("gp_set_local_game_open_folder_btn")
-                            .size(ButtonSize::Sm)
-                            .tone(ButtonTone::Secondary)
-                            .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                this.open_local_runtime_dir_action(cx);
-                            })),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_inline_uninstall_confirm(
+    pub(super) fn render_inline_uninstall_confirm(
         &self,
         expected: &LocalGameUninstallPrompt,
         t: &DesignTokens,
@@ -999,37 +857,118 @@ impl SettingsPanel {
         ))
     }
 
-    fn render_summary_cards(
+    fn render_general_tab(
         &self,
         overview: &LocalRuntimeOverview,
         t: &DesignTokens,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let status = &overview.status;
         let op_active = is_op_active(&overview.op_state);
-        let steamrt_ready_deps = status.has_python3 && status.umu_installed;
+        let has_proton = !status.installed_protons.is_empty();
+        let has_steamrt = status.steamrt4_installed || status.steamrt3_installed;
 
-        // Card 1: umu-run
-        let umu_outdated = status.is_umu_outdated();
-        let umu_badge = if !status.umu_installed {
-            badge_not_installed(cx, t)
-        } else if umu_outdated {
-            badge_update_available(cx, t)
-        } else {
-            badge_up_to_date(cx, t)
-        };
-        let umu_version_badge = match (&status.umu_version, &status.umu_latest_version) {
-            (Some(inst), Some(latest)) if umu_outdated => Some(format!("{inst} → {latest}")),
-            (Some(inst), _) if !inst.trim().is_empty() => Some(inst.clone()),
-            _ => None,
-        };
-        let mut umu_actions = div()
+        // 1. Beta / Experimental Feature Banner (non-focusable).
+        let beta_banner = div()
+            .id("gp_set_local_game_beta_banner")
+            .w_full()
+            .p(t.scale.space_md())
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.warning)
+            .rounded(t.radius.md)
             .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(t.scale.space_xs());
+            .flex_col()
+            .gap(t.scale.space_xxs())
+            .child(
+                div()
+                    .text_size(t.typography.sm())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.warning)
+                    .child(cx.tr("local_runtime.beta_badge")),
+            )
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_secondary)
+                    .child(cx.tr("local_runtime.beta_notice")),
+            )
+            .into_any_element();
+
+        // 2. Single flat hairline-divided 4-row card.
+        let proton_subtitle = if has_proton {
+            muted_subtitle(cx.tr("local_runtime.default_proton_desc"), t)
+        } else {
+            warning_subtitle(cx.tr("local_runtime.required_not_installed"), t)
+        };
+        let proton_control = if has_proton {
+            div()
+                .min_w(t.scale.pixels(190.0))
+                .child(self.local_game_default_proton_dropdown.clone())
+                .into_any_element()
+        } else {
+            Button::new(cx.tr("common.download"))
+                .id("gp_set_local_game_go_proton_btn")
+                .focus_id("gp_set_local_game_go_proton_btn")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Primary)
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                    this.open_proton_tab_from_general(cx);
+                }))
+                .into_any_element()
+        };
+
+        let steamrt_subtitle = if has_steamrt {
+            muted_subtitle(cx.tr("local_runtime.default_steamrt_desc"), t)
+        } else {
+            warning_subtitle(cx.tr("local_runtime.required_not_installed"), t)
+        };
+        let steamrt_control = if has_steamrt {
+            div()
+                .min_w(t.scale.pixels(190.0))
+                .child(self.local_game_default_steamrt_dropdown.clone())
+                .into_any_element()
+        } else {
+            Button::new(cx.tr("common.download"))
+                .id("gp_set_local_game_go_steamrt_btn")
+                .focus_id("gp_set_local_game_go_steamrt_btn")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Primary)
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                    this.open_steamrt_from_general(cx);
+                }))
+                .into_any_element()
+        };
+
+        let umu_outdated = status.is_umu_outdated();
+        let umu_subtitle = if !status.umu_installed {
+            warning_subtitle(cx.tr("local_runtime.required_not_installed"), t)
+        } else {
+            let ver_text = match (&status.umu_version, &status.umu_latest_version) {
+                (Some(inst), Some(latest)) if umu_outdated => Some(format!("{inst} → {latest}")),
+                (Some(inst), _) if !inst.trim().is_empty() => Some(inst.clone()),
+                _ => None,
+            };
+            let meta = join_meta(&[
+                Some(
+                    if umu_outdated {
+                        cx.tr("local_runtime.badge_update_available")
+                    } else {
+                        cx.tr("local_runtime.badge_up_to_date")
+                    }
+                    .to_string(),
+                ),
+                ver_text,
+                status
+                    .umu_latest_size_bytes
+                    .filter(|&s| s > 0)
+                    .map(format_bytes_compact),
+            ]);
+            muted_subtitle(meta.unwrap_or_default(), t)
+        };
+        let mut umu_controls = div().flex().items_center().gap(t.scale.space_xs());
         if !status.umu_installed {
-            umu_actions = umu_actions.child(
+            umu_controls = umu_controls.child(
                 Button::new(cx.tr("local_runtime.action_install"))
                     .id("gp_set_local_game_umu_install_btn")
                     .focus_id("gp_set_local_game_umu_install_btn")
@@ -1042,7 +981,7 @@ impl SettingsPanel {
             );
         } else {
             if umu_outdated {
-                umu_actions = umu_actions.child(
+                umu_controls = umu_controls.child(
                     Button::new(cx.tr("local_runtime.action_update"))
                         .id("gp_set_local_game_umu_update_btn")
                         .focus_id("gp_set_local_game_umu_update_btn")
@@ -1054,7 +993,7 @@ impl SettingsPanel {
                         })),
                 );
             }
-            umu_actions = umu_actions
+            umu_controls = umu_controls
                 .child(
                     Button::new(cx.tr("local_runtime.action_repair"))
                         .id("gp_set_local_game_umu_repair_btn")
@@ -1078,196 +1017,155 @@ impl SettingsPanel {
                         })),
                 );
         }
-        let umu_card = div()
-            .id("gp_set_local_game_card_umu")
-            .w_full()
-            .p(t.scale.space_md())
-            .rounded(t.radius.md)
-            .bg(t.colors.bg_surface)
-            .border_1()
-            .border_color(t.colors.border_subtle)
+
+        let has_path = !status.runtime_dir.trim().is_empty();
+        let copy_label = if self.local_game_path_copied {
+            cx.tr("common.copied")
+        } else {
+            cx.tr("common.copy")
+        };
+        let folder_controls = div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
+            .gap(t.scale.space_xs())
+            .child(
+                Button::new(copy_label)
+                    .id("gp_set_local_game_copy_path_btn")
+                    .focus_id("gp_set_local_game_copy_path_btn")
+                    .size(ButtonSize::Sm)
+                    .tone(if self.local_game_path_copied {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Secondary
+                    })
+                    .disabled(!has_path)
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.copy_local_runtime_path(cx);
+                    })),
+            )
+            .child(
+                Button::new(cx.tr("local_runtime.open_folder"))
+                    .id("gp_set_local_game_open_folder_btn")
+                    .focus_id("gp_set_local_game_open_folder_btn")
+                    .size(ButtonSize::Sm)
+                    .tone(ButtonTone::Secondary)
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.open_local_runtime_dir_action(cx);
+                    })),
+            )
+            .into_any_element();
+
+        let mut general_card = flat_card_container("gp_set_local_game_general_card", t)
+            .child(flat_row(
+                "gp_set_local_game_card_default_proton",
+                cx.tr("local_runtime.default_proton_label"),
+                Some(proton_subtitle),
+                proton_control,
+                false,
+                t,
+            ))
+            .child(flat_row(
+                "gp_set_local_game_card_default_steamrt",
+                cx.tr("local_runtime.default_steamrt_label"),
+                Some(steamrt_subtitle),
+                steamrt_control,
+                true,
+                t,
+            ))
+            .child(flat_row(
+                "gp_set_local_game_card_umu",
+                cx.tr("local_runtime.umu_title"),
+                Some(umu_subtitle),
+                umu_controls.into_any_element(),
+                true,
+                t,
+            ));
+        if let Some(confirm) =
+            self.render_inline_uninstall_confirm(&LocalGameUninstallPrompt::Umu, t, cx)
+        {
+            general_card = general_card.child(
+                div()
+                    .px(t.scale.space_md())
+                    .pb(t.scale.space_sm())
+                    .child(confirm),
+            );
+        }
+        general_card = general_card.child(flat_row(
+            "gp_set_local_game_loc_bar",
+            cx.tr("local_runtime.runtime_folder_label"),
+            Some(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .child(self.local_game_path_tooltip.clone())
+                    .into_any_element(),
+            ),
+            folder_controls,
+            true,
+            t,
+        ));
+
+        // 3. Guide Overview Preview Card placed below the 4-row card.
+        let guide_card = self
+            .passive_card("gp_set_row_local_game_guide", t)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_sm())
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .w_full()
                     .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(t.scale.space_xs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .child(cx.tr("local_runtime.umu_title")),
-                            )
-                            .child(umu_badge)
-                            .when_some(umu_version_badge, |el, ver| {
-                                el.child(badge_pill(ver, t.colors.text_secondary, None, t))
-                            })
-                            .when_some(status.umu_latest_size_bytes.filter(|&s| s > 0), |el, sz| {
-                                el.child(badge_pill(
-                                    format_bytes_compact(sz),
-                                    t.colors.text_secondary,
-                                    Some("icons/download.svg"),
-                                    t,
-                                ))
-                            }),
+                            .text_size(t.typography.sm())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child(cx.tr("local_runtime.guide_overview_title")),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child(cx.tr("settings.hud_preview_hint")),
                     ),
             )
-            .child(umu_actions.flex_shrink_0());
-
-        // Card 2: Default Proton (SelectDropdown + aligned inline Download button when selected item is uninstalled)
-        let installed_count = status.installed_protons.len();
-        let proton_count_badge = if installed_count == 0 {
-            badge_not_installed(cx, t)
-        } else {
-            badge_pill(
-                format!("{} {}", installed_count, cx.tr("local_runtime.action_installed")),
-                t.colors.text_secondary,
-                None,
-                t,
-            )
-        };
-        let proton_download_ready = self.local_game_pending_proton_install.is_some();
-        let proton_control = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(t.scale.space_sm())
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.local_game_default_proton_dropdown.clone()),
-            )
-            .when(proton_download_ready, |el| {
-                el.child(
-                    Button::new(cx.tr("common.download"))
-                        .id("gp_set_local_game_default_proton_download_btn")
-                        .focus_id("gp_set_local_game_default_proton_download_btn")
-                        .size(ButtonSize::Md)
-                        .tone(ButtonTone::Primary)
-                        .disabled(op_active)
-                        .on_activate(Self::bind_action(cx, |this, _, cx| {
-                            if let Some((variant, tag)) =
-                                this.local_game_pending_proton_install.clone()
-                            {
-                                this.install_proton_release_action(variant, tag, cx);
-                            }
-                        })),
-                )
-            });
-        let proton_card = self
-            .passive_card("gp_set_local_game_card_default_proton", t)
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_sm())
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(t.scale.space_xs())
+                ActionCard::new("gp_set_local_game_guide_thumb")
+                    .tone(SurfaceTone::Elevated)
+                    .border(SurfaceBorder::Subtle)
+                    .radius(SurfaceRadius::Sm)
+                    .padding(SurfacePadding::None)
+                    .full_width(true)
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.open_local_game_guide_lightbox(cx);
+                    }))
                     .child(
                         div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(cx.tr("local_runtime.default_proton_label")),
-                    )
-                    .child(proton_count_badge),
+                            .w_full()
+                            .h(t.scale.pixels(220.0))
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                gpui::img("previews/local-game-guide.png")
+                                    .size_full()
+                                    .rounded(t.radius.sm)
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            ),
+                    ),
             )
-            .child(proton_control);
-
-        // Card 3: Default SteamRT (SelectDropdown + aligned inline Download button when selected item is uninstalled)
-        let steamrt_installed_count =
-            usize::from(status.steamrt4_installed) + usize::from(status.steamrt3_installed);
-        let steamrt_badge = if steamrt_installed_count == 0 {
-            badge_not_installed(cx, t)
-        } else {
-            badge_pill(
-                format!(
-                    "{} {}",
-                    steamrt_installed_count,
-                    cx.tr("local_runtime.action_installed")
-                ),
-                t.colors.text_secondary,
-                None,
-                t,
-            )
-        };
-        let steamrt_download_ready = self.local_game_pending_steamrt.is_some();
-        let steamrt_control = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(t.scale.space_sm())
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.local_game_default_steamrt_dropdown.clone()),
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child(cx.tr("local_runtime.guide_overview_hint")),
             )
-            .when(steamrt_download_ready, |el| {
-                el.child(
-                    Button::new(cx.tr("common.download"))
-                        .id("gp_set_local_game_default_steamrt_download_btn")
-                        .focus_id("gp_set_local_game_default_steamrt_download_btn")
-                        .size(ButtonSize::Md)
-                        .tone(ButtonTone::Primary)
-                        .disabled(op_active || !steamrt_ready_deps)
-                        .on_activate(Self::bind_action(cx, |this, _, cx| {
-                            if let Some(variant) = this.local_game_pending_steamrt {
-                                this.install_or_update_steamrt_action(variant, cx);
-                            }
-                        })),
-                )
-            });
-        let steamrt_card = self
-            .passive_card("gp_set_local_game_card_default_steamrt", t)
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_sm())
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(t.scale.space_xs())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(cx.tr("local_runtime.default_steamrt_label")),
-                    )
-                    .child(steamrt_badge),
-            )
-            .child(steamrt_control);
+            .into_any_element();
 
-        let umu_confirm =
-            self.render_inline_uninstall_confirm(&LocalGameUninstallPrompt::Umu, t, cx);
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_sm())
-            .child(umu_card)
-            .when_some(umu_confirm, |el, confirm| el.child(confirm))
-            .child(proton_card)
-            .child(steamrt_card)
-            .into_any_element()
+        vec![beta_banner, general_card.into_any_element(), guide_card]
     }
 
     pub(super) fn render_local_game_category(
@@ -1280,100 +1178,56 @@ impl SettingsPanel {
 
         let mut items: Vec<AnyElement> = Vec::new();
 
-        // 0. Beta / Experimental Feature Banner (matching Dolphin HUD style)
-        items.push(
-            div()
-                .id("gp_set_local_game_beta_banner")
-                .w_full()
-                .p(t.scale.space_md())
-                .bg(t.colors.bg_surface)
-                .border_1()
-                .border_color(t.colors.warning)
-                .rounded(t.radius.md)
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_xxs())
-                .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.warning)
-                        .child(cx.tr("local_runtime.beta_badge")),
-                )
-                .child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_secondary)
-                        .child(cx.tr("local_runtime.beta_notice")),
-                )
-                .into_any_element(),
-        );
+        // 1. Dynamic required status line (or quiet disk size when complete; no "Configuration Safe").
+        let missing = missing_required_items(status, cx);
+        if !missing.is_empty() {
+            items.push(
+                div()
+                    .id("gp_set_local_game_required_banner")
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(t.colors.warning)
+                    .child(cx.tf(
+                        "local_runtime.required_missing",
+                        &[("items", &missing.join(", "))],
+                    ))
+                    .into_any_element(),
+            );
+        } else {
+            items.push(
+                div()
+                    .id("gp_set_local_game_disk_size")
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child(format_bytes_compact(status.total_size_bytes))
+                    .into_any_element(),
+            );
+        }
 
-        // 0b. Guide Overview Preview Card (passive card + focusable ActionCard preview -> lightbox)
-        items.push(
-            self.passive_card("gp_set_row_local_game_guide", t)
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_sm())
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(t.typography.sm())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .child(cx.tr("local_runtime.guide_overview_title")),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_muted)
-                                .child(cx.tr("settings.hud_preview_hint")),
-                        ),
-                )
-                .child(
-                    ActionCard::new("gp_set_local_game_guide_thumb")
-                        .tone(SurfaceTone::Elevated)
-                        .border(SurfaceBorder::Subtle)
-                        .radius(SurfaceRadius::Sm)
-                        .padding(SurfacePadding::None)
-                        .full_width(true)
-                        .on_activate(Self::bind_action(cx, |this, _, cx| {
-                            this.open_local_game_guide_lightbox(cx);
-                        }))
-                        .child(
-                            div()
-                                .w_full()
-                                .h(t.scale.pixels(220.0))
-                                .overflow_hidden()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    gpui::img("previews/local-game-guide.png")
-                                        .size_full()
-                                        .rounded(t.radius.sm)
-                                        .object_fit(gpui::ObjectFit::Contain),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_muted)
-                        .child(cx.tr("local_runtime.guide_overview_hint")),
-                )
-                .into_any_element(),
-        );
+        // 2. Flat underline tab bar: General | Proton | Add-ons.
+        let mut main_tabs = div()
+            .w_full()
+            .border_b_1()
+            .border_color(t.colors.border_divider)
+            .flex()
+            .items_center()
+            .gap(t.scale.space_lg());
+        for tab in LocalGameTab::ALL {
+            let tab_id = format!("gp_set_local_game_tab_{}", tab.slug());
+            main_tabs = main_tabs.child(
+                TabItem::new(tab_id, tab.localized_label(cx))
+                    .variant(TabItemVariant::Underline)
+                    .active(tab == self.local_game_tab)
+                    .activation_mode(TabActivationMode::ImmediateOnFocus)
+                    .sfx(ComponentSfxEvent::Move)
+                    .on_select(SettingsPanel::bind_action(cx, move |this, _, cx| {
+                        this.set_local_game_tab(tab, cx);
+                    })),
+            );
+        }
+        items.push(main_tabs.into_any_element());
 
-        // 1. Location bar (status badge + visible monospaced path w/ tooltip + Copy Path + Open Folder)
-        items.push(self.render_location_bar(&overview, t, cx));
-
-        // 2. Host python3 notice if missing
+        // 3. Host python3 notice & active operation banner remain visible across all tabs.
         if !status.has_python3 {
             items.push(
                 div()
@@ -1389,57 +1243,24 @@ impl SettingsPanel {
                     .into_any_element(),
             );
         }
-
-        // 3. Active operation progress bar + Cancel (or Failed error banner)
         if let Some(op_el) = self.render_active_op_banner(&overview.op_state, t, cx) {
             items.push(op_el);
         }
 
-        // 4. 3 summary cards: umu-run | Default Proton | Default SteamRT
-        items.push(self.render_summary_cards(&overview, t, cx));
-
-        // 5. Full-width segmented tab bar (ZERO Refresh buttons, ZERO cooldown text!)
-        let mut main_tabs = div()
-            .w_full()
-            .p(Pixels::from(4.0))
-            .rounded(t.radius.md)
-            .bg(t.colors.bg_input)
-            .border_1()
-            .border_color(t.colors.border_subtle)
-            .flex()
-            .items_stretch()
-            .gap(t.scale.space_xs());
-        for tab in LocalGameTab::ALL {
-            let tab_id = format!("gp_set_local_game_tab_{}", tab.slug());
-            main_tabs = main_tabs.child(
-                div().flex_1().min_w_0().child(
-                    TabItem::new(tab_id, tab.localized_label(cx))
-                        .active(tab == self.local_game_tab)
-                        .full_width(true)
-                        .activation_mode(TabActivationMode::ImmediateOnFocus)
-                        .sfx(ComponentSfxEvent::Move)
-                        .on_select(SettingsPanel::bind_action(cx, move |this, _, cx| {
-                            this.set_local_game_tab(tab, cx);
-                        })),
-                ),
-            );
-        }
-        items.push(main_tabs.into_any_element());
-
-        // 7. Active tab content
+        // 4. Active tab body.
         match self.local_game_tab {
-            LocalGameTab::ProtonBuilds => {
+            LocalGameTab::General => {
+                items.extend(self.render_general_tab(&overview, t, cx));
+            }
+            LocalGameTab::Proton => {
                 items.extend(self.render_proton_builds_tab(&overview, t, cx));
             }
             LocalGameTab::Addons => {
                 items.extend(self.render_addons_tab(&overview, t, cx));
             }
-            LocalGameTab::LegacySteamRt3 => {
-                items.extend(self.render_legacy_steamrt3_tab(&overview, t, cx));
-            }
         }
 
-        // Extra bottom scroll space so dropdowns near the bottom (e.g. Default SteamRT) are never clipped.
+        // Extra bottom scroll space so open dropdowns in General are never clipped.
         items.push(div().h(Pixels::from(140.0)).flex_shrink_0().into_any_element());
 
         items
