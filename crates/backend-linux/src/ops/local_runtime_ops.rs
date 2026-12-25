@@ -1,5 +1,5 @@
 //! Isolated local game runtime orchestrator (`umu-run`, SteamRT, Proton variants,
-//! optional `BE`/`EAC`/`Voices`, 15-minute release cache, and local game launch lifecycle).
+//! optional `BE`/`EAC`/`Voices`, 30-minute release cache, and local game launch lifecycle).
 //!
 //! All files live strictly under `<data_dir>/local-runtime/`, `<cache_dir>/local-runtime/`,
 //! and `<prefixes_base>/local/<install_id>/` (or a validated custom prefix). Never touches
@@ -460,7 +460,7 @@ fn set_op_state_if_active(
 }
 
 /// Runs fast synchronous local disk probe and loads cached release metadata on startup,
-/// then spawns a non-blocking background fetch obeying the 15-minute disk cache TTL
+/// then spawns a non-blocking background fetch obeying the 30-minute disk cache TTL
 /// (unless `DOLPHIN_DISABLE_AUTO_NETWORK=1`).
 pub(crate) fn init_local_runtime_on_startup(inner: &Arc<LinuxBackendInner>) {
     let paths = local_runtime_paths(&inner.config.dirs);
@@ -530,7 +530,7 @@ fn select_preferred_umu_asset(
 }
 
 /// Fetches cached release metadata for `umu-run`, `faugus-components`, and all 4 Proton variants
-/// (or a single `variant_filter`). Strictly obeys the 15-minute disk cache TTL, sends zero
+/// (or a single `variant_filter`). Strictly obeys the 30-minute disk cache TTL, sends zero
 /// `GITHUB_TOKEN`/`Authorization`, and silently serves stale cache on 403/429/offline.
 pub(crate) async fn fetch_all_release_metadata(
     inner: &LinuxBackendInner,

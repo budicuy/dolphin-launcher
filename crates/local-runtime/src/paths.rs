@@ -40,7 +40,7 @@ pub struct LocalRuntimePaths {
     pub tmp_dir: PathBuf,
     /// Isolated `WINEPREFIX` used during `UMU_NO_PROTON=1` setup (`<cache_dir>/setup-pfx`).
     pub setup_pfx_dir: PathBuf,
-    /// 15-minute disk cache directory for upstream release API responses (`<cache_dir>/releases`).
+    /// 30-minute disk cache directory for upstream release API responses (`<cache_dir>/releases`).
     pub releases_cache_dir: PathBuf,
 }
 

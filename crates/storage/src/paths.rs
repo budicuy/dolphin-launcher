@@ -165,7 +165,7 @@ impl LinuxDirs {
         self.cache_dir.join("local-runtime")
     }
 
-    /// Disk cache directory for 15-minute upstream release metadata JSON files.
+    /// Disk cache directory for 30-minute upstream release metadata JSON files.
     pub fn local_runtime_releases_cache_dir(&self) -> PathBuf {
         self.local_runtime_cache_dir().join("releases")
     }

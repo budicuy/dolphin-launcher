@@ -15,8 +15,8 @@ use crate::fs_ops::atomic_write_bytes;
 /// Legacy metadata sync time-to-live (6 hours).
 pub const METADATA_SYNC_TTL_SECS: u64 = 6 * 3600;
 
-/// Time-to-live for Proton and Dolphin Launcher update checks (15 minutes).
-pub const UPDATE_CHECK_CACHE_TTL_SECS: u64 = 15 * 60;
+/// Time-to-live for Proton, HUD, Launcher, and game-rules update checks (30 minutes).
+pub const UPDATE_CHECK_CACHE_TTL_SECS: u64 = 30 * 60;
 
 /// Time-to-live for re-checking background image URLs when the image file already exists on disk (24 hours).
 pub const MEDIA_SYNC_TTL_SECS: u64 = 24 * 3600;
@@ -464,8 +464,8 @@ mod tests {
     }
 
     #[test]
-    fn proton_and_app_update_cache_use_15_minute_ttl_and_invalidate_on_channel_or_build_change() {
-        assert_eq!(UPDATE_CHECK_CACHE_TTL_SECS, 900);
+    fn proton_and_app_update_cache_use_30_minute_ttl_and_invalidate_on_channel_or_build_change() {
+        assert_eq!(UPDATE_CHECK_CACHE_TTL_SECS, 1800);
 
         let tmp = tempdir().unwrap();
         let now = 1_700_000_000u64;
@@ -497,13 +497,13 @@ mod tests {
 
         let reloaded = StartupSyncCache::load(tmp.path());
 
-        // Proton TTL 15 minutes (900s)
-        assert!(!reloaded.should_sync_proton(now + 899));
-        assert!(reloaded.should_sync_proton(now + 900));
+        // Proton TTL 30 minutes (1800s)
+        assert!(!reloaded.should_sync_proton(now + 1799));
+        assert!(reloaded.should_sync_proton(now + 1800));
 
-        // App update TTL 15 minutes (900s)
-        assert!(!reloaded.should_sync_app_update("beta", "0.9.0", "abc1234", now + 899));
-        assert!(reloaded.should_sync_app_update("beta", "0.9.0", "abc1234", now + 900));
+        // App update TTL 30 minutes (1800s)
+        assert!(!reloaded.should_sync_app_update("beta", "0.9.0", "abc1234", now + 1799));
+        assert!(reloaded.should_sync_app_update("beta", "0.9.0", "abc1234", now + 1800));
 
         // Invalidation on channel or build change
         assert!(reloaded.should_sync_app_update("stable", "0.9.0", "abc1234", now + 60));
@@ -660,9 +660,9 @@ mod tests {
         cache.save().unwrap();
 
         let reloaded = StartupSyncCache::load(tmp.path());
-        assert!(!reloaded.should_sync_game_rules(true, 1000 + 899));
+        assert!(!reloaded.should_sync_game_rules(true, 1000 + 1799));
         assert!(reloaded.should_sync_game_rules(false, 1000 + 10));
-        assert!(reloaded.should_sync_game_rules(true, 1000 + 900));
+        assert!(reloaded.should_sync_game_rules(true, 1000 + 1800));
         assert_eq!(reloaded.cached_game_rules_etag(), Some("\"abc\""));
     }
 }

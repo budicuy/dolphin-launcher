@@ -1,7 +1,7 @@
 //! Background sync and disk cache management for remote `dolphin-proton` game rules.
 //!
 //! Intended flow: fetch compatibility rule defaults from `budicuy/dolphin-proton`'s
-//! `rules-dist/bundle.json` (with 15-minute ETag caching and compile-time embedded fallback),
+//! `rules-dist/bundle.json` (with 30-minute ETag caching and compile-time embedded fallback),
 //! while always respecting explicit user overrides (`User > Rule`). See
 //! `dolphin_game_launcher::game_rules` for the full precedence and env-key contract.
 
@@ -62,7 +62,7 @@ pub fn resolve_game_rules_url() -> String {
 }
 
 /// Fetches, validates, caches, and activates a remote rules bundle from `url` if the
-/// 15-minute TTL has expired or the cache file is missing.
+/// 30-minute TTL has expired or the cache file is missing.
 pub async fn sync_game_rules_from_url(inner: Arc<LinuxBackendInner>, url: &str) {
     let cache_path = game_rules_cache_path(&inner.config.dirs.cache_dir);
     let has_cached_file = cache_path.is_file();

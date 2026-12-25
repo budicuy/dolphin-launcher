@@ -1,4 +1,4 @@
-//! Strict 15-minute disk cache and unauthenticated release metadata client.
+//! Strict 30-minute disk cache and unauthenticated release metadata client.
 //!
 //! NEVER reads `GITHUB_TOKEN` or attaches an `Authorization` header.
 
@@ -9,8 +9,8 @@ use dolphin_domain::{ProtonVariant, ReleaseCatalogState, RemoteReleaseInfo};
 use dolphin_storage::atomic_write_bytes;
 use serde::{Deserialize, Serialize};
 
-/// Strict disk cache TTL for all upstream release metadata endpoints (15 minutes).
-pub const RELEASE_CACHE_TTL_SECS: u64 = 15 * 60;
+/// Strict disk cache TTL for all upstream release metadata endpoints (30 minutes).
+pub const RELEASE_CACHE_TTL_SECS: u64 = 30 * 60;
 
 /// Maximum number of remote releases retained per Proton variant.
 pub const MAX_PROTON_RELEASES: usize = 8;
@@ -317,7 +317,7 @@ pub fn load_cached_proton_releases(
     })
 }
 
-/// Fetches Proton release metadata using a strict 15-minute atomic disk cache.
+/// Fetches Proton release metadata using a strict 30-minute atomic disk cache.
 pub async fn fetch_proton_releases_cached(
     http: &reqwest::Client,
     cache_dir: &Path,
@@ -446,7 +446,7 @@ pub async fn fetch_proton_releases_cached(
 }
 
 /// Fetches a latest release (supporting both JSON object `/releases/latest` and array `/releases`)
-/// with a strict 15-minute atomic disk cache.
+/// with a strict 30-minute atomic disk cache.
 pub async fn fetch_latest_release_cached(
     http: &reqwest::Client,
     cache_dir: &Path,
@@ -633,7 +633,7 @@ pub fn load_cached_steamrt_size(
     (parsed.size_bytes > 0).then_some(parsed.size_bytes)
 }
 
-/// Fetches SteamRT archive download size via HTTP `HEAD` with strict 15-minute disk caching
+/// Fetches SteamRT archive download size via HTTP `HEAD` with strict 30-minute disk caching
 /// and zero authentication headers. Falls back to stale cache if offline or failed.
 pub async fn fetch_steamrt_download_size_cached(
     http: &reqwest::Client,
@@ -911,7 +911,8 @@ mod tests {
             "Authorization header leaked: {raw_headers}"
         );
 
-        // Repeated call within 900s must reuse disk cache without hitting mock server again.
+        assert_eq!(RELEASE_CACHE_TTL_SECS, 1800);
+        // Repeated call within 1800s must reuse disk cache without hitting mock server again.
         let second =
             fetch_proton_releases_cached(&http, tmp.path(), ProtonVariant::Ge, Some(&url)).await;
         assert_eq!(hits.load(Ordering::SeqCst), 1);
@@ -930,7 +931,7 @@ mod tests {
             fetch_proton_releases_cached(&http, tmp.path(), ProtonVariant::Ge, Some(&ok_url)).await;
         assert_eq!(initial.entries.len(), 2);
 
-        // Age cache file past 15 minutes so next fetch hits the server.
+        // Age cache file past 30 minutes so next fetch hits the server.
         let cache_file = tmp.path().join("proton-ge.json");
         let mut json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&cache_file).unwrap()).unwrap();
