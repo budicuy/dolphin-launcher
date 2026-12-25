@@ -137,6 +137,29 @@ pub(crate) fn try_migrate_legacy_shader_cache(
 }
 
 impl LinuxBackend {
+    pub(crate) fn cached_storage_summary_impl(&self) -> Vec<dolphin_domain::InstallStorageSummary> {
+        let mut summaries: Vec<dolphin_domain::InstallStorageSummary> = {
+            let guard = self.inner.schema.lock_unpoisoned();
+            guard
+                .installs
+                .iter()
+                .map(|inst| dolphin_domain::InstallStorageSummary {
+                    install_id: inst.id.clone(),
+                    display_name: inst.display_name.clone(),
+                    install_path: inst.install_path.clone(),
+                    size_bytes: inst.installed_size_bytes,
+                    is_local_game: inst.is_local_game,
+                })
+                .collect()
+        };
+        summaries.sort_by(|a, b| {
+            b.size_bytes
+                .cmp(&a.size_bytes)
+                .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+        });
+        summaries
+    }
+
     pub(crate) fn refresh_storage_summary_impl(
         &self,
     ) -> BackendFuture<Result<Vec<dolphin_domain::InstallStorageSummary>, BackendError>> {
@@ -173,10 +196,14 @@ impl LinuxBackend {
             let dirs = inner.config.dirs.clone();
             let schema_snapshot = {
                 let mut guard = inner.schema.lock_unpoisoned();
+                let changed = !size_updates.is_empty();
                 for (id, size_bytes) in size_updates {
                     if let Some(target) = guard.installs.iter_mut().find(|i| i.id == id) {
                         target.installed_size_bytes = size_bytes;
                     }
+                }
+                if changed {
+                    let _ = inner.store.save_atomic(&guard);
                 }
                 guard.clone()
             };

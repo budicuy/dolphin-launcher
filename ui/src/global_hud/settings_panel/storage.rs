@@ -136,7 +136,7 @@ pub(super) fn build_prefix_breakdown(
 
 fn short_legend_label(label: &str) -> String {
     let mut chars = label.chars();
-    let preview: String = chars.by_ref().take(18).collect();
+    let preview: String = chars.by_ref().take(22).collect();
     if chars.next().is_some() {
         format!("{preview}…")
     } else {
@@ -146,6 +146,12 @@ fn short_legend_label(label: &str) -> String {
 
 impl SettingsPanel {
     pub(super) fn refresh_storage_summary_async(&mut self, cx: &mut Context<Self>) {
+        if self.storage_summaries.is_empty() {
+            let cached = self.backend.cached_storage_summary();
+            if !cached.is_empty() {
+                self.storage_summaries = cached;
+            }
+        }
         if self.storage_is_refreshing {
             return;
         }
@@ -195,6 +201,10 @@ impl SettingsPanel {
     fn effective_game_summaries(&self, cx: &App) -> Vec<InstallStorageSummary> {
         if !self.storage_summaries.is_empty() {
             return self.storage_summaries.clone();
+        }
+        let cached = self.backend.cached_storage_summary();
+        if !cached.is_empty() {
+            return cached;
         }
         let installs = &self.library.read(cx).installs;
         let active_details = self.library.read(cx).active_details();
@@ -289,6 +299,7 @@ impl SettingsPanel {
                 bar = bar.child(
                     div()
                         .h_full()
+                        .min_w(t.scale.pixels(6.0))
                         .flex_basis(gpui::relative(weight))
                         .flex_grow(1.0)
                         .rounded_full()
@@ -315,6 +326,7 @@ impl SettingsPanel {
                     .child(
                         div()
                             .size(t.scale.pixels(7.0))
+                            .flex_shrink_0()
                             .rounded_full()
                             .bg(seg.color),
                     )
@@ -322,6 +334,7 @@ impl SettingsPanel {
                         div()
                             .text_size(t.scale.pixels(11.0))
                             .text_color(t.colors.text_muted)
+                            .whitespace_nowrap()
                             .child(short_legend_label(&seg.label)),
                     ),
             );
@@ -376,6 +389,7 @@ impl SettingsPanel {
             .overflow_hidden()
             .flex_1()
             .min_w_0()
+            .h_full()
             .p(t.scale.space_md())
             .rounded(t.radius.lg)
             .bg(bg_col)
@@ -494,10 +508,11 @@ impl SettingsPanel {
             )
             // Multi-color breakdown bar + dot legend (no Lainnya)
             .child(self.render_breakdown_bar(segments, t))
-            // Default location footer
+            // Default location footer (pinned to card bottom so both cards align)
             .child(
                 div()
                     .w_full()
+                    .mt_auto()
                     .pt(t.scale.space_xs())
                     .border_t_1()
                     .border_color(t.colors.border_divider)
@@ -545,6 +560,7 @@ impl SettingsPanel {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
@@ -1342,6 +1358,7 @@ impl SettingsPanel {
             .w_full()
             .flex()
             .flex_row()
+            .items_stretch()
             .gap(t.scale.space_md())
             .child(games_card)
             .child(prefixes_card)

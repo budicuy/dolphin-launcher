@@ -531,6 +531,10 @@ impl LauncherBackend for LinuxBackend {
         self.delete_prefix_impl(prefix_name)
     }
 
+    fn cached_storage_summary(&self) -> Vec<dolphin_domain::InstallStorageSummary> {
+        self.cached_storage_summary_impl()
+    }
+
     fn refresh_storage_summary(
         &self,
     ) -> BackendFuture<Result<Vec<dolphin_domain::InstallStorageSummary>, BackendError>> {

@@ -72,6 +72,10 @@ pub trait LauncherBackend: Send + Sync {
 
     // Prefixes, Repos, Global Settings, & Utility
     fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>>;
+    /// Returns the last-known cached install storage summaries synchronously from memory.
+    fn cached_storage_summary(&self) -> Vec<InstallStorageSummary> {
+        Vec::new()
+    }
     /// Recomputes live installed game sizes and refreshes Wine prefix sizes.
     fn refresh_storage_summary(
         &self,
