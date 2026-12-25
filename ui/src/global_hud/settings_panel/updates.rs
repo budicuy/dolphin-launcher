@@ -274,173 +274,162 @@ impl SettingsPanel {
         let show_repair = Self::app_update_show_repair(&app_update);
         let repair_danger = matches!(app_update.operation, AppUpdateOperationState::Failed(_));
 
-        let mut items = vec![
-            status_card.into_any_element(),
-            self.passive_card("gp_set_row_update_channel", t)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_xxs())
-                        .child(
-                            div()
-                                .text_size(t.typography.sm())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .child(cx.tr("settings.updates_channel")),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_muted)
-                                .child(cx.tr("settings.updates_channel_desc")),
-                        ),
-                )
-                .child(channel_pill)
-                .into_any_element(),
-            self.render_passive_toggle_row(
-                "gp_set_row_auto_check_updates",
-                cx.tr("settings.updates_auto_check"),
-                cx.tr("settings.updates_auto_check_desc"),
-                &self.auto_check_updates_toggle,
-                cx,
-            ),
-            self.passive_card("gp_set_row_app_check_update", t)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(cx.tr("settings.updates_check_for_updates")),
-                )
-                .child(
-                    Button::new(cx.tr(check_update_button_label_key(is_checking)))
-                        .id("gp_set_app_check_btn")
-                        .focus_id("gp_set_app_check_btn")
-                        .tone(ButtonTone::Secondary)
-                        .size(ButtonSize::Sm)
-                        .disabled(check_disabled)
-                        .icon(
-                            svg()
-                                .path("icons/refresh.svg")
-                                .size(t.scale.icon_sm())
-                                .text_color(if check_disabled {
-                                    t.colors.text_muted
-                                } else {
-                                    t.colors.text_primary
-                                }),
-                        )
-                        .on_activate(Self::bind_action(cx, |this, _, cx| {
-                            this.check_app_update(cx);
-                        })),
-                )
-                .into_any_element(),
-            self.passive_card("gp_set_row_app_install_restart", t)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(install_label),
-                )
-                .child(
-                    Button::new(install_label)
-                        .id("gp_set_app_install_restart_btn")
-                        .focus_id("gp_set_app_install_restart_btn")
-                        .tone(if install_primary {
-                            ButtonTone::Primary
+        let actions: Vec<AnyElement> = vec![
+            Button::new(cx.tr(check_update_button_label_key(is_checking)))
+                .id("gp_set_app_check_btn")
+                .focus_id("gp_set_app_check_btn")
+                .tone(ButtonTone::Secondary)
+                .size(ButtonSize::Sm)
+                .disabled(check_disabled)
+                .icon(
+                    svg()
+                        .path("icons/refresh.svg")
+                        .size(t.scale.icon_sm())
+                        .text_color(if check_disabled {
+                            t.colors.text_muted
                         } else {
-                            ButtonTone::Secondary
-                        })
-                        .size(ButtonSize::Sm)
-                        .disabled(!install_enabled)
-                        .icon(
-                            svg()
-                                .path("icons/download.svg")
-                                .size(t.scale.icon_sm())
-                                .text_color(if install_primary {
-                                    t.colors.text_on_accent
-                                } else {
-                                    t.colors.text_primary
-                                }),
-                        )
-                        .on_activate(Self::bind_action(cx, |this, _, cx| {
-                            this.install_or_restart_app_update(cx);
-                        })),
+                            t.colors.text_primary
+                        }),
                 )
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                    this.check_app_update(cx);
+                }))
+                .into_any_element(),
+            Button::new(install_label)
+                .id("gp_set_app_install_restart_btn")
+                .focus_id("gp_set_app_install_restart_btn")
+                .tone(if install_primary {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Secondary
+                })
+                .size(ButtonSize::Sm)
+                .disabled(!install_enabled)
+                .icon(
+                    svg()
+                        .path("icons/download.svg")
+                        .size(t.scale.icon_sm())
+                        .text_color(if install_primary {
+                            t.colors.text_on_accent
+                        } else {
+                            t.colors.text_primary
+                        }),
+                )
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                    this.install_or_restart_app_update(cx);
+                }))
+                .into_any_element(),
+            Button::new(cx.tr("common.repair"))
+                .id("gp_set_app_repair_btn")
+                .focus_id("gp_set_app_repair_btn")
+                .tone(if repair_danger && show_repair {
+                    ButtonTone::Danger
+                } else {
+                    ButtonTone::Secondary
+                })
+                .size(ButtonSize::Sm)
+                .disabled(!show_repair)
+                .icon(
+                    svg()
+                        .path("icons/sliders.svg")
+                        .size(t.scale.icon_sm())
+                        .text_color(if !show_repair {
+                            t.colors.text_muted
+                        } else if repair_danger {
+                            t.colors.text_on_accent
+                        } else {
+                            t.colors.text_primary
+                        }),
+                )
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                    this.repair_app_update(cx);
+                }))
                 .into_any_element(),
         ];
+        status_card = status_card.child(render_status_action_bar(actions, None, t));
 
-        items.push(
-            self.passive_card("gp_set_row_app_repair", t)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_xxs())
-                        .child(
-                            div()
-                                .text_size(t.typography.sm())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .child(cx.tr("settings.updates_repair_title")),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_muted)
-                                .child(cx.tr("settings.updates_repair_desc")),
-                        ),
-                )
-                .child(
-                    Button::new(cx.tr("common.repair"))
-                        .id("gp_set_app_repair_btn")
-                        .focus_id("gp_set_app_repair_btn")
-                        .tone(if repair_danger && show_repair {
-                            ButtonTone::Danger
-                        } else {
-                            ButtonTone::Secondary
-                        })
-                        .size(ButtonSize::Sm)
-                        .disabled(!show_repair)
-                        .icon(
-                            svg()
-                                .path("icons/sliders.svg")
-                                .size(t.scale.icon_sm())
-                                .text_color(if !show_repair {
-                                    t.colors.text_muted
-                                } else if repair_danger {
-                                    t.colors.text_on_accent
-                                } else {
-                                    t.colors.text_primary
-                                }),
-                        )
-                        .on_activate(Self::bind_action(cx, |this, _, cx| {
-                            this.repair_app_update(cx);
-                        })),
-                )
-                .into_any_element(),
-        );
+        // Single hairline-divided preferences card (Update Channel + Check on Startup).
+        let prefs_card = div()
+            .id("gp_set_updates_prefs_card")
+            .w_full()
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("gp_set_row_update_channel")
+                    .w_full()
+                    .px(t.scale.space_md())
+                    .py(t.scale.space_sm())
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_md())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.sm())
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(t.colors.text_primary)
+                                    .child(cx.tr("settings.updates_channel")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child(cx.tr("settings.updates_channel_desc")),
+                            ),
+                    )
+                    .child(channel_pill),
+            )
+            .child(
+                div()
+                    .id("gp_set_row_auto_check_updates")
+                    .w_full()
+                    .px(t.scale.space_md())
+                    .py(t.scale.space_sm())
+                    .border_t_1()
+                    .border_color(t.colors.border_divider)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_md())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.sm())
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(t.colors.text_primary)
+                                    .child(cx.tr("settings.updates_auto_check")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child(cx.tr("settings.updates_auto_check_desc")),
+                            ),
+                    )
+                    .child(self.auto_check_updates_toggle.clone()),
+            );
+
+        let mut items = vec![status_card.into_any_element(), prefs_card.into_any_element()];
 
         items.push(self.render_changelog_section(
             "launcher",

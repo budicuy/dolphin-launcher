@@ -1614,3 +1614,250 @@ fn proton_hud_xxmi_updates_tabs_navigate_controls_directly_and_emit_single_sfx()
             .detach();
         });
 }
+
+#[test]
+fn update_screens_single_row_action_bar_nav_and_hud_delete_order() {
+    use dolphin_components::focus::{
+        FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+        init_focus_engine,
+    };
+    use dolphin_components::init_design_system;
+    use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (window, panel, session) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let backend: Arc<dyn LauncherBackend> = test_mock_backend();
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::default();
+                        s.0.native_proton.installed = true;
+                        s.0.native_proton.health = ProtonHealth::Healthy;
+                        s.0.native_proton.update_available = true;
+                        s.0.native_proton.operation = ProtonOperationState::Idle;
+                        s.0.dolphin_hud.installed = true;
+                        s.0.dolphin_hud.health = DolphinHudHealth::Healthy;
+                        s.0.dolphin_hud.update_available = true;
+                        s.0.dolphin_hud.operation = DolphinHudOperationState::Idle;
+                        s.0.app_update.managed_install = true;
+                        s.0.app_update.update_available = true;
+                        s.0.app_update.operation = AppUpdateOperationState::Idle;
+                        s
+                    });
+                    let mut created = None;
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1100.0), s.pixels(800.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                let e = cx.new(|cx| {
+                                    SettingsPanel::new(backend, library, session.clone(), cx)
+                                });
+                                created = Some(e.clone());
+                                e
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    (window, created.unwrap(), session)
+                });
+                let scope = FocusScopeId::from("settings_panel");
+
+                // 1. Dolphin Proton (update available): Check -> Update -> Repair on one row.
+                cx.update(|cx| {
+                    panel.update(cx, |p, cx| p.select_category(SettingsCategory::Proton, cx));
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                            let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                &FocusNodeId::from("gp_set_proton_check_btn"),
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_proton_update_btn"))
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_proton_repair_btn"))
+                            );
+                        })
+                        .expect("proton nav");
+                });
+
+                // 2. Dolphin Proton (up to date, Update disabled): Right skips straight to Repair.
+                cx.update(|cx| {
+                    session.update(cx, |s, cx| {
+                        s.0.native_proton.update_available = false;
+                        cx.notify();
+                    });
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                            let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                &FocusNodeId::from("gp_set_proton_check_btn"),
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_proton_repair_btn"))
+                            );
+                        })
+                        .expect("proton skip disabled");
+                });
+
+                // 3. Dolphin HUD: focus_dolphin_hud lands on Check Update; Right moves Update -> Repair -> Delete.
+                cx.update(|cx| {
+                    panel.update(cx, |p, cx| p.focus_dolphin_hud(cx));
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("hud draw");
+                });
+                cx.update(|cx| {
+                    assert_eq!(
+                        cx.global::<FocusEngine>().active_node(&scope),
+                        Some(&FocusNodeId::from("gp_set_hud_check_btn"))
+                    );
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_hud_update_btn"))
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_hud_repair_btn"))
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_hud_delete_btn"))
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("hud row nav");
+                });
+                cx.update(|cx| {
+                    assert!(panel.read(cx).has_inline_confirmation());
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                            let confirm_scope = FocusScopeId::from("settings_inline_confirm");
+                            assert_eq!(
+                                cx.global::<FocusEngine>()
+                                    .active_node(&confirm_scope)
+                                    .map(|n| n.as_str()),
+                                Some("gp_set_confirm_cancel_btn")
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Back,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("hud confirm back");
+                });
+                cx.update(|cx| {
+                    assert!(!panel.read(cx).has_inline_confirmation());
+                    // 4. Launcher Updates: Check -> Update & Restart -> Repair on one row.
+                    panel.update(cx, |p, cx| p.select_category(SettingsCategory::Updates, cx));
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("updates draw");
+                });
+                cx.update(|cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                &FocusNodeId::from("gp_set_app_check_btn"),
+                            );
+                            let moved = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            let ids: Vec<_> = cx
+                                .global::<FocusEngine>()
+                                .scope_nodes(&scope)
+                                .iter()
+                                .map(|n| (n.id.as_str().to_string(), n.rect))
+                                .collect();
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_app_install_restart_btn")),
+                                "moved={moved:?} top={:?} nodes={ids:?}",
+                                cx.global::<FocusEngine>().top_scope_id(),
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_app_repair_btn"))
+                            );
+                        })
+                        .expect("updates row nav");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}

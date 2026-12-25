@@ -59,7 +59,7 @@ pub use helpers::{
 };
 pub(crate) use helpers::settings_category_badge_count;
 use helpers::{
-    ChangelogScope, check_update_button_label_key,
+    ChangelogScope, check_update_button_label_key, render_status_action_bar,
     format_system_info_for_bug_report_localized, open_external_url, open_launcher_logs_dir,
     render_download_size_badge,
 };
@@ -776,7 +776,7 @@ impl SettingsPanel {
     /// Switches directly to the `Dolphin HUD` settings category and focuses its first action row.
     pub fn focus_dolphin_hud(&mut self, cx: &mut Context<Self>) {
         self.active_category = SettingsCategory::DolphinHud;
-        self.pending_focus_node = Some(FocusNodeId::from("gp_set_hud_preview_thumb"));
+        self.pending_focus_node = Some(FocusNodeId::from("gp_set_hud_check_btn"));
         self.inline_prompt_choice = 0;
         self.editing_text = false;
         self.state.clear_all_delete_prompts();

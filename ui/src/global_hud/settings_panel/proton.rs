@@ -201,41 +201,26 @@ impl SettingsPanel {
             _ => {}
         }
 
-        let mut items = vec![
-            status_card.into_any_element(),
-            self.passive_card("gp_set_row_proton_check", t)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(cx.tr("settings.proton_check_updates")),
+        let mut actions: Vec<AnyElement> = vec![
+            Button::new(cx.tr(check_update_button_label_key(is_checking)))
+                .id("gp_set_proton_check_btn")
+                .focus_id("gp_set_proton_check_btn")
+                .tone(ButtonTone::Secondary)
+                .size(ButtonSize::Sm)
+                .disabled(check_disabled)
+                .icon(
+                    svg()
+                        .path("icons/refresh.svg")
+                        .size(t.scale.icon_sm())
+                        .text_color(if check_disabled {
+                            t.colors.text_muted
+                        } else {
+                            t.colors.text_primary
+                        }),
                 )
-                .child(
-                    Button::new(cx.tr(check_update_button_label_key(is_checking)))
-                        .id("gp_set_proton_check_btn")
-                        .focus_id("gp_set_proton_check_btn")
-                        .tone(ButtonTone::Secondary)
-                        .size(ButtonSize::Sm)
-                        .disabled(check_disabled)
-                        .icon(
-                            svg()
-                                .path("icons/refresh.svg")
-                                .size(t.scale.icon_sm())
-                                .text_color(if check_disabled {
-                                    t.colors.text_muted
-                                } else {
-                                    t.colors.text_primary
-                                }),
-                        )
-                        .on_activate(Self::bind_action(cx, |this, _, cx| {
-                            this.check_proton_update(cx);
-                        })),
-                )
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                    this.check_proton_update(cx);
+                }))
                 .into_any_element(),
         ];
 
@@ -247,97 +232,69 @@ impl SettingsPanel {
             };
             let primary = !native_proton.installed || native_proton.update_available;
             let update_disabled = Self::proton_update_disabled(&native_proton);
-            items.push(
-                self.passive_card("gp_set_row_proton_install_update", t)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_md())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(if !native_proton.installed {
-                                cx.tr("settings.proton_install_action")
+            actions.push(
+                Button::new(install_label)
+                    .id("gp_set_proton_update_btn")
+                    .focus_id("gp_set_proton_update_btn")
+                    .tone(if primary {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Secondary
+                    })
+                    .size(ButtonSize::Sm)
+                    .disabled(update_disabled)
+                    .icon(
+                        svg()
+                            .path("icons/download.svg")
+                            .size(t.scale.icon_sm())
+                            .text_color(if update_disabled {
+                                t.colors.text_muted
+                            } else if primary {
+                                t.colors.text_on_accent
                             } else {
-                                cx.tr("settings.proton_update_action")
+                                t.colors.text_primary
                             }),
                     )
-                    .child(
-                        Button::new(install_label)
-                            .id("gp_set_proton_update_btn")
-                            .focus_id("gp_set_proton_update_btn")
-                            .tone(if primary {
-                                ButtonTone::Primary
-                            } else {
-                                ButtonTone::Secondary
-                            })
-                            .size(ButtonSize::Sm)
-                            .disabled(update_disabled)
-                            .icon(
-                                svg()
-                                    .path("icons/download.svg")
-                                    .size(t.scale.icon_sm())
-                                    .text_color(if update_disabled {
-                                        t.colors.text_muted
-                                    } else if primary {
-                                        t.colors.text_on_accent
-                                    } else {
-                                        t.colors.text_primary
-                                    }),
-                            )
-                            .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                this.install_or_update_proton(cx);
-                            })),
-                    )
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.install_or_update_proton(cx);
+                    }))
                     .into_any_element(),
             );
 
             if show_repair {
                 let repair_danger = native_proton.health == ProtonHealth::Corrupted
                     || matches!(native_proton.operation, ProtonOperationState::Failed(_));
-                items.push(
-                    self.passive_card("gp_set_row_proton_repair", t)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_md())
-                        .child(
-                            div()
-                                .text_size(t.typography.sm())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .child(cx.tr("settings.proton_repair_runtime")),
-                        )
-                        .child(
-                            Button::new(cx.tr("common.repair"))
-                                .id("gp_set_proton_repair_btn")
-                                .focus_id("gp_set_proton_repair_btn")
-                                .tone(if repair_danger {
-                                    ButtonTone::Danger
+                actions.push(
+                    Button::new(cx.tr("common.repair"))
+                        .id("gp_set_proton_repair_btn")
+                        .focus_id("gp_set_proton_repair_btn")
+                        .tone(if repair_danger {
+                            ButtonTone::Danger
+                        } else {
+                            ButtonTone::Secondary
+                        })
+                        .size(ButtonSize::Sm)
+                        .icon(
+                            svg()
+                                .path("icons/sliders.svg")
+                                .size(t.scale.icon_sm())
+                                .text_color(if repair_danger {
+                                    t.colors.text_on_accent
                                 } else {
-                                    ButtonTone::Secondary
-                                })
-                                .size(ButtonSize::Sm)
-                                .icon(
-                                    svg()
-                                        .path("icons/sliders.svg")
-                                        .size(t.scale.icon_sm())
-                                        .text_color(if repair_danger {
-                                            t.colors.text_on_accent
-                                        } else {
-                                            t.colors.text_primary
-                                        }),
-                                )
-                                .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                    this.repair_proton(cx);
-                                })),
+                                    t.colors.text_primary
+                                }),
                         )
+                        .on_activate(Self::bind_action(cx, |this, _, cx| {
+                            this.repair_proton(cx);
+                        }))
                         .into_any_element(),
                 );
             }
         }
+
+        status_card = status_card.child(render_status_action_bar(actions, None, t));
+
+        let mut items = vec![status_card.into_any_element()];
 
         if running_state != RunningState::Idle {
             items.push(

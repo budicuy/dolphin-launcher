@@ -729,3 +729,34 @@ pub(super) fn check_update_button_label_key(is_checking: bool) -> &'static str {
         "home.check_update"
     }
 }
+
+/// Renders a top-bordered single horizontal action row inside a status card.
+/// `left_actions` hold primary lifecycle controls (`Check Update`, `Install/Update`, `Repair`);
+/// `trailing_action` optionally pins a destructive action (e.g. HUD `Delete`) to the right.
+pub(super) fn render_status_action_bar(
+    left_actions: Vec<AnyElement>,
+    trailing_action: Option<AnyElement>,
+    t: &DesignTokens,
+) -> AnyElement {
+    let mut left = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(t.scale.space_xs());
+    for action in left_actions {
+        left = left.child(action);
+    }
+    div()
+        .w_full()
+        .pt(t.scale.space_sm())
+        .border_t_1()
+        .border_color(t.colors.border_divider)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(t.scale.space_xs())
+        .child(left)
+        .when_some(trailing_action, |el, right| el.child(right))
+        .into_any_element()
+}
