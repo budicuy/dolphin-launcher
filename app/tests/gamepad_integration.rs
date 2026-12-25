@@ -177,7 +177,7 @@ fn root_shell_syncs_replaced_focus_gate_and_dispatches_z_stack() {
                 cx.update(|cx| {
                     assert!(service_gate.is_input_allowed());
 
-                    // Z-stack dispatch: CheckUpdate (Y) opens GlobalHud Downloads drawer, Back closes it
+                    // Z-stack dispatch: CheckUpdate (Y) opens GlobalHud Downloads drawer, draw mounts FocusScope, Back closes it.
                     let _ = window.update(cx, |shell, window, cx| {
                         assert!(shell.dispatch_gamepad_command(
                             GamepadCommand::CheckUpdate,
@@ -185,9 +185,20 @@ fn root_shell_syncs_replaced_focus_gate_and_dispatches_z_stack() {
                             cx
                         ));
                         assert!(shell.global_hud().read(cx).is_drawer_open());
-                        assert!(shell.dispatch_gamepad_command(GamepadCommand::Back, window, cx));
-                        assert!(!shell.global_hud().read(cx).is_drawer_open());
                     });
+                });
+                cx.update(|cx| {
+                    let any_win: gpui::AnyWindowHandle = window.into();
+                    let _ = cx.update_window(any_win, |_, win, cx| {
+                        let _ = win.draw(cx);
+                    });
+                    let _ = window.update(cx, |shell, window, cx| {
+                        assert!(shell.dispatch_gamepad_command(GamepadCommand::Back, window, cx));
+                    });
+                });
+                cx.update(|cx| {
+                    let shell = window.entity(cx).expect("shell entity");
+                    assert!(!shell.read(cx).global_hud().read(cx).is_drawer_open());
 
                     drop(tx);
                     completed_out.store(true, std::sync::atomic::Ordering::SeqCst);
