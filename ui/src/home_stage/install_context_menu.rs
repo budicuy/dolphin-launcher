@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use gpui::{
-    Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
+    Anchor, Context, Entity, FocusHandle, InteractiveElement, IntoElement, Pixels, Render, Window,
+    div, point,
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_domain::{ActivePopup, GameAction, GameSettingTab, InstallId};
 use dolphin_components::tokens::DesignTokens;
-use dolphin_components::{ActiveLocale, LocaleExt, ThemeExt};
+use dolphin_components::{ActionMenuItem, ActionMenuPanel, ActiveLocale, LocaleExt, ThemeExt};
 use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
 
 use dolphin_home_stage::{clamp_context_menu_y, compute_reordered_ids};
@@ -25,6 +25,7 @@ pub struct InstallContextMenu {
     target_install_id: Option<InstallId>,
     anchor_y: Pixels,
     selected_idx: usize,
+    focus_handle: FocusHandle,
     backend: Arc<dyn LauncherBackend>,
     navigation: Entity<NavigationEntity>,
     library: Entity<LibraryEntity>,
@@ -50,6 +51,7 @@ impl InstallContextMenu {
             target_install_id,
             anchor_y,
             selected_idx: 0,
+            focus_handle: cx.focus_handle(),
             backend,
             navigation,
             library,
@@ -212,24 +214,6 @@ impl Render for InstallContextMenu {
             .map(|c| c.display_name.clone())
             .unwrap_or_else(|| target_id.to_string());
 
-        // Full-screen backdrop to intercept outside clicks and dismiss
-        let backdrop = div()
-            .id("context_menu_backdrop")
-            .size_full()
-            .absolute()
-            .inset_0()
-            .bg(t.colors.transparent)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                crate::play_ui_sfx(cx, UiSfxKind::Back);
-                this.close_menu(cx);
-            }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                crate::play_ui_sfx(cx, UiSfxKind::Back);
-                this.close_menu(cx);
-            }));
-
         let viewport_height = window.viewport_size().height.as_f32();
         let menu_height = t.scale.context_menu_height_px;
         let margin = t.scale.space_md_px;
@@ -241,221 +225,131 @@ impl Render for InstallContextMenu {
         );
         let clamped_y = t.scale.pixels(clamped_y_f32);
 
-        let mut menu_card = div()
-            .id("context_menu_card")
-            .absolute()
-            .left(t.scale.sidebar_width())
-            .top(clamped_y)
-            .w(t.scale.context_menu_width())
-            .bg(t.colors.bg_modal)
-            .border_1()
-            .border_color(t.colors.border_subtle)
-            .rounded(t.radius.md)
-            .p(t.scale.space_xxs())
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xxs())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                cx.stop_propagation();
-            });
-
-        // Header: game name
-        let header = div()
-            .px(t.scale.space_sm())
-            .py(t.scale.space_xs())
-            .text_size(t.typography.xs())
-            .text_color(t.colors.text_muted)
-            .font_weight(gpui::FontWeight::BOLD)
-            .child(display_name);
-        menu_card = menu_card.child(header);
-
         let gamepad_active = current_input_mode(cx) == InputMode::Gamepad;
         let selected_idx = self.selected_idx;
+        let entity = cx.entity();
 
-        // Action 1: Launch
-        let launch_btn = div()
-            .id("context_action_launch")
-            .flex()
-            .items_center()
-            .gap(t.scale.space_sm())
-            .px(t.scale.space_sm())
-            .py(t.scale.space_xs())
-            .rounded(t.radius.sm)
-            .text_size(t.typography.sm())
-            .text_color(t.colors.text_primary)
-            .when(gamepad_active && selected_idx == 0, |s| {
-                s.bg(t.colors.bg_surface_hover)
-                    .border_1()
-                    .border_color(t.colors.border_focus)
+        let make_item = |idx: usize,
+                         id: &'static str,
+                         label: &'static str,
+                         icon_path: Option<&'static str>,
+                         icon_color: Option<gpui::Hsla>,
+                         muted: bool,
+                         danger: bool,
+                         divider_before: bool| {
+            let entity = entity.clone();
+            let mut item = ActionMenuItem::new(label, move |_, cx| {
+                entity.update(cx, |this, cx| this.execute_action(idx, cx));
             })
-            .hover(|s| s.bg(t.colors.bg_surface_hover))
-            .child(
-                svg()
-                    .path("icons/play.svg")
-                    .size(t.scale.icon_sm())
-                    .text_color(t.colors.accent_primary),
-            )
-            .child(cx.tr("home.ctx_launch_game"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.execute_action(0, cx);
-            }));
-        menu_card = menu_card.child(launch_btn);
+            .id(id)
+            .muted(muted)
+            .danger(danger)
+            .divider_before(divider_before);
+            if let Some(path) = icon_path {
+                item = item.icon(path);
+            }
+            if let Some(color) = icon_color {
+                item = item.icon_color(color);
+            }
+            item
+        };
 
-        // Action 2: Settings
-        let settings_btn = div()
-            .id("context_action_settings")
-            .flex()
-            .items_center()
-            .gap(t.scale.space_sm())
-            .px(t.scale.space_sm())
-            .py(t.scale.space_xs())
-            .rounded(t.radius.sm)
-            .text_size(t.typography.sm())
-            .text_color(t.colors.text_primary)
-            .when(gamepad_active && selected_idx == 1, |s| {
-                s.bg(t.colors.bg_surface_hover)
-                    .border_1()
-                    .border_color(t.colors.border_focus)
+        let items = vec![
+            make_item(
+                0,
+                "context_action_launch",
+                cx.tr("home.ctx_launch_game"),
+                Some("icons/play.svg"),
+                Some(t.colors.accent_primary),
+                false,
+                false,
+                false,
+            ),
+            make_item(
+                1,
+                "context_action_settings",
+                cx.tr("home.ctx_game_settings"),
+                Some("icons/settings.svg"),
+                Some(t.colors.text_secondary),
+                false,
+                false,
+                false,
+            ),
+            make_item(
+                2,
+                "context_action_files",
+                cx.tr("home.ctx_manage_files"),
+                Some("icons/folder.svg"),
+                Some(t.colors.text_secondary),
+                false,
+                false,
+                false,
+            ),
+            make_item(
+                3,
+                "context_action_move_up",
+                cx.tr("home.ctx_move_up"),
+                None,
+                None,
+                true,
+                false,
+                true,
+            ),
+            make_item(
+                4,
+                "context_action_move_down",
+                cx.tr("home.ctx_move_down"),
+                None,
+                None,
+                true,
+                false,
+                false,
+            ),
+            make_item(
+                5,
+                "context_action_uninstall",
+                cx.tr("home.ctx_uninstall"),
+                Some("icons/trash.svg"),
+                Some(t.colors.danger),
+                false,
+                true,
+                true,
+            ),
+        ];
+
+        let dismiss_entity = entity.clone();
+        let nav_entity = entity.clone();
+        let confirm_entity = entity;
+
+        ActionMenuPanel::new("context_menu_card", items)
+            .anchor_at(Anchor::TopLeft, point(t.scale.sidebar_width(), clamped_y))
+            .width(t.scale.context_menu_width())
+            .header(display_name)
+            .highlighted_index(Some(selected_idx), gamepad_active)
+            .track_focus(self.focus_handle.clone())
+            .on_dismiss(move |_, cx| {
+                dismiss_entity.update(cx, |this, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Back);
+                    this.close_menu(cx);
+                });
             })
-            .hover(|s| s.bg(t.colors.bg_surface_hover))
-            .child(
-                svg()
-                    .path("icons/settings.svg")
-                    .size(t.scale.icon_sm())
-                    .text_color(t.colors.text_secondary),
-            )
-            .child(cx.tr("home.ctx_game_settings"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.execute_action(1, cx);
-            }));
-        menu_card = menu_card.child(settings_btn);
-
-        // Action 3: Manage Files
-        let files_btn = div()
-            .id("context_action_files")
-            .flex()
-            .items_center()
-            .gap(t.scale.space_sm())
-            .px(t.scale.space_sm())
-            .py(t.scale.space_xs())
-            .rounded(t.radius.sm)
-            .text_size(t.typography.sm())
-            .text_color(t.colors.text_primary)
-            .when(gamepad_active && selected_idx == 2, |s| {
-                s.bg(t.colors.bg_surface_hover)
-                    .border_1()
-                    .border_color(t.colors.border_focus)
+            .on_navigate(move |delta, _, cx| {
+                nav_entity.update(cx, |this, cx| {
+                    if let Some(next) =
+                        cycle_index(Some(this.selected_idx), CONTEXT_MENU_ITEM_COUNT, delta)
+                    {
+                        this.selected_idx = next;
+                        crate::play_ui_sfx(cx, UiSfxKind::Move);
+                        cx.notify();
+                    }
+                });
             })
-            .hover(|s| s.bg(t.colors.bg_surface_hover))
-            .child(
-                svg()
-                    .path("icons/folder.svg")
-                    .size(t.scale.icon_sm())
-                    .text_color(t.colors.text_secondary),
-            )
-            .child(cx.tr("home.ctx_manage_files"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.execute_action(2, cx);
-            }));
-        menu_card = menu_card.child(files_btn);
-
-        // Divider
-        menu_card = menu_card.child(
-            div()
-                .h(t.scale.border_thin())
-                .bg(t.colors.border_divider)
-                .w_full()
-                .my(t.scale.space_xxs()),
-        );
-
-        // Action 4: Move Up
-        let up_btn = div()
-            .id("context_action_move_up")
-            .flex()
-            .items_center()
-            .gap(t.scale.space_sm())
-            .px(t.scale.space_sm())
-            .py(t.scale.space_xs())
-            .rounded(t.radius.sm)
-            .text_size(t.typography.sm())
-            .text_color(t.colors.text_secondary)
-            .when(gamepad_active && selected_idx == 3, |s| {
-                s.bg(t.colors.bg_surface_hover)
-                    .border_1()
-                    .border_color(t.colors.border_focus)
+            .on_confirm(move |_, cx| {
+                confirm_entity.update(cx, |this, cx| {
+                    this.execute_action(this.selected_idx, cx);
+                });
             })
-            .hover(|s| s.bg(t.colors.bg_surface_hover).text_color(t.colors.text_primary))
-            .child(cx.tr("home.ctx_move_up"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.execute_action(3, cx);
-            }));
-        menu_card = menu_card.child(up_btn);
-
-        // Action 5: Move Down
-        let down_btn = div()
-            .id("context_action_move_down")
-            .flex()
-            .items_center()
-            .gap(t.scale.space_sm())
-            .px(t.scale.space_sm())
-            .py(t.scale.space_xs())
-            .rounded(t.radius.sm)
-            .text_size(t.typography.sm())
-            .text_color(t.colors.text_secondary)
-            .when(gamepad_active && selected_idx == 4, |s| {
-                s.bg(t.colors.bg_surface_hover)
-                    .border_1()
-                    .border_color(t.colors.border_focus)
-            })
-            .hover(|s| s.bg(t.colors.bg_surface_hover).text_color(t.colors.text_primary))
-            .child(cx.tr("home.ctx_move_down"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.execute_action(4, cx);
-            }));
-        menu_card = menu_card.child(down_btn);
-
-        // Divider
-        menu_card = menu_card.child(
-            div()
-                .h(t.scale.border_thin())
-                .bg(t.colors.border_divider)
-                .w_full()
-                .my(t.scale.space_xxs()),
-        );
-
-        // Action 6: Uninstall
-        let uninstall_btn = div()
-            .id("context_action_uninstall")
-            .flex()
-            .items_center()
-            .gap(t.scale.space_sm())
-            .px(t.scale.space_sm())
-            .py(t.scale.space_xs())
-            .rounded(t.radius.sm)
-            .text_size(t.typography.sm())
-            .text_color(t.colors.danger)
-            .when(gamepad_active && selected_idx == 5, |s| {
-                s.bg(t.colors.bg_surface_hover)
-                    .border_1()
-                    .border_color(t.colors.border_focus)
-            })
-            .hover(|s| s.bg(t.colors.danger_soft))
-            .child(
-                svg()
-                    .path("icons/trash.svg")
-                    .size(t.scale.icon_sm())
-                    .text_color(t.colors.danger),
-            )
-            .child(cx.tr("home.ctx_uninstall"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.execute_action(5, cx);
-            }));
-        menu_card = menu_card.child(uninstall_btn);
-
-        backdrop.child(menu_card).into_any_element()
+            .into_any_element()
     }
 }
 

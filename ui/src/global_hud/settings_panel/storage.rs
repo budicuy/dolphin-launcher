@@ -6,8 +6,9 @@
 
 use super::*;
 use dolphin_components::tokens::StoragePalette;
+use dolphin_components::{ActionMenu, ActionMenuItem};
 use dolphin_domain::{InstallStorageSummary, PrefixEntryInfo, UninstallOptions};
-use gpui::{ColorExt, Hsla, deferred};
+use gpui::{ColorExt, Hsla};
 
 type RowMenuAction = Rc<dyn Fn(&mut SettingsPanel, &mut Context<SettingsPanel>)>;
 type RowMenuItem = (&'static str, &'static str, bool, RowMenuAction);
@@ -831,125 +832,108 @@ impl SettingsPanel {
     ) -> AnyElement {
         let is_open = self.storage_open_row_menu.as_deref() == Some(menu_key.as_str());
         let menu_key_toggle = menu_key.clone();
+        let trigger_bounds = self
+            .storage_menu_bounds
+            .borrow_mut()
+            .entry(menu_key.clone())
+            .or_default()
+            .clone();
 
-        let mut btn_wrap = div().relative().child(
-            div()
-                .id(SharedString::from(button_id))
-                .size(t.scale.pixels(28.0))
-                .rounded(t.radius.sm)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .bg(if is_open {
-                    t.colors.bg_surface_elevated
+        let trigger = div()
+            .id(SharedString::from(button_id))
+            .size(t.scale.pixels(28.0))
+            .rounded(t.radius.sm)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(if is_open {
+                t.colors.bg_surface_elevated
+            } else {
+                t.colors.transparent
+            })
+            .hover(|s| s.bg(t.colors.bg_surface_elevated))
+            .text_size(t.scale.pixels(16.0))
+            .font_weight(gpui::FontWeight::BOLD)
+            .text_color(t.colors.text_secondary)
+            .child("⋯")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                if this.storage_open_row_menu.as_deref() == Some(menu_key_toggle.as_str()) {
+                    this.storage_open_row_menu = None;
+                    this.storage_menu_index = 0;
                 } else {
-                    t.colors.transparent
-                })
-                .hover(|s| s.bg(t.colors.bg_surface_elevated))
-                .text_size(t.scale.pixels(16.0))
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(t.colors.text_secondary)
-                .child("⋯")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if this.storage_open_row_menu.as_deref() == Some(menu_key_toggle.as_str()) {
+                    this.storage_open_row_menu = Some(menu_key_toggle.clone());
+                    this.storage_menu_index = 0;
+                    window.focus(&this.storage_menu_focus_handle, cx);
+                }
+                cx.notify();
+            }));
+
+        let item_count = items.len();
+        let panel_entity = cx.entity();
+        let menu_items: Vec<ActionMenuItem> = items
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (icon_path, label, is_danger, action))| {
+                let entity = panel_entity.clone();
+                let item_id = SharedString::from(format!("gp_st_mi_{menu_key}_{idx}"));
+                ActionMenuItem::new(label, move |_, cx| {
+                    let action = Rc::clone(&action);
+                    entity.update(cx, |this, cx| {
                         this.storage_open_row_menu = None;
                         this.storage_menu_index = 0;
-                    } else {
-                        this.storage_open_row_menu = Some(menu_key_toggle.clone());
-                        this.storage_menu_index = 0;
-                    }
+                        action(this, cx);
+                        cx.notify();
+                    });
+                })
+                .id(item_id)
+                .icon(icon_path)
+                .danger(is_danger)
+            })
+            .collect();
+
+        let dismiss_entity = panel_entity.clone();
+        let nav_entity = panel_entity.clone();
+        let confirm_entity = panel_entity;
+
+        ActionMenu::new(
+            SharedString::from(format!("gp_st_menu_{menu_key}")),
+            trigger,
+            trigger_bounds,
+            menu_items,
+        )
+        .open(is_open)
+        .open_upward(open_upward)
+        .align_right(true)
+        .width(t.scale.pixels(196.0))
+        .highlighted_index(Some(self.storage_menu_index), should_show_focus_ring(cx))
+        .track_focus(self.storage_menu_focus_handle.clone())
+        .on_dismiss(move |_, cx| {
+            dismiss_entity.update(cx, |this, cx| {
+                if this.storage_open_row_menu.is_some() {
+                    this.storage_open_row_menu = None;
+                    this.storage_menu_index = 0;
                     cx.notify();
-                })),
-        );
-
-        if is_open {
-            let mut popup = div()
-                .absolute()
-                .right_0()
-                .when(open_upward, |el| el.bottom(t.scale.pixels(32.0)))
-                .when(!open_upward, |el| el.top(t.scale.pixels(32.0)))
-                .w(t.scale.pixels(196.0))
-                .p(t.scale.pixels(4.0))
-                .rounded(t.radius.md)
-                .bg(t.colors.bg_surface_elevated)
-                .border_1()
-                .border_color(t.colors.border_divider)
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(t.scale.pixels(2.0));
-
-            for (idx, (icon_path, label, is_danger, action)) in items.into_iter().enumerate() {
-                let text_col = if is_danger {
-                    t.colors.danger
-                } else {
-                    t.colors.text_primary
-                };
-                let highlighted = idx == self.storage_menu_index && should_show_focus_ring(cx);
-                let base_bg = if highlighted {
-                    if is_danger {
-                        t.colors.danger.opacity(0.18)
-                    } else {
-                        t.colors.bg_surface
-                    }
-                } else {
-                    t.colors.transparent
-                };
-                popup = popup.child(
-                    div()
-                        .id(SharedString::from(format!("gp_st_mi_{menu_key}_{idx}")))
-                        .w_full()
-                        .px(t.scale.space_sm())
-                        .py(t.scale.pixels(7.0))
-                        .rounded(t.radius.sm)
-                        .bg(base_bg)
-                        .border_1()
-                        .border_color(if highlighted {
-                            t.colors.border_focus
-                        } else {
-                            t.colors.transparent
-                        })
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(t.scale.space_xs())
-                        .cursor_pointer()
-                        .hover(|s| {
-                            s.bg(if is_danger {
-                                t.colors.danger.opacity(0.14)
-                            } else {
-                                t.colors.bg_surface
-                            })
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.storage_open_row_menu = None;
-                            this.storage_menu_index = 0;
-                            action(this, cx);
-                            cx.notify();
-                        }))
-                        .child(
-                            svg()
-                                .path(icon_path)
-                                .size(t.scale.pixels(14.0))
-                                .text_color(text_col),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(text_col)
-                                .child(label),
-                        ),
-                );
+                }
+            });
+        })
+        .on_navigate(move |delta, _, cx| {
+            if item_count == 0 {
+                return;
             }
-
-            btn_wrap = btn_wrap.child(deferred(popup).priority(20));
-        }
-
-        btn_wrap.into_any_element()
+            nav_entity.update(cx, |this, cx| {
+                let next = (this.storage_menu_index as isize + delta).rem_euclid(item_count as isize);
+                this.storage_menu_index = next as usize;
+                cx.notify();
+            });
+        })
+        .on_confirm(move |_, cx| {
+            confirm_entity.update(cx, |this, cx| {
+                this.handle_storage_dropdown_gamepad(GamepadCommand::Confirm, cx);
+            });
+        })
+        .into_any_element()
     }
 
     fn render_games_list_panel(

@@ -1,3 +1,4 @@
+pub mod action_menu;
 pub mod button;
 pub mod card;
 pub mod charts;
@@ -12,6 +13,7 @@ pub mod toggle_switch;
 pub mod tokens;
 pub mod tooltip;
 
+pub use action_menu::{ActionMenu, ActionMenuItem, ActionMenuPanel, compute_menu_anchor};
 pub use button::{Button, ButtonSize, ButtonTone};
 pub use card::{
     SurfaceBorder, SurfaceCard, SurfaceCardStyle, SurfacePadding, SurfaceRadius, SurfaceTone,

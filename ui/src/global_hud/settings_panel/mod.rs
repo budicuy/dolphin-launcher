@@ -293,6 +293,8 @@ impl SettingsRow {
 type OpenGameSettingsCallback = Rc<dyn Fn(String, &mut App)>;
 
 /// Dedicated 2-zone split-pane Settings panel shared across Classic Mode and Gamepad Mode.
+type MenuBoundsCell = Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>;
+
 pub struct SettingsPanel {
     pub(super) backend: Arc<dyn LauncherBackend>,
     library: Entity<LibraryEntity>,
@@ -348,6 +350,8 @@ pub struct SettingsPanel {
     pub(super) storage_is_refreshing: bool,
     pub(super) storage_open_row_menu: Option<String>,
     pub(super) storage_menu_index: usize,
+    pub(super) storage_menu_focus_handle: FocusHandle,
+    pub(super) storage_menu_bounds: std::cell::RefCell<std::collections::HashMap<String, MenuBoundsCell>>,
     pub(super) storage_confirm_uninstall_id: Option<String>,
     pub(super) on_open_game_settings: Option<OpenGameSettingsCallback>,
 }
@@ -653,6 +657,8 @@ impl SettingsPanel {
             storage_is_refreshing: false,
             storage_open_row_menu: None,
             storage_menu_index: 0,
+            storage_menu_focus_handle: cx.focus_handle(),
+            storage_menu_bounds: std::cell::RefCell::new(std::collections::HashMap::new()),
             storage_confirm_uninstall_id: None,
             on_open_game_settings: None,
         }
