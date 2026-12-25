@@ -327,6 +327,30 @@ fn extract_and_install_atomic(
     extract_res
 }
 
+/// Per-request connect and per-chunk read timeout for Dolphin Proton tarball downloads.
+/// Bounds stalled connections without capping the total duration of multi-hundred-MB downloads.
+const PROTON_CHUNK_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Parses the starting byte offset from an HTTP `Content-Range` header (e.g.
+/// `"bytes 100-199/500"` -> `Some(100)`), rejecting non-byte units and unsatisfiable ranges.
+fn parse_content_range_start(header: &str) -> Option<u64> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (range_part, _total) = rest.split_once('/')?;
+    let (start_str, _end) = range_part.split_once('-')?;
+    start_str.trim().parse::<u64>().ok()
+}
+
+/// Copies existing `changelog_history` into a freshly probed status when the new status
+/// has no entries yet so installs and periodic checks do not wipe loaded release notes.
+fn preserve_changelog_history(
+    next: &mut NativeProtonStatus,
+    prev: &[dolphin_domain::ReleaseChangelogEntry],
+) {
+    if next.changelog_history.is_empty() && !prev.is_empty() {
+        next.changelog_history = prev.to_vec();
+    }
+}
+
 async fn download_with_resume(
     inner: &LinuxBackendInner,
     base_status: &NativeProtonStatus,
@@ -347,17 +371,26 @@ async fn download_with_resume(
     }
 
     let mut last_err = String::new();
+    let mut range_restarted = false;
     for attempt in 0..3 {
         let mut req = inner.http.get(&manifest.download_url);
         if existing_len > 0 {
             req = req.header("Range", format!("bytes={existing_len}-"));
         }
 
-        let resp_res = req.timeout(Duration::from_secs(60)).send().await;
+        let resp_res = tokio::time::timeout(PROTON_CHUNK_READ_TIMEOUT, req.send()).await;
         let mut resp = match resp_res {
-            Ok(r) => r,
-            Err(e) => {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
                 last_err = classify_proton_error(&e.to_string());
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(300 * (attempt + 1) as u64)).await;
+                    continue;
+                }
+                return Err(last_err);
+            }
+            Err(_) => {
+                last_err = "Timed out connecting to Dolphin Proton download server.".to_string();
                 if attempt < 2 {
                     tokio::time::sleep(Duration::from_millis(300 * (attempt + 1) as u64)).await;
                     continue;
@@ -369,6 +402,22 @@ async fn download_with_resume(
         let status_code = resp.status();
         let (mut file, mut bytes_downloaded) = if status_code == reqwest::StatusCode::PARTIAL_CONTENT
         {
+            let range_start = resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range_start);
+            // Refuse to append unless the server explicitly confirms the exact requested offset.
+            if range_start != Some(existing_len) {
+                let _ = std::fs::remove_file(part_path);
+                existing_len = 0;
+                last_err = "Server returned mismatched HTTP 206 Content-Range.".to_string();
+                if !range_restarted && attempt < 2 {
+                    range_restarted = true;
+                    continue;
+                }
+                return Err(last_err);
+            }
             let f = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -396,7 +445,7 @@ async fn download_with_resume(
             manifest.size_bytes
         } else {
             resp.content_length()
-                .map(|cl| cl + bytes_downloaded)
+                .and_then(|cl| bytes_downloaded.checked_add(cl))
                 .unwrap_or(0)
         };
 
@@ -405,7 +454,21 @@ async fn download_with_resume(
         let mut last_emit = Instant::now() - Duration::from_millis(250);
         let mut chunk_failed = false;
 
-        while let Some(chunk_res) = resp.chunk().await.transpose() {
+        loop {
+            let next_chunk =
+                match tokio::time::timeout(PROTON_CHUNK_READ_TIMEOUT, resp.chunk()).await {
+                    Ok(res) => res.transpose(),
+                    Err(_) => {
+                        last_err =
+                            "Timed out while downloading Dolphin Proton archive.".to_string();
+                        existing_len = bytes_downloaded;
+                        chunk_failed = true;
+                        break;
+                    }
+                };
+            let Some(chunk_res) = next_chunk else {
+                break;
+            };
             match chunk_res {
                 Ok(chunk) => {
                     file.write_all(&chunk).map_err(|e| classify_io_error(&e))?;
@@ -712,6 +775,7 @@ pub(crate) async fn run_proton_install(
     final_status.latest_download_size_bytes = download_size_bytes;
     final_status.update_available = false;
     final_status.operation = ProtonOperationState::Idle;
+    preserve_changelog_history(&mut final_status, &previous.changelog_history);
 
     emit_proton_status(&inner, final_status.clone());
     inner.emit(BackendEvent::info_toast(format!(
@@ -933,12 +997,18 @@ pub(crate) async fn run_periodic_proton_update_check(inner: Arc<LinuxBackendInne
             );
         });
 
+        let prev_history = inner
+            .proton_status
+            .lock_unpoisoned()
+            .changelog_history
+            .clone();
         let mut updated = local;
         updated.latest_version = Some(manifest.version);
         updated.release_notes = Some(manifest.release_notes);
         updated.latest_download_size_bytes = download_size_bytes;
         updated.update_available = update_avail;
         updated.operation = ProtonOperationState::Idle;
+        preserve_changelog_history(&mut updated, &prev_history);
         emit_proton_status(&inner, updated);
     }
 }
@@ -1020,5 +1090,88 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn parse_content_range_start_validates_bytes_range() {
+        assert_eq!(parse_content_range_start("bytes 100-199/500"), Some(100));
+        assert_eq!(parse_content_range_start("bytes 0-10/*"), Some(0));
+        assert_eq!(parse_content_range_start("items 0-5/10"), None);
+        assert_eq!(parse_content_range_start("bytes */500"), None);
+        assert_eq!(parse_content_range_start(""), None);
+    }
+
+    #[tokio::test]
+    async fn download_with_resume_restarts_when_206_content_range_mismatches() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            // Attempt 1: misbehave with 206 starting at byte 0 instead of requested byte 5.
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let resp = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4/10\r\nContent-Length: 5\r\nConnection: close\r\n\r\nWRONG";
+                let _ = s.write_all(resp).await;
+                let _ = s.shutdown().await;
+            }
+            // Attempt 2: serve full clean payload after client restarts from 0.
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789";
+                let _ = s.write_all(resp).await;
+                let _ = s.shutdown().await;
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("backend");
+        let part_path = tmp.path().join("proton.part");
+        std::fs::write(&part_path, b"01234").expect("seed partial");
+
+        let manifest = ProtonReleaseManifest {
+            schema_version: 1,
+            version: "v0.2.5".into(),
+            tag: "v0.2.5".into(),
+            asset_name: "proton.tar.zst".into(),
+            download_url: format!("http://{addr}/proton.tar.zst"),
+            sha256: String::new(),
+            size_bytes: 10,
+            min_glibc: String::new(),
+            published_at: String::new(),
+            release_notes: String::new(),
+        };
+        download_with_resume(
+            &backend.inner,
+            &NativeProtonStatus::default(),
+            &manifest,
+            &part_path,
+        )
+        .await
+        .expect("download should restart cleanly");
+        assert_eq!(std::fs::read(&part_path).unwrap(), b"0123456789");
+    }
+
+    #[test]
+    fn proton_status_refresh_preserves_existing_changelog_history() {
+        let entry = dolphin_domain::ReleaseChangelogEntry {
+            version: "v0.2.5".into(),
+            title: "v0.2.5".into(),
+            body: "notes".into(),
+            published_at: "2026-12-25T00:00:00Z".into(),
+            html_url: "https://github.com/budicuy/dolphin-proton/releases/tag/v0.2.5".into(),
+            prerelease: false,
+        };
+        let mut next = NativeProtonStatus::default();
+        preserve_changelog_history(&mut next, std::slice::from_ref(&entry));
+        assert_eq!(next.changelog_history, vec![entry]);
     }
 }
