@@ -184,12 +184,14 @@ impl RenderOnce for TabItem {
                 })
             })
             .when_some(self.icon, |d, icon| d.child(icon))
-            .child(
-                div()
-                    .when(self.full_width, |d| d.flex_1().min_w_0().truncate())
-                    .whitespace_nowrap()
-                    .child(self.label),
-            )
+            .when(!self.label.is_empty(), |d| {
+                d.child(
+                    div()
+                        .when(self.full_width, |d| d.flex_1().min_w_0().truncate())
+                        .whitespace_nowrap()
+                        .child(self.label),
+                )
+            })
             .when_some(self.badge, |d, badge| {
                 d.child(
                     div()

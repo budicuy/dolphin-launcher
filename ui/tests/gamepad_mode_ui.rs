@@ -2236,6 +2236,7 @@ fn gamepad_library_overlay_confirm_card_opens_detail_without_double_lease_and_sk
                     })
                     .expect("headless GamepadShell window opens");
 
+                let any_win: AnyWindowHandle = shell_window.into();
                 shell_window
                     .update(cx, |shell, win, app| {
                         assert_eq!(shell.active_surface(), GamepadSurface::Home);
@@ -2248,7 +2249,16 @@ fn gamepad_library_overlay_confirm_card_opens_detail_without_double_lease_and_sk
                             app
                         ));
                         assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
+                    })
+                    .expect("open library overlay succeeds");
 
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("draw library overlay succeeds");
+                arena.clear(cx);
+
+                shell_window
+                    .update(cx, |shell, win, app| {
                         // Move from Card(0) ("genshin") to Card(1) ("hsr") and confirm via gamepad
                         assert!(shell.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
@@ -2256,17 +2266,22 @@ fn gamepad_library_overlay_confirm_card_opens_detail_without_double_lease_and_sk
                             app
                         ));
                         assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                    })
+                    .expect("confirm card in library overlay succeeds");
 
+                (shell_window, library)
+            });
+
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, _, _| {
                         // Must close LibraryOverlay, enter Detail for "hsr", and begin Expanding morph without double-lease panic
                         assert_eq!(shell.active_surface(), GamepadSurface::Detail);
                         assert_eq!(shell.focused_index(), 1);
                         assert_eq!(shell.morph_phase(), CardMorphPhase::Expanding);
                     })
-                    .expect("confirm card in library overlay succeeds");
-
+                    .expect("verify detail opened after deferred activate");
                 assert_eq!(library.read(cx).active_install_id.as_deref(), Some("hsr"));
-
-                (shell_window, library)
             });
 
             // Wait for card morph animation to complete
@@ -2275,6 +2290,7 @@ fn gamepad_library_overlay_confirm_card_opens_detail_without_double_lease_and_sk
                 .await;
 
             cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
                 shell_window
                     .update(cx, |shell, win, app| {
                         assert_eq!(shell.active_surface(), GamepadSurface::Detail);
@@ -2287,14 +2303,27 @@ fn gamepad_library_overlay_confirm_card_opens_detail_without_double_lease_and_sk
                             app
                         ));
                         assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
-
+                    })
+                    .expect("re-open library overlay succeeds");
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("redraw library overlay succeeds");
+                arena.clear(cx);
+                shell_window
+                    .update(cx, |shell, win, app| {
                         assert!(shell.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
                             win,
                             app
                         ));
                         assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                    })
+                    .expect("same-game confirm dispatched");
+            });
 
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, _, _| {
                         // Selecting the same game while return_surface == Detail closes overlay without re-morphing
                         assert_eq!(shell.active_surface(), GamepadSurface::Detail);
                         assert_eq!(shell.focused_index(), 1);
@@ -2483,7 +2512,7 @@ fn gamepad_library_overlay_mouse_drawer_switch_clears_stale_search_focus_trap() 
                     .expect("initial draw succeeds");
                 arena.clear(cx);
 
-                // Open LibraryOverlay and focus SearchInput
+                // Open LibraryOverlay, draw so FocusScope mounts, then focus SearchInput
                 shell_window
                     .update(cx, |shell, win, app| {
                         assert!(shell.handle_gamepad_command(
@@ -2491,6 +2520,14 @@ fn gamepad_library_overlay_mouse_drawer_switch_clears_stale_search_focus_trap() 
                             win,
                             app
                         ));
+                    })
+                    .expect("open library overlay succeeds");
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("draw library overlay succeeds");
+                arena.clear(cx);
+                shell_window
+                    .update(cx, |shell, win, app| {
                         assert!(shell.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Up),
                             win,
@@ -2588,9 +2625,10 @@ fn root_shell_gamepad_mode_add_local_game_popup_consumes_commands_and_back_close
             });
 
             cx.update(|cx| {
+                let any_win: AnyWindowHandle = root_window.into();
                 root_window
                     .update(cx, |shell, win, app| {
-                        // Open LibraryOverlay and navigate to "+ Add Local Game" button -> Confirm
+                        // Open LibraryOverlay
                         assert!(shell.dispatch_gamepad_command(
                             GamepadCommand::OpenContextMenu,
                             win,
@@ -2600,6 +2638,15 @@ fn root_shell_gamepad_mode_add_local_game_popup_consumes_commands_and_back_close
                             shell.gamepad_shell_surface(app),
                             GamepadSurface::LibraryOverlay
                         );
+                    })
+                    .expect("open LibraryOverlay succeeds");
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("draw LibraryOverlay succeeds");
+                arena.clear(cx);
+                root_window
+                    .update(cx, |shell, win, app| {
+                        // Navigate to "+ Add Local Game" button -> Confirm
                         assert!(shell.dispatch_gamepad_command(
                             GamepadCommand::Navigate(Direction::Up),
                             win,
@@ -2613,7 +2660,9 @@ fn root_shell_gamepad_mode_add_local_game_popup_consumes_commands_and_back_close
                         assert!(shell.dispatch_gamepad_command(GamepadCommand::Confirm, win, app));
                     })
                     .expect("open AddLocalGame popup from LibraryOverlay succeeds");
+            });
 
+            cx.update(|cx| {
                 assert_eq!(navigation.read(cx).popup, ActivePopup::AddLocalGame);
 
                 // Non-Back gamepad commands must be consumed by RootShell without leaking to GamepadShell

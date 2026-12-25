@@ -461,15 +461,25 @@ impl GamepadShell {
             let library = library.clone();
             let navigation = navigation.clone();
             let session = session.clone();
+            let weak_self = cx.entity().downgrade();
             move |cx| {
-                LibraryView::new_for_gamepad_overlay(
+                let mut view = LibraryView::new_for_gamepad_overlay(
                     backend,
                     library,
                     navigation,
                     session,
                     on_game_selected,
                     cx,
-                )
+                );
+                view.set_on_request_close(move |window, cx| {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        let _ = this.controller.toggle_library_overlay(false);
+                        this.close_library_overlay_visual(cx);
+                        this.focus_handle.focus(window, cx);
+                        cx.notify();
+                    });
+                });
+                view
             }
         });
 
@@ -1179,18 +1189,24 @@ impl GamepadShell {
                 handled
             }
             GamepadSurface::LibraryOverlay => {
-                if self.library_view.read(cx).is_capturing_back(window, cx) {
-                    self.library_view.update(cx, |v, cx| {
-                        v.handle_gamepad_command(GamepadCommand::Back, window, cx);
-                    });
+                let was_capturing = self.library_view.read(cx).is_capturing_back(window, cx);
+                let handled = dolphin_components::focus::FocusEngine::dispatch_command(
+                    dolphin_components::focus::FocusCommand::Back,
+                    dolphin_components::focus::FocusInputMode::Keyboard,
+                    window,
+                    cx,
+                )
+                .handled;
+                if was_capturing || !handled {
+                    if !handled {
+                        let res = self.controller.toggle_library_overlay(false);
+                        self.play_sfx(res.sfx.or(Some(UiSfxKind::Back)));
+                        self.close_library_overlay_visual(cx);
+                    }
                     self.focus_handle.focus(window, cx);
                     cx.notify();
                     return true;
                 }
-                let res = self.controller.toggle_library_overlay(false);
-                self.play_sfx(res.sfx.or(Some(UiSfxKind::Back)));
-                self.close_library_overlay_visual(cx);
-                self.focus_handle.focus(window, cx);
                 cx.notify();
                 true
             }
@@ -1410,8 +1426,7 @@ impl GamepadShell {
                 .is_some_and(|i| i.is_local_game || i.installed_version != "0.0.0"),
             GamepadCardRef::Catalog(_) => false,
         };
-        let res = self.controller.enter_detail_for(cards.len(), is_installed);
-        self.play_sfx(res.sfx);
+        let _ = self.controller.enter_detail_for(cards.len(), is_installed);
         self.open_detail_for_card(&card, cx);
         cx.notify();
     }
@@ -1535,12 +1550,15 @@ impl GamepadShell {
                 self.focus_handle.focus(window, cx);
             }
             GamepadUiEffect::DelegateToLibrary(sub_cmd) => {
-                let outcome = self.library_view.update(cx, |v, cx| {
-                    v.handle_gamepad_command(sub_cmd, window, cx)
-                });
-                if let Some((install_id, game_id)) = outcome.selected_game {
-                    self.handle_library_game_selected(install_id, game_id, window, cx);
-                } else if sub_cmd == GamepadCommand::Back
+                if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        focus_cmd,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        window,
+                        cx,
+                    );
+                }
+                if sub_cmd == GamepadCommand::Back
                     && !self.library_view.read(cx).is_capturing_back(window, cx)
                 {
                     self.focus_handle.focus(window, cx);

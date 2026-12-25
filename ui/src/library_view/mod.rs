@@ -11,20 +11,21 @@ use gpui::{
     linear_gradient, point, svg,
 };
 use dolphin_backend_api::LauncherBackend;
-use dolphin_components::{ActiveLocale, LocaleExt, ThemeExt};
+use dolphin_components::action_card::ActionCard;
 use dolphin_components::button::{Button, ButtonSize};
+use dolphin_components::card::SurfaceRadius;
+use dolphin_components::focus::{
+    FocusDirection, FocusEngine, FocusGroup, FocusNodeId, FocusScope, FocusScopeId, ScopeLayer,
+    SpilloverPolicy, TabActivationMode, init_focus_engine, is_node_editing,
+};
+use dolphin_components::tab_item::TabItem;
 use dolphin_components::text_input::TextInput;
 use dolphin_components::tokens::DesignTokens;
+use dolphin_components::{ActiveLocale, ComponentSfxEvent, LocaleExt, ThemeExt};
 use dolphin_domain::{GlobalSettingsPatch, InstallId, LibraryLayoutMode};
-use dolphin_gamepad::{Direction, GamepadCommand};
 use dolphin_local_game::library_filter::{LibraryFilter, LibraryGridItem, filter_library_items};
-use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
-use crate::gamepad::{
-    FocusBoundsMap, TwoStageEditState, focus_glow_shadow, new_focus_bounds_map,
-    record_focus_bounds, scroll_handle_by_gamepad, scroll_rect_into_view, should_show_focus_ring,
-};
 use crate::{inner_corner_radius, render_game_icon_badge_with_grayscale};
 
 /// Shared open/close animation duration (ms) for Library overlay across Desktop and Gamepad modes.
@@ -56,180 +57,21 @@ const LAYOUT_OPTIONS: [(LibraryLayoutMode, &str, &str); 3] = [
     (LibraryLayoutMode::List, "List", "icons/list.svg"),
 ];
 
-/// Focusable control target within [`LibraryView`] during gamepad navigation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LibraryFocusTarget {
-    AddLocalGame,
-    SearchInput,
-    Filter(LibraryFilter),
-    Layout(LibraryLayoutMode),
-    ClearSearch,
-    Card(usize),
-}
-
-impl std::hash::Hash for LibraryFocusTarget {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(self).hash(state);
-        match self {
-            Self::Filter(filter) => {
-                let tag: u8 = match filter {
-                    LibraryFilter::All => 0,
-                    LibraryFilter::Installed => 1,
-                    LibraryFilter::Local => 2,
-                    LibraryFilter::Catalog => 3,
-                };
-                tag.hash(state);
-            }
-            Self::Layout(mode) => {
-                let tag: u8 = match mode {
-                    LibraryLayoutMode::Grid => 0,
-                    LibraryLayoutMode::Table => 1,
-                    LibraryLayoutMode::List => 2,
-                };
-                tag.hash(state);
-            }
-            Self::Card(idx) => idx.hash(state),
-            Self::AddLocalGame | Self::SearchInput | Self::ClearSearch => {}
-        }
-    }
-}
-
 /// Callback invoked when a game card is selected in gamepad overlay mode.
 pub type LibraryGameSelectCallback =
     Rc<dyn Fn(Option<InstallId>, String, &mut Window, &mut App)>;
 
-/// Result of handling a gamepad command inside [`LibraryView`].
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LibraryGamepadOutcome {
-    pub handled: bool,
-    pub selected_game: Option<(Option<InstallId>, String)>,
-}
+/// Callback invoked silently when `FocusEngine` dismisses the `library_view` scope.
+pub type LibraryDismissCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
-impl LibraryGamepadOutcome {
-    const fn unhandled() -> Self {
-        Self {
-            handled: false,
-            selected_game: None,
-        }
-    }
+/// Focus scope identifier for [`LibraryView`].
+pub const LIBRARY_SCOPE_ID: &str = "library_view";
+/// Focus node identifier for the Library search input.
+pub const LIBRARY_SEARCH_INPUT_ID: &str = "lib_search_input";
 
-    const fn handled() -> Self {
-        Self {
-            handled: true,
-            selected_game: None,
-        }
-    }
-
-    fn selected(install_id: Option<InstallId>, game_id: String) -> Self {
-        Self {
-            handled: true,
-            selected_game: Some((install_id, game_id)),
-        }
-    }
-}
-
-/// Builds 2D spatial focus rows for [`LibraryView`].
-fn build_library_focus_rows(
-    card_count: usize,
-    grid_cols: u16,
-    has_query: bool,
-) -> Vec<Vec<LibraryFocusTarget>> {
-    let mut rows = vec![
-        vec![LibraryFocusTarget::AddLocalGame],
-        vec![
-            LibraryFocusTarget::SearchInput,
-            LibraryFocusTarget::Filter(LibraryFilter::All),
-            LibraryFocusTarget::Filter(LibraryFilter::Installed),
-            LibraryFocusTarget::Filter(LibraryFilter::Local),
-            LibraryFocusTarget::Filter(LibraryFilter::Catalog),
-            LibraryFocusTarget::Layout(LibraryLayoutMode::Grid),
-            LibraryFocusTarget::Layout(LibraryLayoutMode::Table),
-            LibraryFocusTarget::Layout(LibraryLayoutMode::List),
-        ],
-    ];
-
-    if card_count > 0 {
-        let cols = usize::from(grid_cols.max(1));
-        let mut idx = 0;
-        while idx < card_count {
-            let end = (idx + cols).min(card_count);
-            rows.push((idx..end).map(LibraryFocusTarget::Card).collect());
-            idx = end;
-        }
-    } else if has_query {
-        rows.push(vec![LibraryFocusTarget::ClearSearch]);
-    }
-
-    rows
-}
-
-/// Steps 2D focus across `rows` in `dir`, clamping column index when moving between rows of different widths.
-fn step_library_focus_2d(
-    rows: &[Vec<LibraryFocusTarget>],
-    current: Option<LibraryFocusTarget>,
-    dir: Direction,
-) -> Option<LibraryFocusTarget> {
-    if rows.is_empty() {
-        return None;
-    }
-
-    let Some(cur) = current else {
-        return rows.first().and_then(|r| r.first()).copied();
-    };
-
-    let Some((row_idx, col_idx)) = rows.iter().enumerate().find_map(|(r, row)| {
-        row.iter()
-            .position(|target| *target == cur)
-            .map(|c| (r, c))
-    }) else {
-        return rows.first().and_then(|r| r.first()).copied();
-    };
-
-    match dir {
-        Direction::Left => Some(rows[row_idx][col_idx.saturating_sub(1)]),
-        Direction::Right => {
-            let max_col = rows[row_idx].len().saturating_sub(1);
-            Some(rows[row_idx][(col_idx + 1).min(max_col)])
-        }
-        Direction::Up => {
-            let next_row = row_idx.saturating_sub(1);
-            let max_col = rows[next_row].len().saturating_sub(1);
-            Some(rows[next_row][col_idx.min(max_col)])
-        }
-        Direction::Down => {
-            let next_row = (row_idx + 1).min(rows.len().saturating_sub(1));
-            let max_col = rows[next_row].len().saturating_sub(1);
-            Some(rows[next_row][col_idx.min(max_col)])
-        }
-    }
-}
-
-/// Clamps an existing focus target when the filtered card count or search query changes.
-fn clamp_library_focus(
-    current: Option<LibraryFocusTarget>,
-    card_count: usize,
-    has_query: bool,
-) -> Option<LibraryFocusTarget> {
-    match current {
-        None => None,
-        Some(LibraryFocusTarget::Card(idx)) => {
-            if card_count > 0 {
-                Some(LibraryFocusTarget::Card(idx.min(card_count - 1)))
-            } else if has_query {
-                Some(LibraryFocusTarget::ClearSearch)
-            } else {
-                Some(LibraryFocusTarget::SearchInput)
-            }
-        }
-        Some(LibraryFocusTarget::ClearSearch) => {
-            if card_count == 0 && has_query {
-                Some(LibraryFocusTarget::ClearSearch)
-            } else {
-                Some(LibraryFocusTarget::SearchInput)
-            }
-        }
-        other => other,
-    }
+/// Returns the deterministic [`FocusNodeId`] for a Library game card/row across layouts.
+fn library_card_focus_id(item_id: &str) -> FocusNodeId {
+    FocusNodeId::from(format!("lib_card_{item_id}"))
 }
 
 /// Computes responsive `(columns, card_height_px)` for the Library card grid so cards
@@ -267,12 +109,8 @@ pub struct LibraryView {
     active_filter: LibraryFilter,
     gamepad_overlay_mode: bool,
     on_game_selected: Option<LibraryGameSelectCallback>,
-    focused_target: Option<LibraryFocusTarget>,
-    focus_bounds: FocusBoundsMap<LibraryFocusTarget>,
+    on_request_close: Option<LibraryDismissCallback>,
     scroll_handle: ScrollHandle,
-    pending_scroll_to_focus: bool,
-    search_edit_state: TwoStageEditState,
-    last_grid_cols: u16,
 }
 
 impl LibraryView {
@@ -287,8 +125,8 @@ impl LibraryView {
         Self::new_internal(backend, library, navigation, session, false, None, cx)
     }
 
-    /// Creates a new `LibraryView` configured for Gamepad Mode overlay with 2D navigation
-    /// and a custom selection callback instead of navigating to Desktop Game Stage.
+    /// Creates a new `LibraryView` configured for Gamepad Mode overlay with a custom selection
+    /// callback instead of navigating to Desktop Game Stage.
     pub fn new_for_gamepad_overlay(
         backend: Arc<dyn LauncherBackend>,
         library: Entity<LibraryEntity>,
@@ -308,6 +146,11 @@ impl LibraryView {
         )
     }
 
+    /// Registers a silent close callback invoked by `FocusEngine` after emitting `Back`.
+    pub fn set_on_request_close(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_request_close = Some(Rc::new(handler));
+    }
+
     fn new_internal(
         backend: Arc<dyn LauncherBackend>,
         library: Entity<LibraryEntity>,
@@ -318,20 +161,18 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) -> Self {
         let search_placeholder = cx.tr("library.search_placeholder");
-        let search_input = cx.new(|cx| TextInput::new(cx).placeholder(search_placeholder));
+        let search_input = cx.new(|cx| {
+            TextInput::new(cx)
+                .focus_id(LIBRARY_SEARCH_INPUT_ID)
+                .placeholder(search_placeholder)
+        });
 
-        cx.observe(&search_input, |this, _, cx| {
-            if this.focused_target.is_some() {
-                this.clamp_focus_to_current_items(cx);
-            }
+        cx.observe(&search_input, |_, _, cx| {
             cx.notify();
         })
         .detach();
 
-        cx.observe(&library, |this, _, cx| {
-            if this.focused_target.is_some() {
-                this.clamp_focus_to_current_items(cx);
-            }
+        cx.observe(&library, |_, _, cx| {
             cx.notify();
         })
         .detach();
@@ -363,12 +204,8 @@ impl LibraryView {
             active_filter: LibraryFilter::All,
             gamepad_overlay_mode,
             on_game_selected,
-            focused_target: None,
-            focus_bounds: new_focus_bounds_map(),
+            on_request_close: None,
             scroll_handle: ScrollHandle::new(),
-            pending_scroll_to_focus: false,
-            search_edit_state: TwoStageEditState::default(),
-            last_grid_cols: 4,
         }
     }
 
@@ -378,226 +215,72 @@ impl LibraryView {
         filter_library_items(&lib.installs, &lib.catalog, self.active_filter, &query)
     }
 
-    fn clamp_focus_to_current_items(&mut self, cx: &App) {
-        let items = self.filtered_items(cx);
-        let has_query = !self.search_input.read(cx).text().trim().is_empty();
-        self.focused_target = clamp_library_focus(self.focused_target, items.len(), has_query);
-    }
-
-    /// Resets search, filter, scroll, and initial gamepad focus when opening the Library overlay.
+    /// Resets search, filter, scroll, and initial focus when opening the Library overlay.
     pub fn reset_for_overlay_open(&mut self, cx: &mut Context<Self>) {
         self.search_input.update(cx, |input, cx| {
             input.set_text("", cx);
         });
         self.active_filter = LibraryFilter::All;
-        self.search_edit_state.reset();
         self.scroll_handle
             .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
-        let item_count = self.filtered_items(cx).len();
-        self.focused_target = Some(if item_count > 0 {
-            LibraryFocusTarget::Card(0)
-        } else {
-            LibraryFocusTarget::AddLocalGame
-        });
-        self.pending_scroll_to_focus = false;
+        let default_node = self
+            .filtered_items(cx)
+            .first()
+            .map(|item| library_card_focus_id(&item.id))
+            .unwrap_or_else(|| FocusNodeId::from("lib_add_local_btn"));
+        init_focus_engine(cx);
+        let engine = cx.global_mut::<FocusEngine>();
+        engine.exit_text_edit(Some(&FocusNodeId::from(LIBRARY_SEARCH_INPUT_ID)));
+        engine.set_active_node(&FocusScopeId::from(LIBRARY_SCOPE_ID), &default_node);
         cx.notify();
     }
 
-    /// Clears gamepad focus and exits text-editing state when closing the Library overlay.
+    /// Exits text-editing state when closing the Library overlay.
     pub fn clear_gamepad_focus(&mut self, cx: &mut Context<Self>) {
-        self.focused_target = None;
-        self.search_edit_state.reset();
-        self.pending_scroll_to_focus = false;
+        init_focus_engine(cx);
+        cx.global_mut::<FocusEngine>()
+            .exit_text_edit(Some(&FocusNodeId::from(LIBRARY_SEARCH_INPUT_ID)));
         cx.notify();
     }
 
-    /// Returns `true` while the search input is being edited via gamepad Two-Stage Edit
+    /// Returns `true` while the search input is being edited via `FocusEngine`
     /// or currently focused by mouse click.
     pub fn is_capturing_back(&self, window: &Window, cx: &App) -> bool {
-        self.search_edit_state.is_editing() || self.search_input.focus_handle(cx).is_focused(window)
+        is_node_editing(cx, &FocusNodeId::from(LIBRARY_SEARCH_INPUT_ID))
+            || self.search_input.focus_handle(cx).is_focused(window)
     }
 
-    fn ensure_focused_visible(
-        &mut self,
-        target: LibraryFocusTarget,
-        rows: &[Vec<LibraryFocusTarget>],
-    ) -> bool {
-        match target {
-            LibraryFocusTarget::AddLocalGame
-            | LibraryFocusTarget::SearchInput
-            | LibraryFocusTarget::Filter(_)
-            | LibraryFocusTarget::Layout(_) => {
-                self.scroll_handle
-            .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
-                self.pending_scroll_to_focus = false;
-                true
-            }
-            LibraryFocusTarget::ClearSearch | LibraryFocusTarget::Card(_) => {
-                let bounds_map = self.focus_bounds.borrow();
-                let Some(rect) = bounds_map.get(&target) else {
-                    return false;
-                };
-                // Card rows start at index 2 (after AddLocalGame and Search/Filter rows).
-                let is_first_card_row = rows.get(2).is_some_and(|r| r.contains(&target));
-                let is_last_row = rows.last().is_some_and(|r| r.contains(&target));
-                if scroll_rect_into_view(
-                    &self.scroll_handle,
-                    *rect,
-                    is_first_card_row,
-                    is_last_row,
-                    28.0,
-                ) {
-                    self.pending_scroll_to_focus = false;
-                    true
-                } else {
-                    false
+    fn make_activate_callback(&self, item: &LibraryGridItem) -> impl Fn(&mut Window, &mut App) + 'static {
+        let backend = Arc::clone(&self.backend);
+        let library = self.library.clone();
+        let navigation = self.navigation.clone();
+        let overlay_mode = self.gamepad_overlay_mode;
+        let on_game_selected = self.on_game_selected.clone();
+        let install_id = item.install_id.clone();
+        let game_id = item.game_id.clone();
+        move |window, cx| {
+            if overlay_mode {
+                if let Some(cb) = &on_game_selected {
+                    cb(install_id.clone(), game_id.clone(), window, cx);
                 }
+                return;
             }
-        }
-    }
-
-    fn activate_game_item(
-        &self,
-        install_id: Option<InstallId>,
-        game_id: String,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if self.gamepad_overlay_mode {
-            if let Some(cb) = &self.on_game_selected {
-                cb(install_id, game_id, window, cx);
-            }
-            return;
-        }
-
-        NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
-            nav.show_game_stage();
-        });
-        if let Some(iid) = install_id {
-            let b = Arc::clone(&self.backend);
-            cx.spawn(async move |_cx| {
-                let _ = b.select_install(&iid).await;
-            })
-            .detach();
-        } else {
-            self.library.update(cx, |lib, cx| {
-                lib.select_catalog_game(game_id);
-                cx.notify();
+            NavigationEntity::update_and_notify(&navigation, cx, |nav| {
+                nav.show_game_stage();
             });
-        }
-    }
-
-    /// Handles gamepad navigation, scrolling, confirmation, and search-edit exit for the Library overlay.
-    ///
-    /// When a game card is confirmed in `gamepad_overlay_mode`, the selection is returned in
-    /// [`LibraryGamepadOutcome::selected_game`] instead of invoking `on_game_selected` re-entrantly,
-    /// so the caller (`GamepadShell`) can handle the transition after releasing its `LibraryView` lease.
-    pub fn handle_gamepad_command(
-        &mut self,
-        cmd: GamepadCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> LibraryGamepadOutcome {
-        if cmd == GamepadCommand::Back && self.is_capturing_back(window, cx) {
-            self.search_edit_state.exit();
-            window.blur(cx);
-            crate::play_ui_sfx(cx, UiSfxKind::Back);
-            cx.notify();
-            return LibraryGamepadOutcome::handled();
-        }
-
-        if self.is_capturing_back(window, cx) {
-            return LibraryGamepadOutcome::handled();
-        }
-
-        match cmd {
-            GamepadCommand::Navigate(dir) => {
-                let items = self.filtered_items(cx);
-                let has_query = !self.search_input.read(cx).text().trim().is_empty();
-                let effective_cols = if self.active_layout(cx) == LibraryLayoutMode::Grid {
-                    self.last_grid_cols
-                } else {
-                    1
-                };
-                let rows = build_library_focus_rows(items.len(), effective_cols, has_query);
-                let next = step_library_focus_2d(&rows, self.focused_target, dir);
-                if next != self.focused_target {
-                    self.focused_target = next;
-                    crate::play_ui_sfx(cx, UiSfxKind::Move);
-                    if let Some(target) = next {
-                        self.pending_scroll_to_focus = true;
-                        let _ = self.ensure_focused_visible(target, &rows);
-                    }
+            if let Some(iid) = install_id.clone() {
+                let b = Arc::clone(&backend);
+                cx.spawn(async move |_cx| {
+                    let _ = b.select_install(&iid).await;
+                })
+                .detach();
+            } else {
+                let gid = game_id.clone();
+                library.update(cx, |lib, cx| {
+                    lib.select_catalog_game(gid);
                     cx.notify();
-                }
-                LibraryGamepadOutcome::handled()
+                });
             }
-            GamepadCommand::Confirm => match self.focused_target {
-                Some(LibraryFocusTarget::AddLocalGame) => {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                    crate::popups::open_add_local_game_or_gate(
-                        &self.navigation,
-                        &self.session,
-                        cx,
-                    );
-                    LibraryGamepadOutcome::handled()
-                }
-                Some(LibraryFocusTarget::SearchInput) => {
-                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                    self.search_edit_state.enter();
-                    self.search_input.focus_handle(cx).focus(window, cx);
-                    cx.notify();
-                    LibraryGamepadOutcome::handled()
-                }
-                Some(LibraryFocusTarget::Filter(filter)) => {
-                    crate::play_ui_sfx(cx, UiSfxKind::Move);
-                    self.active_filter = filter;
-                    self.clamp_focus_to_current_items(cx);
-                    cx.notify();
-                    LibraryGamepadOutcome::handled()
-                }
-                Some(LibraryFocusTarget::Layout(mode)) => {
-                    crate::play_ui_sfx(cx, UiSfxKind::Move);
-                    self.set_layout_mode(mode, cx);
-                    LibraryGamepadOutcome::handled()
-                }
-                Some(LibraryFocusTarget::ClearSearch) => {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
-                    self.search_input.update(cx, |input, cx| {
-                        input.set_text("", cx);
-                    });
-                    self.clamp_focus_to_current_items(cx);
-                    cx.notify();
-                    LibraryGamepadOutcome::handled()
-                }
-                Some(LibraryFocusTarget::Card(idx)) => {
-                    let items = self.filtered_items(cx);
-                    if let Some(item) = items.get(idx) {
-                        if self.gamepad_overlay_mode {
-                            return LibraryGamepadOutcome::selected(
-                                item.install_id.clone(),
-                                item.game_id.clone(),
-                            );
-                        }
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                        self.activate_game_item(
-                            item.install_id.clone(),
-                            item.game_id.clone(),
-                            window,
-                            cx,
-                        );
-                    }
-                    LibraryGamepadOutcome::handled()
-                }
-                None => LibraryGamepadOutcome::unhandled(),
-            },
-            GamepadCommand::ScrollY(delta) => {
-                let step = cx.tokens().scale.gamepad_scroll_step();
-                scroll_handle_by_gamepad(&self.scroll_handle, delta, step);
-                cx.notify();
-                LibraryGamepadOutcome::handled()
-            }
-            _ => LibraryGamepadOutcome::unhandled(),
         }
     }
 
@@ -623,9 +306,6 @@ impl LibraryView {
                 let _ = backend.update_global_settings(patch).await;
             })
             .detach();
-        if self.focused_target.is_some() {
-            self.clamp_focus_to_current_items(cx);
-        }
         cx.notify();
     }
 
@@ -720,19 +400,13 @@ impl LibraryView {
 
     fn render_card(
         &self,
-        index: usize,
         item: LibraryGridItem,
         card_height_px: f32,
-        focused: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = *cx.tokens();
         let card_height = gpui::Pixels::from(card_height_px);
-        let border_w = if focused {
-            t.scale.pixels(2.0)
-        } else {
-            t.scale.border_thin()
-        };
+        let border_w = t.scale.border_focus();
         let inner_radius = inner_corner_radius(t.radius.lg, border_w);
 
         let bg_layer = match item
@@ -771,7 +445,6 @@ impl LibraryView {
         };
 
         let status_badge = Self::render_status_badge(&item, &t, cx);
-
         let icon_badge = render_game_icon_badge_with_grayscale(
             item.icon_path.as_deref(),
             t.scale.control_height_md(),
@@ -781,125 +454,79 @@ impl LibraryView {
             !item.is_installed,
             &t,
         );
-
-        let backend_click = Arc::clone(&self.backend);
-        let lib_click = self.library.clone();
-        let nav_click = self.navigation.clone();
-        let overlay_mode = self.gamepad_overlay_mode;
-        let on_game_selected = self.on_game_selected.clone();
-        let install_id = item.install_id.clone();
-        let game_id = item.game_id.clone();
-        let bounds_map = Rc::clone(&self.focus_bounds);
-
-        let mut card = div()
+        let on_activate = self.make_activate_callback(&item);
+        let inner = div()
             .id(ElementId::Name(format!("library_card_{}", item.id).into()))
             .relative()
             .w_full()
             .h(card_height)
-            .rounded(t.radius.lg)
+            .rounded(inner_radius)
             .overflow_hidden()
-            .bg(t.colors.bg_surface)
-            .border_1()
-            .border_color(if focused {
-                t.colors.border_focus
-            } else {
-                t.colors.border_subtle
-            })
-            .cursor_pointer()
-            .hover(|s| s.border_color(t.colors.accent_primary));
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded(inner_radius)
+                    .child(bg_layer),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded(inner_radius)
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(t.colors.transparent, 0.2),
+                        linear_color_stop(t.colors.bg_canvas, 0.95),
+                    )),
+            )
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .p(t.scale.space_md())
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_end()
+                            .child(status_badge),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_sm())
+                            .child(icon_badge)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_size(t.typography.body())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child(item.title),
+                            ),
+                    ),
+            );
 
-        if focused {
-            card = card.border_2().shadow(focus_glow_shadow(&t));
-        }
-
-        card.on_prepaint(move |info, _, _| {
-            record_focus_bounds(&bounds_map, LibraryFocusTarget::Card(index), info.bounds);
-        })
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .size_full()
-                .rounded(inner_radius)
-                .child(bg_layer),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .size_full()
-                .rounded(inner_radius)
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(t.colors.transparent, 0.2),
-                    linear_color_stop(t.colors.bg_canvas, 0.95),
-                )),
-        )
-        .child(
-            div()
-                .relative()
-                .size_full()
-                .p(t.scale.space_md())
-                .flex()
-                .flex_col()
-                .justify_between()
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .justify_end()
-                        .child(status_badge),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(t.scale.space_sm())
-                        .child(icon_badge)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_size(t.typography.body())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .child(item.title),
-                        ),
-                ),
-        )
-        .on_click(move |_, window, cx| {
-            if overlay_mode {
-                if let Some(cb) = &on_game_selected {
-                    cb(install_id.clone(), game_id.clone(), window, cx);
-                }
-                return;
-            }
-            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-            NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
-                nav.show_game_stage();
-            });
-            if let Some(iid) = install_id.clone() {
-                let b = Arc::clone(&backend_click);
-                cx.spawn(async move |_cx| {
-                    let _ = b.select_install(&iid).await;
-                })
-                .detach();
-            } else {
-                let gid = game_id.clone();
-                lib_click.update(cx, |lib, cx| {
-                    lib.select_catalog_game(gid);
-                    cx.notify();
-                });
-            }
-        })
+        ActionCard::new(library_card_focus_id(&item.id))
+            .radius(SurfaceRadius::Lg)
+            .full_width(true)
+            .sfx(Some(ComponentSfxEvent::Confirm))
+            .on_activate(on_activate)
+            .child(inner)
     }
 
     fn render_table_row(
         &self,
-        index: usize,
         item: LibraryGridItem,
-        focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *cx.tokens();
@@ -914,129 +541,75 @@ impl LibraryView {
             !item.is_installed,
             &t,
         );
-
-        let backend_click = Arc::clone(&self.backend);
-        let lib_click = self.library.clone();
-        let nav_click = self.navigation.clone();
-        let overlay_mode = self.gamepad_overlay_mode;
-        let on_game_selected = self.on_game_selected.clone();
-        let install_id = item.install_id.clone();
-        let game_id = item.game_id.clone();
-        let bounds_map = Rc::clone(&self.focus_bounds);
-
-        let mut row = div()
+        let on_activate = self.make_activate_callback(&item);
+        let row = div()
             .id(ElementId::Name(format!("library_table_row_{}", item.id).into()))
             .w_full()
             .px(t.scale.space_md())
             .py(t.scale.space_sm())
-            .rounded(t.radius.md)
-            .bg(if focused {
-                t.colors.bg_surface_hover
-            } else {
-                t.colors.bg_surface.opacity(0.75)
-            })
-            .border_1()
-            .border_color(if focused {
-                t.colors.border_focus
-            } else {
-                t.colors.border_subtle
-            })
-            .hover(|s| {
-                s.bg(t.colors.bg_surface_hover)
-                    .border_color(t.colors.accent_primary)
-            })
-            .cursor_pointer()
             .flex()
             .items_center()
-            .gap(t.scale.space_md());
+            .gap(t.scale.space_md())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_sm())
+                    .child(icon_badge)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(t.typography.body())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child(item.title),
+                    ),
+            )
+            .child(
+                div()
+                    .w(t.scale.pixels(180.0))
+                    .flex_shrink_0()
+                    .truncate()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_secondary)
+                    .child(publisher),
+            )
+            .child(
+                div()
+                    .w(t.scale.pixels(110.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .child(status_badge),
+            )
+            .child(
+                div()
+                    .w(t.scale.pixels(96.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .text_size(t.typography.xs())
+                    .font_family(t.typography.font_mono)
+                    .text_color(t.colors.text_secondary)
+                    .child(size_label),
+            );
 
-        if focused {
-            row = row.border_2().shadow(focus_glow_shadow(&t));
-        }
-
-        row.on_prepaint(move |info, _, _| {
-            record_focus_bounds(&bounds_map, LibraryFocusTarget::Card(index), info.bounds);
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(t.scale.space_sm())
-                .child(icon_badge)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(t.typography.body())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(item.title),
-                ),
-        )
-        .child(
-            div()
-                .w(t.scale.pixels(180.0))
-                .flex_shrink_0()
-                .truncate()
-                .text_size(t.typography.xs())
-                .text_color(t.colors.text_secondary)
-                .child(publisher),
-        )
-        .child(
-            div()
-                .w(t.scale.pixels(110.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .child(status_badge),
-        )
-        .child(
-            div()
-                .w(t.scale.pixels(96.0))
-                .flex_shrink_0()
-                .flex()
-                .justify_end()
-                .text_size(t.typography.xs())
-                .font_family(t.typography.font_mono)
-                .text_color(t.colors.text_secondary)
-                .child(size_label),
-        )
-        .on_click(move |_, window, cx| {
-            if overlay_mode {
-                if let Some(cb) = &on_game_selected {
-                    cb(install_id.clone(), game_id.clone(), window, cx);
-                }
-                return;
-            }
-            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-            NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
-                nav.show_game_stage();
-            });
-            if let Some(iid) = install_id.clone() {
-                let b = Arc::clone(&backend_click);
-                cx.spawn(async move |_cx| {
-                    let _ = b.select_install(&iid).await;
-                })
-                .detach();
-            } else {
-                let gid = game_id.clone();
-                lib_click.update(cx, |lib, cx| {
-                    lib.select_catalog_game(gid);
-                    cx.notify();
-                });
-            }
-        })
-        .into_any_element()
+        ActionCard::new(library_card_focus_id(&item.id))
+            .radius(SurfaceRadius::Md)
+            .full_width(true)
+            .sfx(Some(ComponentSfxEvent::Confirm))
+            .on_activate(on_activate)
+            .child(row)
+            .into_any_element()
     }
 
     fn render_list_row(
         &self,
-        index: usize,
         item: LibraryGridItem,
-        focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *cx.tokens();
@@ -1051,132 +624,80 @@ impl LibraryView {
             !item.is_installed,
             &t,
         );
-
-        let backend_click = Arc::clone(&self.backend);
-        let lib_click = self.library.clone();
-        let nav_click = self.navigation.clone();
-        let overlay_mode = self.gamepad_overlay_mode;
-        let on_game_selected = self.on_game_selected.clone();
-        let install_id = item.install_id.clone();
-        let game_id = item.game_id.clone();
-        let bounds_map = Rc::clone(&self.focus_bounds);
-
-        let mut row = div()
+        let on_activate = self.make_activate_callback(&item);
+        let row = div()
             .id(ElementId::Name(format!("library_list_row_{}", item.id).into()))
             .w_full()
             .p(t.scale.space_md())
-            .rounded(t.radius.lg)
-            .bg(if focused {
-                t.colors.bg_surface_hover
-            } else {
-                t.colors.bg_surface.opacity(0.80)
-            })
-            .border_1()
-            .border_color(if focused {
-                t.colors.border_focus
-            } else {
-                t.colors.border_subtle
-            })
-            .hover(|s| {
-                s.bg(t.colors.bg_surface_hover)
-                    .border_color(t.colors.accent_primary)
-            })
-            .cursor_pointer()
             .flex()
             .items_center()
-            .gap(t.scale.space_md());
+            .gap(t.scale.space_md())
+            .child(icon_badge)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xxs())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_xs())
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(t.typography.body())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child(item.title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child("\u{00b7}"),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_secondary)
+                                    .child(publisher),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child(description),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_md())
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .font_family(t.typography.font_mono)
+                            .text_color(t.colors.text_secondary)
+                            .child(size_label),
+                    )
+                    .child(status_badge),
+            );
 
-        if focused {
-            row = row.border_2().shadow(focus_glow_shadow(&t));
-        }
-
-        row.on_prepaint(move |info, _, _| {
-            record_focus_bounds(&bounds_map, LibraryFocusTarget::Card(index), info.bounds);
-        })
-        .child(icon_badge)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_xxs())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(t.scale.space_xs())
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(t.typography.body())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .child(item.title),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_muted)
-                                .child("\u{00b7}"),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_secondary)
-                                .child(publisher),
-                        ),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_muted)
-                        .child(description),
-                ),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .font_family(t.typography.font_mono)
-                        .text_color(t.colors.text_secondary)
-                        .child(size_label),
-                )
-                .child(status_badge),
-        )
-        .on_click(move |_, window, cx| {
-            if overlay_mode {
-                if let Some(cb) = &on_game_selected {
-                    cb(install_id.clone(), game_id.clone(), window, cx);
-                }
-                return;
-            }
-            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-            NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
-                nav.show_game_stage();
-            });
-            if let Some(iid) = install_id.clone() {
-                let b = Arc::clone(&backend_click);
-                cx.spawn(async move |_cx| {
-                    let _ = b.select_install(&iid).await;
-                })
-                .detach();
-            } else {
-                let gid = game_id.clone();
-                lib_click.update(cx, |lib, cx| {
-                    lib.select_catalog_game(gid);
-                    cx.notify();
-                });
-            }
-        })
-        .into_any_element()
+        ActionCard::new(library_card_focus_id(&item.id))
+            .radius(SurfaceRadius::Lg)
+            .full_width(true)
+            .sfx(Some(ComponentSfxEvent::Confirm))
+            .on_activate(on_activate)
+            .child(row)
+            .into_any_element()
     }
 }
 
@@ -1194,154 +715,54 @@ impl Render for LibraryView {
         let gap_px: f32 = t.scale.space_md().into();
         let (grid_cols, card_height_px) =
             compute_library_grid_layout(viewport_w, sidebar_w, pad_x, min_card_w, gap_px);
-        self.last_grid_cols = grid_cols;
 
         let query = self.search_input.read(cx).text().to_string();
-        let has_query = !query.trim().is_empty();
         let items = {
             let lib = self.library.read(cx);
             filter_library_items(&lib.installs, &lib.catalog, self.active_filter, &query)
         };
-
         let active_layout = self.active_layout(cx);
-        let effective_cols = if active_layout == LibraryLayoutMode::Grid {
-            grid_cols
-        } else {
-            1
-        };
-
-        if self.pending_scroll_to_focus {
-            if let Some(target) = self.focused_target {
-                let rows = build_library_focus_rows(items.len(), effective_cols, has_query);
-                let _ = self.ensure_focused_visible(target, &rows);
-            } else {
-                self.pending_scroll_to_focus = false;
-            }
-        }
-        self.focus_bounds.borrow_mut().clear();
-
-        let show_focus = should_show_focus_ring(cx);
+        let default_node = items
+            .first()
+            .map(|item| library_card_focus_id(&item.id))
+            .unwrap_or_else(|| FocusNodeId::from("lib_add_local_btn"));
 
         let mut filter_pills = div().flex().items_center().gap(t.scale.space_xs());
         for (filter, filter_id, label_key) in FILTER_OPTIONS {
             let selected = self.active_filter == filter;
-            let focused =
-                show_focus && self.focused_target == Some(LibraryFocusTarget::Filter(filter));
-            let bounds_map = Rc::clone(&self.focus_bounds);
-            let mut pill = div()
-                .id(ElementId::Name(format!("library_filter_{filter_id}").into()))
-                .px(t.scale.space_md())
-                .h(t.scale.control_height_sm())
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(t.radius.full)
-                .border_1()
-                .text_size(t.typography.xs())
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .cursor_pointer()
-                .child(cx.tr(label_key));
-
-            if selected {
-                pill = pill
-                    .bg(t.colors.accent_soft)
-                    .border_color(t.colors.accent_primary)
-                    .text_color(t.colors.accent_primary);
-            } else {
-                pill = pill
-                    .bg(t.colors.bg_surface)
-                    .border_color(t.colors.border_subtle)
-                    .text_color(t.colors.text_secondary)
-                    .hover(|s| {
-                        s.bg(t.colors.bg_surface_hover)
-                            .border_color(t.colors.border_focus)
+            let weak_self = cx.entity().downgrade();
+            let pill = TabItem::new(format!("lib_filter_{filter_id}"), cx.tr(label_key))
+                .active(selected)
+                .activation_mode(TabActivationMode::ConfirmToActivate)
+                .sfx(ComponentSfxEvent::Move)
+                .on_select(move |_, cx| {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        this.active_filter = filter;
+                        cx.notify();
                     });
-            }
-
-            if focused {
-                pill = pill
-                    .bg(t.colors.bg_surface)
-                    .border_2()
-                    .border_color(t.colors.border_focus)
-                    .shadow(focus_glow_shadow(&t));
-            }
-
-            pill = pill
-                .on_prepaint(move |info, _, _| {
-                    record_focus_bounds(&bounds_map, LibraryFocusTarget::Filter(filter), info.bounds);
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Move);
-                    this.active_filter = filter;
-                    if this.focused_target.is_some() {
-                        this.clamp_focus_to_current_items(cx);
-                    }
-                    cx.notify();
-                }));
+                });
             filter_pills = filter_pills.child(pill);
         }
 
         let nav_for_add = self.navigation.clone();
         let session_for_add = self.session.clone();
-        let add_local_focused =
-            show_focus && self.focused_target == Some(LibraryFocusTarget::AddLocalGame);
-        let add_local_bounds = Rc::clone(&self.focus_bounds);
         let add_local_btn = Button::primary(cx.tr("library.add_local_game"))
             .id("library_add_local_game_btn")
+            .focus_id("lib_add_local_btn")
             .size(ButtonSize::Md)
-            .on_click(move |_, _, cx| {
+            .on_activate(move |_, cx| {
                 crate::popups::open_add_local_game_or_gate(
                     &nav_for_add,
                     &session_for_add,
                     cx,
                 );
             });
-        let mut add_local_wrap = div()
-            .id("library_add_local_game_wrap")
-            .rounded(t.radius.md)
-            .border_2()
-            .border_color(if add_local_focused {
-                t.colors.border_focus
-            } else {
-                t.colors.transparent
-            })
-            .on_prepaint(move |info, _, _| {
-                record_focus_bounds(
-                    &add_local_bounds,
-                    LibraryFocusTarget::AddLocalGame,
-                    info.bounds,
-                );
-            })
-            .child(add_local_btn);
-        if add_local_focused {
-            add_local_wrap = add_local_wrap
-                .bg(t.colors.bg_surface)
-                .shadow(focus_glow_shadow(&t));
-        }
 
-        let search_focused =
-            show_focus && self.focused_target == Some(LibraryFocusTarget::SearchInput);
-        let search_bounds = Rc::clone(&self.focus_bounds);
-        let mut search_wrap = div()
+        let search_wrap = div()
             .id("library_search_input_wrap")
             .w(t.scale.pixels(320.0))
             .max_w_full()
-            .rounded(t.radius.md)
-            .border_2()
-            .border_color(if search_focused {
-                t.colors.border_focus
-            } else {
-                t.colors.transparent
-            })
-            .on_prepaint(move |info, _, _| {
-                record_focus_bounds(&search_bounds, LibraryFocusTarget::SearchInput, info.bounds);
-            })
             .child(self.search_input.clone());
-        if search_focused {
-            search_wrap = search_wrap
-                .bg(t.colors.bg_surface)
-                .shadow(focus_glow_shadow(&t));
-        }
 
         let mut layout_switcher = div()
             .flex()
@@ -1349,42 +770,18 @@ impl Render for LibraryView {
             .gap(t.scale.space_xxs())
             .p(t.scale.pixels(2.0))
             .rounded(t.radius.md)
-            .bg(t.colors.bg_surface.opacity(0.85))
+            .bg(t.colors.bg_surface)
             .border_1()
             .border_color(t.colors.border_subtle);
 
         for (mode, label, icon_path) in LAYOUT_OPTIONS {
             let selected = active_layout == mode;
-            let focused =
-                show_focus && self.focused_target == Some(LibraryFocusTarget::Layout(mode));
-            let bounds_map = Rc::clone(&self.focus_bounds);
-            let mut btn = div()
-                .id(ElementId::Name(format!("library_layout_{label}").into()))
-                .size(t.scale.control_height_sm())
-                .rounded(t.radius.sm)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .border_1()
-                .border_color(if selected {
-                    t.colors.accent_primary
-                } else {
-                    t.colors.transparent
-                })
-                .bg(if selected {
-                    t.colors.accent_soft
-                } else {
-                    t.colors.transparent
-                })
-                .hover(|s| {
-                    if selected {
-                        s
-                    } else {
-                        s.bg(t.colors.bg_surface_hover)
-                    }
-                })
-                .child(
+            let weak_self = cx.entity().downgrade();
+            let btn = TabItem::new(format!("lib_layout_{label}"), "")
+                .active(selected)
+                .activation_mode(TabActivationMode::ConfirmToActivate)
+                .sfx(ComponentSfxEvent::Move)
+                .icon(
                     svg()
                         .path(icon_path)
                         .size(t.scale.icon_sm())
@@ -1393,24 +790,12 @@ impl Render for LibraryView {
                         } else {
                             t.colors.text_secondary
                         }),
-                );
-
-            if focused {
-                btn = btn
-                    .bg(t.colors.bg_surface)
-                    .border_2()
-                    .border_color(t.colors.border_focus)
-                    .shadow(focus_glow_shadow(&t));
-            }
-
-            btn = btn
-                .on_prepaint(move |info, _, _| {
-                    record_focus_bounds(&bounds_map, LibraryFocusTarget::Layout(mode), info.bounds);
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Move);
-                    this.set_layout_mode(mode, cx);
-                }));
+                )
+                .on_select(move |_, cx| {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        this.set_layout_mode(mode, cx);
+                    });
+                });
             layout_switcher = layout_switcher.child(btn);
         }
 
@@ -1439,7 +824,7 @@ impl Render for LibraryView {
                             .text_color(t.colors.text_primary)
                             .child(cx.tr("library.title")),
                     )
-                    .child(add_local_wrap),
+                    .child(add_local_btn),
             )
             .child(
                 div()
@@ -1451,6 +836,11 @@ impl Render for LibraryView {
                     .child(search_wrap)
                     .child(right_controls),
             );
+        let toolbar_group = FocusGroup::new("library.toolbar", header).spillover(
+            FocusDirection::Down,
+            "library.games",
+            SpilloverPolicy::LastFocusedOrNearest,
+        );
 
         let content = if items.is_empty() {
             let trimmed = query.trim().to_string();
@@ -1467,41 +857,16 @@ impl Render for LibraryView {
                 .py(t.scale.space_xl());
 
             if !trimmed.is_empty() {
-                let clear_focused =
-                    show_focus && self.focused_target == Some(LibraryFocusTarget::ClearSearch);
-                let clear_bounds = Rc::clone(&self.focus_bounds);
-                let mut clear_wrap = div()
-                    .id("library_clear_search_wrap")
-                    .rounded(t.radius.md)
-                    .border_2()
-                    .border_color(if clear_focused {
-                        t.colors.border_focus
-                    } else {
-                        t.colors.transparent
-                    })
-                    .on_prepaint(move |info, _, _| {
-                        record_focus_bounds(
-                            &clear_bounds,
-                            LibraryFocusTarget::ClearSearch,
-                            info.bounds,
-                        );
-                    })
-                    .child(
-                        Button::secondary(cx.tr("library.clear_search"))
-                            .id("library_clear_search_btn")
-                            .size(ButtonSize::Md)
-                            .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
-                            .on_click(move |_, _, cx| {
-                                search_input.update(cx, |input, cx| {
-                                    input.set_text("", cx);
-                                });
-                            }),
-                    );
-                if clear_focused {
-                    clear_wrap = clear_wrap
-                        .bg(t.colors.bg_surface)
-                        .shadow(focus_glow_shadow(&t));
-                }
+                let clear_btn = Button::secondary(cx.tr("library.clear_search"))
+                    .id("library_clear_search_btn")
+                    .focus_id("lib_clear_search_btn")
+                    .size(ButtonSize::Md)
+                    .sfx(Some(ComponentSfxEvent::Back))
+                    .on_activate(move |_, cx| {
+                        search_input.update(cx, |input, cx| {
+                            input.set_text("", cx);
+                        });
+                    });
 
                 empty_box = empty_box
                     .child(
@@ -1510,7 +875,7 @@ impl Render for LibraryView {
                             .text_color(t.colors.text_secondary)
                             .child(cx.tf("library.empty_search", &[("query", &trimmed)])),
                     )
-                    .child(clear_wrap);
+                    .child(clear_btn);
             } else {
                 empty_box = empty_box.child(
                     div()
@@ -1535,11 +900,8 @@ impl Render for LibraryView {
                         .grid_cols(grid_cols)
                         .gap(t.scale.space_md())
                         .pb(bottom_pad);
-                    for (index, item) in items.into_iter().enumerate() {
-                        let focused = show_focus
-                            && self.focused_target == Some(LibraryFocusTarget::Card(index));
-                        grid =
-                            grid.child(self.render_card(index, item, card_height_px, focused, cx));
+                    for item in items {
+                        grid = grid.child(self.render_card(item, card_height_px, cx));
                     }
                     grid.into_any_element()
                 }
@@ -1574,10 +936,8 @@ impl Render for LibraryView {
                         .gap(t.scale.space_xs())
                         .pb(bottom_pad)
                         .child(table_header);
-                    for (index, item) in items.into_iter().enumerate() {
-                        let focused = show_focus
-                            && self.focused_target == Some(LibraryFocusTarget::Card(index));
-                        table = table.child(self.render_table_row(index, item, focused, cx));
+                    for item in items {
+                        table = table.child(self.render_table_row(item, cx));
                     }
                     table.into_any_element()
                 }
@@ -1589,17 +949,25 @@ impl Render for LibraryView {
                         .flex_col()
                         .gap(t.scale.space_sm())
                         .pb(bottom_pad);
-                    for (index, item) in items.into_iter().enumerate() {
-                        let focused = show_focus
-                            && self.focused_target == Some(LibraryFocusTarget::Card(index));
-                        list = list.child(self.render_list_row(index, item, focused, cx));
+                    for item in items {
+                        list = list.child(self.render_list_row(item, cx));
                     }
                     list.into_any_element()
                 }
             }
         };
+        let games_group = FocusGroup::new("library.games", content)
+            .scroll_handle(self.scroll_handle.clone())
+            .spillover(
+                FocusDirection::Up,
+                "library.toolbar",
+                SpilloverPolicy::LastFocusedOrNearest,
+            );
 
-        div()
+        let on_request_close = self.on_request_close.clone();
+        let nav_for_dismiss = self.navigation.clone();
+        let lib_for_dismiss = self.library.clone();
+        let root = div()
             .id("library_view_root")
             .relative()
             .size_full()
@@ -1632,7 +1000,7 @@ impl Render for LibraryView {
                     .flex()
                     .flex_col()
                     .gap(t.scale.space_lg())
-                    .child(header)
+                    .child(toolbar_group)
                     .child(
                         div()
                             .id("library_view_scroll")
@@ -1640,21 +1008,37 @@ impl Render for LibraryView {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
-                            .child(content),
+                            .child(games_group),
                     ),
-            )
+            );
+
+        FocusScope::new(LIBRARY_SCOPE_ID, ScopeLayer::Overlay, root)
+            .default_node(default_node)
+            .on_dismiss(move |window, cx| {
+                if let Some(ref cb) = on_request_close {
+                    cb(window, cx);
+                    return;
+                }
+                let can_show_stage = {
+                    let lib = lib_for_dismiss.read(cx);
+                    !lib.installs.is_empty()
+                        || lib.active_install_id.is_some()
+                        || lib.selected_catalog_game_id.is_some()
+                };
+                if can_show_stage {
+                    NavigationEntity::update_and_notify(&nav_for_dismiss, cx, |nav| {
+                        nav.show_game_stage();
+                    });
+                }
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use dolphin_gamepad::Direction;
     use dolphin_local_game::library_filter::LibraryFilter;
 
-    use super::{
-        LibraryFocusTarget, build_library_focus_rows, clamp_library_focus,
-        compute_library_grid_layout, step_library_focus_2d,
-    };
+    use super::compute_library_grid_layout;
 
     #[test]
     fn compute_library_grid_layout_scales_columns_responsively_across_viewports() {
@@ -1673,104 +1057,488 @@ mod tests {
         assert!(h_compact >= 140.0 && h_fhd >= 140.0);
     }
 
-    #[test]
-    fn library_focus_rows_include_header_filters_and_card_grid_rows() {
-        let rows = build_library_focus_rows(5, 3, false);
-        assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0], vec![LibraryFocusTarget::AddLocalGame]);
-        assert_eq!(
-            rows[1],
-            vec![
-                LibraryFocusTarget::SearchInput,
-                LibraryFocusTarget::Filter(LibraryFilter::All),
-                LibraryFocusTarget::Filter(LibraryFilter::Installed),
-                LibraryFocusTarget::Filter(LibraryFilter::Local),
-                LibraryFocusTarget::Filter(LibraryFilter::Catalog),
-                LibraryFocusTarget::Layout(dolphin_domain::LibraryLayoutMode::Grid),
-                LibraryFocusTarget::Layout(dolphin_domain::LibraryLayoutMode::Table),
-                LibraryFocusTarget::Layout(dolphin_domain::LibraryLayoutMode::List),
-            ]
-        );
-        assert_eq!(
-            rows[2],
-            vec![
-                LibraryFocusTarget::Card(0),
-                LibraryFocusTarget::Card(1),
-                LibraryFocusTarget::Card(2),
-            ]
-        );
-        assert_eq!(
-            rows[3],
-            vec![LibraryFocusTarget::Card(3), LibraryFocusTarget::Card(4)]
-        );
+    fn make_test_installs(count: usize) -> Vec<dolphin_domain::InstallCard> {
+        (0..count)
+            .map(|i| dolphin_domain::InstallCard {
+                id: format!("inst-{i}"),
+                game_id: format!("game-{i}"),
+                display_name: format!("Game {i}"),
+                icon_path: None,
+                background_image_path: None,
+                installed_version: "1.0.0".into(),
+                latest_version: "1.0.0".into(),
+                sort_order: i as u16,
+                is_local_game: i % 2 == 1,
+                has_custom_background: false,
+                last_played_at: None,
+            })
+            .collect()
     }
 
     #[test]
-    fn library_focus_2d_navigation_moves_across_rows_and_clamps_columns() {
-        let rows = build_library_focus_rows(5, 3, false);
+    fn library_filter_pills_do_not_mutate_on_focus_move_until_activated() {
+        use std::sync::{Arc, Mutex};
+        use dolphin_components::focus::{
+            FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusScopeId,
+            init_focus_engine,
+        };
+        use dolphin_components::{ComponentSfxEvent, ComponentSfxSink};
+        use dolphin_components::tokens::DesignTokens;
+        use gpui::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, size};
+        use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
+        use super::LibraryView;
 
-        // Down from AddLocalGame -> SearchInput
-        assert_eq!(
-            step_library_focus_2d(&rows, Some(LibraryFocusTarget::AddLocalGame), Direction::Down),
-            Some(LibraryFocusTarget::SearchInput)
-        );
-        // Right across filter row
-        assert_eq!(
-            step_library_focus_2d(&rows, Some(LibraryFocusTarget::SearchInput), Direction::Right),
-            Some(LibraryFocusTarget::Filter(LibraryFilter::All))
-        );
-        // Down from rightmost filter (col 4) -> clamps to last col (col 2) of card row 0
-        assert_eq!(
-            step_library_focus_2d(
-                &rows,
-                Some(LibraryFocusTarget::Filter(LibraryFilter::Catalog)),
-                Direction::Down
-            ),
-            Some(LibraryFocusTarget::Card(2))
-        );
-        // Down from Card(2) (col 2) -> clamps to Card(4) (col 1) in shorter bottom row
-        assert_eq!(
-            step_library_focus_2d(&rows, Some(LibraryFocusTarget::Card(2)), Direction::Down),
-            Some(LibraryFocusTarget::Card(4))
-        );
-        // Up from Card(4) (col 1) -> Card(1)
-        assert_eq!(
-            step_library_focus_2d(&rows, Some(LibraryFocusTarget::Card(4)), Direction::Up),
-            Some(LibraryFocusTarget::Card(1))
-        );
+        let sfx_events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+        let sfx_log = Arc::clone(&sfx_events);
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(move |cx| {
+                let sfx_events = Arc::clone(&sfx_events);
+                cx.spawn(async move |cx| {
+                    let (win, view) = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        init_focus_engine(cx);
+                        let sink_log = Arc::clone(&sfx_log);
+                        cx.set_global(ComponentSfxSink(Arc::new(move |ev| {
+                            sink_log.lock().unwrap().push(ev);
+                        })));
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| {
+                            let mut lib = LibraryEntity::default();
+                            lib.0.installs = make_test_installs(6);
+                            lib
+                        });
+                        let navigation = cx.new(|_| {
+                            let mut nav = NavigationEntity::default();
+                            nav.open_library();
+                            nav
+                        });
+                        let session = cx.new(|_| SessionEntity::new());
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(t.scale.pixels(1280.0), t.scale.pixels(800.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|cx| LibraryView::new(backend, library, navigation, session, cx))
+                                },
+                            )
+                            .expect("open LibraryView window");
+                        let view = win.entity(cx).expect("LibraryView entity");
+                        (win, view)
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+
+                    cx.update(|cx| {
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = win.draw(cx);
+                        });
+                        let engine = cx.global::<FocusEngine>();
+                        let scope = FocusScopeId::from("library_view");
+                        assert_eq!(engine.top_scope_id(), Some(&scope));
+                    });
+
+                    // Move Up from first card into Search input, then Right across All -> Installed -> Local.
+                    cx.update(|cx| {
+                        sfx_events.lock().unwrap().clear();
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Up),
+                                FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            );
+                        });
+                        assert_eq!(
+                            cx.global::<FocusEngine>()
+                                .active_node(&FocusScopeId::from("library_view"))
+                                .map(|n| n.as_str()),
+                            Some("lib_search_input")
+                        );
+                    });
+
+                    cx.update(|cx| {
+                        sfx_events.lock().unwrap().clear();
+                        for expected_id in ["lib_filter_All", "lib_filter_Installed", "lib_filter_Local"] {
+                            let _ = cx.update_window(any_win, |_, win, cx| {
+                                let _ = FocusEngine::dispatch_command(
+                                    FocusCommand::Navigate(FocusDirection::Right),
+                                    FocusInputMode::Gamepad,
+                                    win,
+                                    cx,
+                                );
+                            });
+                            assert_eq!(
+                                cx.global::<FocusEngine>()
+                                    .active_node(&FocusScopeId::from("library_view"))
+                                    .map(|n| n.as_str()),
+                                Some(expected_id)
+                            );
+                            assert_eq!(view.read(cx).active_filter, LibraryFilter::All);
+                        }
+                        assert_eq!(
+                            *sfx_events.lock().unwrap(),
+                            vec![
+                                ComponentSfxEvent::Focus,
+                                ComponentSfxEvent::Focus,
+                                ComponentSfxEvent::Focus,
+                            ]
+                        );
+                    });
+
+                    cx.update(|cx| {
+                        sfx_events.lock().unwrap().clear();
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            );
+                        });
+                    });
+                    cx.update(|cx| {
+                        assert_eq!(view.read(cx).active_filter, LibraryFilter::Local);
+                        assert_eq!(*sfx_events.lock().unwrap(), vec![ComponentSfxEvent::Move]);
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
     }
 
     #[test]
-    fn library_focus_empty_state_with_query_exposes_clear_search_row() {
-        let rows_with_query = build_library_focus_rows(0, 3, true);
-        assert_eq!(rows_with_query.len(), 3);
-        assert_eq!(rows_with_query[2], vec![LibraryFocusTarget::ClearSearch]);
+    fn library_search_edit_captures_keys_and_escape_exits_edit_before_closing_library() {
+        use std::sync::{Arc, Mutex};
+        use dolphin_components::focus::{
+            FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusScopeId,
+            init_focus_engine,
+        };
+        use dolphin_components::{ComponentSfxEvent, ComponentSfxSink};
+        use dolphin_components::tokens::DesignTokens;
+        use dolphin_domain::MainView;
+        use gpui::{AppContext, Bounds, Keystroke, QuitMode, WindowBounds, WindowOptions, size};
+        use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
+        use super::LibraryView;
 
-        let rows_without_query = build_library_focus_rows(0, 3, false);
-        assert_eq!(rows_without_query.len(), 2);
+        let sfx_events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+        let sfx_log = Arc::clone(&sfx_events);
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(move |cx| {
+                let sfx_events = Arc::clone(&sfx_events);
+                cx.spawn(async move |cx| {
+                    let (win, view, navigation) = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        init_focus_engine(cx);
+                        let sink_log = Arc::clone(&sfx_log);
+                        cx.set_global(ComponentSfxSink(Arc::new(move |ev| {
+                            sink_log.lock().unwrap().push(ev);
+                        })));
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| {
+                            let mut lib = LibraryEntity::default();
+                            lib.0.installs = make_test_installs(4);
+                            lib
+                        });
+                        let navigation = cx.new(|_| {
+                            let mut nav = NavigationEntity::default();
+                            nav.open_library();
+                            nav
+                        });
+                        let session = cx.new(|_| SessionEntity::new());
+                        let nav_for_view = navigation.clone();
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(t.scale.pixels(1280.0), t.scale.pixels(800.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|cx| LibraryView::new(backend, library, nav_for_view, session, cx))
+                                },
+                            )
+                            .expect("open LibraryView window");
+                        let view = win.entity(cx).expect("LibraryView entity");
+                        (win, view, navigation)
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+
+                    cx.update(|cx| {
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = win.draw(cx);
+                        });
+                        let scope = FocusScopeId::from("library_view");
+                        assert_eq!(cx.global::<FocusEngine>().top_scope_id(), Some(&scope));
+                    });
+
+                    // Enter search edit via Up -> Activate.
+                    cx.update(|cx| {
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Up),
+                                FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            );
+                        });
+                    });
+
+                    cx.update(|cx| {
+                        assert!(cx.global::<FocusEngine>().is_capturing_text());
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            win.dispatch_keystroke(Keystroke::parse("l").unwrap(), cx);
+                            win.dispatch_keystroke(Keystroke::parse("d").unwrap(), cx);
+                            win.dispatch_keystroke(Keystroke::parse("n").unwrap(), cx);
+                        });
+                        assert_eq!(navigation.read(cx).main_view, MainView::Library);
+                        assert_eq!(view.read(cx).search_input.read(cx).text(), "ldn");
+                    });
+
+                    // First Back exits search edit without closing Library.
+                    cx.update(|cx| {
+                        sfx_events.lock().unwrap().clear();
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Back,
+                                FocusInputMode::Keyboard,
+                                win,
+                                cx,
+                            );
+                        });
+                    });
+                    cx.update(|cx| {
+                        assert!(!cx.global::<FocusEngine>().is_capturing_text());
+                        assert_eq!(navigation.read(cx).main_view, MainView::Library);
+                        assert_eq!(*sfx_events.lock().unwrap(), vec![ComponentSfxEvent::Back]);
+                    });
+
+                    // Second Back closes Library with a single Back SFX.
+                    cx.update(|cx| {
+                        sfx_events.lock().unwrap().clear();
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Back,
+                                FocusInputMode::Keyboard,
+                                win,
+                                cx,
+                            );
+                        });
+                    });
+                    cx.update(|cx| {
+                        assert_eq!(navigation.read(cx).main_view, MainView::GameStage);
+                        assert_eq!(*sfx_events.lock().unwrap(), vec![ComponentSfxEvent::Back]);
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
     }
 
     #[test]
-    fn library_focus_clamps_out_of_bounds_card_index_on_filter_change() {
-        // Card(5) when only 2 cards remain -> clamps to Card(1)
-        assert_eq!(
-            clamp_library_focus(Some(LibraryFocusTarget::Card(5)), 2, false),
-            Some(LibraryFocusTarget::Card(1))
-        );
-        // Card(0) when 0 cards remain with query -> ClearSearch
-        assert_eq!(
-            clamp_library_focus(Some(LibraryFocusTarget::Card(0)), 0, true),
-            Some(LibraryFocusTarget::ClearSearch)
-        );
-        // Card(0) when 0 cards remain without query -> SearchInput
-        assert_eq!(
-            clamp_library_focus(Some(LibraryFocusTarget::Card(0)), 0, false),
-            Some(LibraryFocusTarget::SearchInput)
-        );
-        // ClearSearch when query cleared -> SearchInput
-        assert_eq!(
-            clamp_library_focus(Some(LibraryFocusTarget::ClearSearch), 3, false),
-            Some(LibraryFocusTarget::SearchInput)
-        );
+    fn library_grid_and_list_cards_navigate_2d_and_select_game_with_confirm_sfx() {
+        use std::rc::Rc;
+        use std::sync::{Arc, Mutex};
+        use dolphin_components::focus::{
+            FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusScopeId,
+            init_focus_engine,
+        };
+        use dolphin_components::{ComponentSfxEvent, ComponentSfxSink};
+        use dolphin_components::tokens::DesignTokens;
+        use dolphin_domain::{InstallId, LibraryLayoutMode};
+        use gpui::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, size};
+        use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
+        use super::LibraryView;
+
+        let sfx_events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+        let sfx_log = Arc::clone(&sfx_events);
+        let selected = Arc::new(Mutex::new(Vec::<(Option<InstallId>, String)>::new()));
+        let selected_log = Arc::clone(&selected);
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(move |cx| {
+                let sfx_events = Arc::clone(&sfx_events);
+                let selected = Arc::clone(&selected);
+                cx.spawn(async move |cx| {
+                    let (win, session) = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        init_focus_engine(cx);
+                        let sink_log = Arc::clone(&sfx_log);
+                        cx.set_global(ComponentSfxSink(Arc::new(move |ev| {
+                            sink_log.lock().unwrap().push(ev);
+                        })));
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| {
+                            let mut lib = LibraryEntity::default();
+                            lib.0.installs = make_test_installs(6);
+                            lib
+                        });
+                        let navigation = cx.new(|_| {
+                            let mut nav = NavigationEntity::default();
+                            nav.open_library();
+                            nav
+                        });
+                        let session = cx.new(|_| SessionEntity::new());
+                        let sess_for_view = session.clone();
+                        let cb_log = Arc::clone(&selected_log);
+                        let cb = Rc::new(move |install_id, game_id, _w: &mut _, _cx: &mut _| {
+                            cb_log.lock().unwrap().push((install_id, game_id));
+                        });
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(t.scale.pixels(1280.0), t.scale.pixels(800.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|cx| {
+                                        LibraryView::new_for_gamepad_overlay(
+                                            backend,
+                                            library,
+                                            navigation,
+                                            sess_for_view,
+                                            cb,
+                                            cx,
+                                        )
+                                    })
+                                },
+                            )
+                            .expect("open LibraryView overlay window");
+                        (win, session)
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+
+                    cx.update(|cx| {
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = win.draw(cx);
+                        });
+                        let scope = FocusScopeId::from("library_view");
+                        assert_eq!(cx.global::<FocusEngine>().top_scope_id(), Some(&scope));
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&scope).map(|n| n.as_str()),
+                            Some("lib_card_inst-0")
+                        );
+                    });
+
+                    // 2D Grid navigation: Right -> inst-1, Down -> inst-5, Left -> inst-4, Up -> inst-0.
+                    cx.update(|cx| {
+                        sfx_events.lock().unwrap().clear();
+                        let scope = FocusScopeId::from("library_view");
+                        for (dir, expected) in [
+                            (FocusDirection::Right, "lib_card_inst-1"),
+                            (FocusDirection::Down, "lib_card_inst-5"),
+                            (FocusDirection::Left, "lib_card_inst-4"),
+                            (FocusDirection::Up, "lib_card_inst-0"),
+                        ] {
+                            let _ = cx.update_window(any_win, |_, win, cx| {
+                                let _ = FocusEngine::dispatch_command(
+                                    FocusCommand::Navigate(dir),
+                                    FocusInputMode::Gamepad,
+                                    win,
+                                    cx,
+                                );
+                            });
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope).map(|n| n.as_str()),
+                                Some(expected)
+                            );
+                        }
+                        assert_eq!(
+                            *sfx_events.lock().unwrap(),
+                            vec![ComponentSfxEvent::Focus; 4]
+                        );
+                    });
+
+                    // Activate card 0 -> Confirm SFX + callback with inst-0/game-0.
+                    cx.update(|cx| {
+                        sfx_events.lock().unwrap().clear();
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            );
+                        });
+                    });
+                    cx.update(|_cx| {
+                        assert_eq!(*sfx_events.lock().unwrap(), vec![ComponentSfxEvent::Confirm]);
+                        assert_eq!(
+                            *selected.lock().unwrap(),
+                            vec![(Some("inst-0".to_string()), "game-0".to_string())]
+                        );
+                    });
+
+                    // Switch to List layout, redraw, Down moves to inst-1, Activate selects it.
+                    cx.update(|cx| {
+                        session.update(cx, |s, cx| {
+                            s.global_settings.library_layout = LibraryLayoutMode::List;
+                            cx.notify();
+                        });
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = win.draw(cx);
+                        });
+                        sfx_events.lock().unwrap().clear();
+                        selected.lock().unwrap().clear();
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            );
+                        });
+                        assert_eq!(
+                            cx.global::<FocusEngine>()
+                                .active_node(&FocusScopeId::from("library_view"))
+                                .map(|n| n.as_str()),
+                            Some("lib_card_inst-1")
+                        );
+                        assert_eq!(*sfx_events.lock().unwrap(), vec![ComponentSfxEvent::Focus]);
+                    });
+                    cx.update(|cx| {
+                        sfx_events.lock().unwrap().clear();
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Gamepad,
+                                win,
+                                cx,
+                            );
+                        });
+                    });
+                    cx.update(|cx| {
+                        assert_eq!(*sfx_events.lock().unwrap(), vec![ComponentSfxEvent::Confirm]);
+                        assert_eq!(
+                            *selected.lock().unwrap(),
+                            vec![(Some("inst-1".to_string()), "game-1".to_string())]
+                        );
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
     }
 }

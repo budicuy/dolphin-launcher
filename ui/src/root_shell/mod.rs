@@ -323,13 +323,29 @@ impl RootShell {
             )
         });
         let library_view = cx.new(|cx| {
-            LibraryView::new(
+            let mut view = LibraryView::new(
                 Arc::clone(&backend),
                 library.clone(),
                 navigation.clone(),
                 session.clone(),
                 cx,
-            )
+            );
+            let nav_close = navigation.clone();
+            let lib_close = library.clone();
+            view.set_on_request_close(move |_, cx| {
+                let can_show_stage = {
+                    let lib = lib_close.read(cx);
+                    !lib.installs.is_empty()
+                        || lib.active_install_id.is_some()
+                        || lib.selected_catalog_game_id.is_some()
+                };
+                if can_show_stage {
+                    NavigationEntity::update_and_notify(&nav_close, cx, |nav| {
+                        nav.show_game_stage();
+                    });
+                }
+            });
+            view
         });
 
         // Layer 5 & 6 Modal Popups and Dialogs
@@ -1283,10 +1299,13 @@ impl RootShell {
         }
 
         if self.navigation.read(cx).main_view == MainView::Library {
-            let library_capturing = self.library_view.read(cx).is_capturing_back(window, cx);
+            let library_capturing = self.library_view.read(cx).is_capturing_back(window, cx)
+                || cx
+                    .try_global::<dolphin_components::focus::FocusEngine>()
+                    .is_some_and(|e| e.is_capturing_text());
             if !library_capturing {
                 match cmd {
-                    GamepadCommand::Back | GamepadCommand::OpenContextMenu => {
+                    GamepadCommand::OpenContextMenu => {
                         self.navigation.update(cx, |nav, cx| {
                             nav.show_game_stage();
                             cx.notify();
@@ -1313,31 +1332,13 @@ impl RootShell {
                     _ => {}
                 }
             }
-            let outcome = self
-                .library_view
-                .update(cx, |v, cx| v.handle_gamepad_command(cmd, window, cx));
-            if let Some((install_id, game_id)) = outcome.selected_game {
-                if let Some(id) = install_id {
-                    self._library.update(cx, |lib, cx| {
-                        if lib.select_install_optimistic(&id) {
-                            cx.notify();
-                        }
-                    });
-                    let backend = Arc::clone(&self._backend);
-                    cx.spawn(async move |_, _| {
-                        let _ = backend.select_install(&id).await;
-                    })
-                    .detach();
-                } else {
-                    self._library.update(cx, |lib, cx| {
-                        lib.select_catalog_game(game_id);
-                        cx.notify();
-                    });
-                }
-                self.navigation.update(cx, |nav, cx| {
-                    nav.show_game_stage();
+            if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                    focus_cmd, input_mode, window, cx,
+                );
+                if res.handled {
                     cx.notify();
-                });
+                }
             }
             return true;
         }
@@ -1911,14 +1912,22 @@ impl Render for RootShell {
                     if !dismissed {
                         if !this.is_gamepad_mode_ui(cx)
                             && this.navigation.read(cx).main_view == MainView::Library
-                            && this.library_view.read(cx).is_capturing_back(window, cx)
                         {
-                            this.library_view.update(cx, |v, cx| {
-                                v.handle_gamepad_command(GamepadCommand::Back, window, cx);
-                            });
-                            this.focus_handle.focus(window, cx);
-                            cx.stop_propagation();
-                            return;
+                            let was_capturing =
+                                this.library_view.read(cx).is_capturing_back(window, cx);
+                            let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                                dolphin_components::focus::FocusCommand::Back,
+                                dolphin_components::focus::FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            if was_capturing {
+                                this.focus_handle.focus(window, cx);
+                            }
+                            if res.handled {
+                                cx.stop_propagation();
+                                return;
+                            }
                         }
                         let can_show_stage = {
                             let lib = this._library.read(cx);

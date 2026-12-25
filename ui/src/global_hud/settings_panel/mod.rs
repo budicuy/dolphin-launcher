@@ -2538,7 +2538,7 @@ impl Render for SettingsPanel {
 
 
 #[cfg(test)]
-pub(super) fn test_mock_backend() -> Arc<dyn LauncherBackend> {
+pub(crate) fn test_mock_backend() -> Arc<dyn LauncherBackend> {
     Arc::new(tests::MockSettingsBackend::new())
 }
 
