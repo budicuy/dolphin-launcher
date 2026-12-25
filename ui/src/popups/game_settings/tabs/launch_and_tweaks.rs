@@ -1,21 +1,22 @@
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
-    Styled, StyledImage, Window, div, img, svg,
+    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    StyledImage, Window, div, img, svg,
 };
 use dolphin_app_state::format_bytes;
-use dolphin_components::{Button, ButtonSize, ButtonTone, LocaleExt, RadioItem};
+use dolphin_components::focus::{FocusNode, FocusNodeId, FocusRole, is_node_visually_focused};
 use dolphin_components::tokens::DesignTokens;
+use dolphin_components::{Button, ButtonSize, ButtonTone, LocaleExt, RadioItem};
 use dolphin_domain::DolphinHudHealth;
 use dolphin_ui_controllers::game_settings::resolve_active_wuwa_quality;
 
-use crate::popups::game_settings::SettingsFocusTarget;
-use crate::popups::{focusable_toggle, GameSettingsModal};
+use crate::popups::GameSettingsModal;
 
 impl GameSettingsModal {
     pub(crate) fn render_launch_tab(
         &mut self,
         t: &DesignTokens,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let game_id = {
@@ -42,7 +43,7 @@ impl GameSettingsModal {
                 &self.ctrl.installed_optional_packages,
             );
             let mut radio_list = div().flex().flex_col().gap(t.scale.space_xs());
-            for (idx, tier) in dolphin_domain::WuwaQualityTier::ALL.into_iter().enumerate() {
+            for tier in dolphin_domain::WuwaQualityTier::ALL {
                 let tier_str = tier.as_str();
                 let is_installed = self
                     .ctrl
@@ -55,9 +56,10 @@ impl GameSettingsModal {
                     (cx.tr("common.not_installed"), t.colors.danger)
                 };
                 let mut item = RadioItem::new(format!("wuwa_quality_{tier_str}"), tier.label())
+                    .focus_id(format!("gs_wuwa_quality_{tier_str}"))
                     .selected(active_tier == Some(tier))
                     .status_badge(badge_label, badge_color)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_activate(Self::bind_action(cx, move |this, _, cx| {
                         if is_installed {
                             this.select_installed_wuwa_quality(tier, cx);
                         } else {
@@ -72,12 +74,7 @@ impl GameSettingsModal {
                 {
                     item = item.trailing_text(format_bytes(pkg.download_size_bytes));
                 }
-                radio_list = radio_list.child(self.gamepad_focus_ring(
-                    SettingsFocusTarget::WuwaQuality(idx),
-                    t,
-                    cx,
-                    item,
-                ));
+                radio_list = radio_list.child(item);
             }
 
             container = container.child(
@@ -147,12 +144,7 @@ impl GameSettingsModal {
                                 .child(cx.tr("game_settings.launch_graphics_api_desc")),
                         ),
                 )
-                .child(self.gamepad_focus_ring(
-                    SettingsFocusTarget::GraphicsApiDropdown,
-                    t,
-                    cx,
-                    self.graphics_api_dropdown.clone(),
-                ));
+                .child(self.graphics_api_dropdown.clone());
 
             if xxmi_forces_dx11 {
                 api_card = api_card.child(
@@ -201,18 +193,7 @@ impl GameSettingsModal {
                                     ),
                             ),
                     )
-                    .child(self.gamepad_focus_ring(
-                        SettingsFocusTarget::SkipOfficialLauncher,
-                        t,
-                        cx,
-                        focusable_toggle(
-                            "gs_skip_official_launcher_toggle",
-                            &self.skip_official_launcher_toggle_focus,
-                            self.skip_official_launcher_toggle.clone(),
-                            window,
-                            cx,
-                        ),
-                    )),
+                    .child(self.skip_official_launcher_toggle.clone()),
             );
         }
 
@@ -248,18 +229,7 @@ impl GameSettingsModal {
                                 .child(cx.tr("local_runtime.game_wayland_desc")),
                         ),
                 )
-                .child(self.gamepad_focus_ring(
-                    SettingsFocusTarget::EnableWayland,
-                    t,
-                    cx,
-                    focusable_toggle(
-                        "gs_enable_wayland_toggle",
-                        &self.enable_wayland_toggle_focus,
-                        self.enable_wayland_toggle.clone(),
-                        window,
-                        cx,
-                    ),
-                )),
+                .child(self.enable_wayland_toggle.clone()),
         );
 
         container.child(
@@ -309,12 +279,7 @@ impl GameSettingsModal {
                                 .text_color(t.colors.text_muted)
                                 .child(cx.tr("game_settings.launch_args_desc")),
                         )
-                        .child(self.gamepad_focus_ring(
-                            SettingsFocusTarget::LaunchArgs,
-                            t,
-                            cx,
-                            self.launch_args_input.clone(),
-                        )),
+                        .child(self.launch_args_input.clone()),
                 )
                 .child(
                     div()
@@ -334,18 +299,12 @@ impl GameSettingsModal {
                                 .text_color(t.colors.text_muted)
                                 .child(cx.tr("game_settings.launch_env_vars_desc")),
                         )
-                        .child(self.gamepad_focus_ring(
-                            SettingsFocusTarget::EnvVars,
-                            t,
-                            cx,
-                            self.env_vars_input.clone(),
-                        )),
+                        .child(self.env_vars_input.clone()),
                 ),
         )
     }
 
     pub(crate) fn open_dolphin_hud_settings_from_compat(&mut self, cx: &mut Context<Self>) {
-        self.edit_state.reset();
         let embedded = self.embedded_mode;
         self.navigation.update(cx, |nav, cx| {
             if !embedded {
@@ -359,7 +318,7 @@ impl GameSettingsModal {
     pub(crate) fn render_compat_tab(
         &mut self,
         t: &DesignTokens,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let hud = self.session.read(cx).dolphin_hud.clone();
@@ -412,19 +371,8 @@ impl GameSettingsModal {
                 .into_any_element()
         };
 
-        let trailing = if is_healthy {
-            self.gamepad_focus_ring(
-                SettingsFocusTarget::DolphinHud,
-                t,
-                cx,
-                focusable_toggle(
-                    "gs_dolphin_hud_toggle",
-                    &self.dolphin_hud_toggle_focus,
-                    self.dolphin_hud_toggle.clone(),
-                    window,
-                    cx,
-                ),
-            )
+        let trailing: gpui::AnyElement = if is_healthy {
+            self.dolphin_hud_toggle.clone().into_any_element()
         } else {
             let btn_label = if is_corrupted {
                 cx.tr("common.repair")
@@ -436,29 +384,74 @@ impl GameSettingsModal {
             } else {
                 ButtonTone::Primary
             };
-            self.gamepad_focus_ring(
-                SettingsFocusTarget::DolphinHud,
-                t,
-                cx,
-                Button::new(btn_label)
-                    .id("gs_dolphin_hud_download_btn")
-                    .tone(tone)
-                    .size(ButtonSize::Sm)
-                    .icon(
-                        svg()
-                            .path(if is_corrupted {
-                                "icons/sliders.svg"
-                            } else {
-                                "icons/download.svg"
-                            })
-                            .size(t.scale.icon_sm())
-                            .text_color(t.colors.text_on_accent),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_dolphin_hud_settings_from_compat(cx);
-                    })),
-            )
+            Button::new(btn_label)
+                .id("gs_dolphin_hud_download_btn")
+                .focus_id("gs_dolphin_hud_download_btn")
+                .tone(tone)
+                .size(ButtonSize::Sm)
+                .icon(
+                    svg()
+                        .path(if is_corrupted {
+                            "icons/sliders.svg"
+                        } else {
+                            "icons/download.svg"
+                        })
+                        .size(t.scale.icon_sm())
+                        .text_color(t.colors.text_on_accent),
+                )
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                    this.open_dolphin_hud_settings_from_compat(cx);
+                }))
+                .into_any_element()
         };
+
+        let preview_id = FocusNodeId::new("gs_compat_hud_preview_thumb");
+        let preview_focused = is_node_visually_focused(cx, &preview_id);
+        let preview_thumb = FocusNode::new(
+            preview_id,
+            FocusRole::Action,
+            div()
+                .id("gs_compat_hud_preview_thumb")
+                .w(t.scale.pixels(128.0))
+                .h(t.scale.pixels(72.0))
+                .flex_shrink_0()
+                .rounded(t.radius.sm)
+                .bg(t.colors.bg_surface_elevated)
+                .border(if preview_focused {
+                    t.scale.border_focus()
+                } else {
+                    t.scale.border_thin()
+                })
+                .border_color(if preview_focused {
+                    t.colors.border_focus
+                } else {
+                    t.colors.border_subtle
+                })
+                .when(preview_focused, |d| {
+                    d.shadow(crate::gamepad::focus_glow_shadow(t))
+                })
+                .hover(|s| s.border_color(t.colors.accent_primary))
+                .overflow_hidden()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.navigation.update(cx, |nav, cx| {
+                        nav.request_open_hud_preview_lightbox();
+                        cx.notify();
+                    });
+                }))
+                .child(
+                    img("previews/dolphin-hud-preview.png")
+                        .size_full()
+                        .rounded(t.radius.sm)
+                        .object_fit(gpui::ObjectFit::Cover),
+                ),
+        )
+        .on_activate(Self::bind_action(cx, |this, _, cx| {
+            this.navigation.update(cx, |nav, cx| {
+                nav.request_open_hud_preview_lightbox();
+                cx.notify();
+            });
+        }));
 
         div().flex().flex_col().gap(t.scale.space_md()).child(
             div()
@@ -471,35 +464,7 @@ impl GameSettingsModal {
                 .items_center()
                 .justify_between()
                 .gap(t.scale.space_md())
-                .child(self.gamepad_focus_ring(
-                    SettingsFocusTarget::DolphinHudPreview,
-                    t,
-                    cx,
-                    div()
-                        .id("gs_compat_hud_preview_thumb")
-                        .w(Pixels::from(128.0))
-                        .h(Pixels::from(72.0))
-                        .flex_shrink_0()
-                        .rounded(t.radius.sm)
-                        .bg(t.colors.bg_surface_elevated)
-                        .border_1()
-                        .border_color(t.colors.border_subtle)
-                        .hover(|s| s.border_color(t.colors.accent_primary))
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.navigation.update(cx, |nav, cx| {
-                                nav.request_open_hud_preview_lightbox();
-                                cx.notify();
-                            });
-                        }))
-                        .child(
-                            img("previews/dolphin-hud-preview.png")
-                                .size_full()
-                                .rounded(t.radius.sm)
-                                .object_fit(gpui::ObjectFit::Cover),
-                        ),
-                ))
+                .child(preview_thumb)
                 .child(
                     div()
                         .flex_1()
@@ -542,7 +507,7 @@ impl GameSettingsModal {
     pub(crate) fn render_local_runtime_tab(
         &mut self,
         t: &DesignTokens,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let overview = self.session.read(cx).local_runtime.clone();
@@ -552,20 +517,14 @@ impl GameSettingsModal {
         let divider = || {
             div()
                 .w_full()
-                .h(Pixels::from(1.0))
+                .h(t.scale.border_thin())
                 .bg(t.colors.border_divider)
         };
 
-        let switch_row = |id: &'static str,
-                          target: SettingsFocusTarget,
-                          focus_handle: &gpui::FocusHandle,
-                          toggle: gpui::Entity<dolphin_components::toggle_switch::ToggleSwitch>,
+        let switch_row = |toggle: gpui::Entity<dolphin_components::toggle_switch::ToggleSwitch>,
                           label: &'static str,
                           desc: String,
-                          disabled: bool,
-                          this: &GameSettingsModal,
-                          window: &mut Window,
-                          cx: &mut Context<GameSettingsModal>| {
+                          disabled: bool| {
             div()
                 .w_full()
                 .flex()
@@ -601,12 +560,7 @@ impl GameSettingsModal {
                                 .child(desc),
                         ),
                 )
-                .child(this.gamepad_focus_ring(
-                    target,
-                    t,
-                    cx,
-                    focusable_toggle(id, focus_handle, toggle, window, cx),
-                ))
+                .child(toggle)
         };
 
         let anticheat_desc = if ac_installed {
@@ -666,14 +620,10 @@ impl GameSettingsModal {
                                     ),
                             )
                             .child(
-                                div().w(Pixels::from(260.0)).flex_shrink_0().child(
-                                    self.gamepad_focus_ring(
-                                        SettingsFocusTarget::LocalRuntimeProtonDropdown,
-                                        t,
-                                        cx,
-                                        self.local_proton_dropdown.clone(),
-                                    ),
-                                ),
+                                div()
+                                    .w(t.scale.pixels(260.0))
+                                    .flex_shrink_0()
+                                    .child(self.local_proton_dropdown.clone()),
                             ),
                     )
                     .child(divider())
@@ -707,14 +657,10 @@ impl GameSettingsModal {
                                     ),
                             )
                             .child(
-                                div().w(Pixels::from(220.0)).flex_shrink_0().child(
-                                    self.gamepad_focus_ring(
-                                        SettingsFocusTarget::LocalRuntimeSteamRtDropdown,
-                                        t,
-                                        cx,
-                                        self.local_steamrt_dropdown.clone(),
-                                    ),
-                                ),
+                                div()
+                                    .w(t.scale.pixels(220.0))
+                                    .flex_shrink_0()
+                                    .child(self.local_steamrt_dropdown.clone()),
                             ),
                     )
                     .child(divider())
@@ -753,103 +699,82 @@ impl GameSettingsModal {
                                             .items_center()
                                             .gap(t.scale.space_xs())
                                             .flex_shrink_0()
-                                            .child(self.gamepad_focus_ring(
-                                                SettingsFocusTarget::LocalRuntimePrefixBrowse,
-                                                t,
-                                                cx,
+                                            .child(
                                                 Button::new(cx.tr("local_runtime.action_browse"))
                                                     .id("gs_local_rt_prefix_browse_btn")
+                                                    .focus_id("gs_local_rt_prefix_browse_btn")
                                                     .size(ButtonSize::Sm)
                                                     .tone(ButtonTone::Secondary)
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.browse_local_prefix_dir(cx);
-                                                        this.restore_modal_focus(window, cx);
-                                                    })),
-                                            ))
-                                            .child(self.gamepad_focus_ring(
-                                                SettingsFocusTarget::LocalRuntimePrefixReset,
-                                                t,
-                                                cx,
+                                                    .on_activate(Self::bind_action(
+                                                        cx,
+                                                        |this, window, cx| {
+                                                            this.browse_local_prefix_dir(cx);
+                                                            this.restore_modal_focus(window, cx);
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
                                                 Button::new(cx.tr("local_runtime.action_reset"))
                                                     .id("gs_local_rt_prefix_reset_btn")
+                                                    .focus_id("gs_local_rt_prefix_reset_btn")
                                                     .size(ButtonSize::Sm)
                                                     .tone(ButtonTone::Secondary)
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.request_prefix_relocate(
-                                                            String::new(),
-                                                            cx,
-                                                        );
-                                                        this.restore_modal_focus(window, cx);
-                                                    })),
-                                            ))
-                                            .child(self.gamepad_focus_ring(
-                                                SettingsFocusTarget::LocalRuntimePrefixOpen,
-                                                t,
-                                                cx,
+                                                    .on_activate(Self::bind_action(
+                                                        cx,
+                                                        |this, window, cx| {
+                                                            this.request_prefix_relocate(
+                                                                String::new(),
+                                                                cx,
+                                                            );
+                                                            this.restore_modal_focus(window, cx);
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
                                                 Button::new(cx.tr("local_runtime.open_folder"))
                                                     .id("gs_local_rt_prefix_open_btn")
+                                                    .focus_id("gs_local_rt_prefix_open_btn")
                                                     .size(ButtonSize::Sm)
                                                     .tone(ButtonTone::Secondary)
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.open_local_prefix_dir(cx);
-                                                        this.restore_modal_focus(window, cx);
-                                                    })),
-                                            )),
+                                                    .on_activate(Self::bind_action(
+                                                        cx,
+                                                        |this, window, cx| {
+                                                            this.open_local_prefix_dir(cx);
+                                                            this.restore_modal_focus(window, cx);
+                                                        },
+                                                    )),
+                                            ),
                                     ),
                             ),
                     )
                     .child(divider())
                     // 4. Real ToggleSwitches
                     .child(switch_row(
-                        "gs_local_rt_sdl_toggle",
-                        SettingsFocusTarget::LocalRuntimeSdl,
-                        &self.local_sdl_toggle_focus,
                         self.local_sdl_toggle.clone(),
                         cx.tr("local_runtime.game_sdl_label"),
                         cx.tr("local_runtime.game_sdl_desc").to_string(),
                         false,
-                        self,
-                        window,
-                        cx,
                     ))
                     .child(divider())
                     .child(switch_row(
-                        "gs_local_rt_wow64_toggle",
-                        SettingsFocusTarget::LocalRuntimeWow64,
-                        &self.local_wow64_toggle_focus,
                         self.local_wow64_toggle.clone(),
                         cx.tr("local_runtime.game_wow64_label"),
                         cx.tr("local_runtime.game_wow64_desc").to_string(),
                         false,
-                        self,
-                        window,
-                        cx,
                     ))
                     .child(divider())
                     .child(switch_row(
-                        "gs_local_rt_anticheat_toggle",
-                        SettingsFocusTarget::LocalRuntimeAnticheat,
-                        &self.local_anticheat_toggle_focus,
                         self.local_anticheat_toggle.clone(),
                         cx.tr("local_runtime.game_anticheat_label"),
                         anticheat_desc,
                         !ac_installed,
-                        self,
-                        window,
-                        cx,
                     ))
                     .child(divider())
                     .child(switch_row(
-                        "gs_local_rt_voices_toggle",
-                        SettingsFocusTarget::LocalRuntimeVoices,
-                        &self.local_voices_toggle_focus,
                         self.local_voices_toggle.clone(),
                         cx.tr("local_runtime.game_voices_label"),
                         voices_desc,
                         !voices_installed,
-                        self,
-                        window,
-                        cx,
                     )),
             )
     }

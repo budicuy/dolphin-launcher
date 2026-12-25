@@ -49,7 +49,7 @@ use crate::library_view::{
     LIBRARY_OVERLAY_ANIM_MS, LIBRARY_OVERLAY_SLIDE_PX, LibraryView, compute_library_overlay_anim,
 };
 use crate::popups::download_wizard::DownloadGameModal;
-use crate::popups::game_settings::{EmbeddedNavOutcome, GameSettingsModal};
+use crate::popups::game_settings::GameSettingsModal;
 use crate::shared_actions::{
     CheckUpdateTracker, is_check_update_disabled, spawn_check_update, trigger_hide_to_tray,
 };
@@ -337,6 +337,12 @@ impl GamepadShell {
         sfx: Arc<UiSfxEngine>,
         cx: &mut Context<Self>,
     ) -> Self {
+        if cx
+            .try_global::<dolphin_components::focus::FocusEngine>()
+            .is_none()
+        {
+            dolphin_components::focus::init_focus_engine(cx);
+        }
         let global_hud = cx.new({
             let backend = Arc::clone(&backend);
             let library = library.clone();
@@ -711,7 +717,7 @@ impl GamepadShell {
     }
 
     pub(crate) fn is_editing_any_text(&self, cx: &App) -> bool {
-        self.game_settings_modal.read(cx).is_editing_text()
+        self.game_settings_modal.read(cx).is_editing_text(cx)
             || self.global_hud.read(cx).is_editing_text(cx)
     }
 
@@ -921,8 +927,6 @@ impl GamepadShell {
         self.opened_target = None;
         self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
         self.scroll_overview_to_top();
-        self.game_settings_modal
-            .update(cx, |m, cx| m.clear_gamepad_focus(cx));
         self.library_view
             .update(cx, |v, cx| v.clear_gamepad_focus(cx));
         self.library_anim_gen = self.library_anim_gen.wrapping_add(1);
@@ -1124,6 +1128,27 @@ impl GamepadShell {
         match self.controller.surface() {
             GamepadSurface::Home => false,
             GamepadSurface::Detail => {
+                let engine = cx.try_global::<dolphin_components::focus::FocusEngine>();
+                let focus_trapped = engine.is_some_and(|e| {
+                    e.is_capturing_text_or_grab()
+                        || matches!(
+                            e.top_scope_layer(),
+                            Some(
+                                dolphin_components::focus::ScopeLayer::Dialog
+                                    | dolphin_components::focus::ScopeLayer::Popup
+                            )
+                        )
+                });
+                if focus_trapped {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        dolphin_components::focus::FocusCommand::Back,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        window,
+                        cx,
+                    );
+                    cx.notify();
+                    return true;
+                }
                 if self.controller.active_detail_tab() != GamepadDetailTab::Overview
                     && self
                         .game_settings_modal
@@ -1281,8 +1306,6 @@ impl GamepadShell {
         self.prev_focused_index = self.controller.focused_index();
         self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
         self.scroll_overview_to_top();
-        self.game_settings_modal
-            .update(cx, |m, cx| m.clear_gamepad_focus(cx));
         match card {
             GamepadCardRef::Installed(install_id) => {
                 let (is_installed, is_local_game) = self
@@ -1520,10 +1543,14 @@ impl GamepadShell {
                 }
             }
             GamepadUiEffect::DelegateToEmbeddedSettings(sub_cmd) => {
-                let outcome = self.game_settings_modal.update(cx, |modal, cx| {
-                    modal.handle_gamepad_command_with_outcome(sub_cmd, window, cx)
-                });
-                self.play_sfx(outcome.sfx());
+                if let Some(focus_cmd) = crate::gamepad::to_focus_command(sub_cmd) {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        focus_cmd,
+                        dolphin_components::focus::FocusInputMode::Gamepad,
+                        window,
+                        cx,
+                    );
+                }
             }
             GamepadUiEffect::DelegateToDownloads(sub_cmd) => {
                 let panel = self.global_hud.read(cx).downloads_panel().clone();
@@ -1756,9 +1783,6 @@ impl GamepadShell {
                             self.game_settings_modal.update(cx, |modal, cx| {
                                 modal.set_active_tab(mapped, cx);
                             });
-                        } else {
-                            self.game_settings_modal
-                                .update(cx, |modal, cx| modal.clear_gamepad_focus(cx));
                         }
                         self.detail_focus = DetailFocusZone::Tab(next_tab);
                     }
@@ -1775,22 +1799,42 @@ impl GamepadShell {
                             self.scroll_overview_to_bottom();
                             self.play_sfx(Some(UiSfxKind::Move));
                         }
-                    } else if self
-                        .game_settings_modal
-                        .update(cx, |m, cx| m.focus_first_control(cx))
-                    {
-                        self.detail_focus = DetailFocusZone::EmbeddedTabContent;
-                        self.play_sfx(Some(UiSfxKind::Move));
+                    } else {
+                        let scope = dolphin_components::focus::FocusScopeId::from(
+                            "game_settings_embedded_bridge",
+                        );
+                        let group = dolphin_components::focus::FocusGroupId::from(
+                            crate::popups::game_settings::GAME_SETTINGS_DETAIL_BODY_GROUP,
+                        );
+                        let entered = cx
+                            .global_mut::<dolphin_components::focus::FocusEngine>()
+                            .focus_group(&scope, &group);
+                        if entered {
+                            let _ = cx
+                                .global_mut::<dolphin_components::focus::FocusEngine>()
+                                .set_input_mode(dolphin_components::focus::FocusInputMode::Gamepad);
+                            self.detail_focus = DetailFocusZone::EmbeddedTabContent;
+                            self.play_sfx(Some(UiSfxKind::Move));
+                        }
                     }
                 }
-                GamepadCommand::Confirm
-                    if active_tab != GamepadDetailTab::Overview
-                        && self
-                            .game_settings_modal
-                            .update(cx, |m, cx| m.focus_first_control(cx)) =>
-                {
-                    self.detail_focus = DetailFocusZone::EmbeddedTabContent;
-                    self.play_sfx(Some(UiSfxKind::Confirm));
+                GamepadCommand::Confirm if active_tab != GamepadDetailTab::Overview => {
+                    let scope = dolphin_components::focus::FocusScopeId::from(
+                        "game_settings_embedded_bridge",
+                    );
+                    let group = dolphin_components::focus::FocusGroupId::from(
+                        crate::popups::game_settings::GAME_SETTINGS_DETAIL_BODY_GROUP,
+                    );
+                    if cx
+                        .global_mut::<dolphin_components::focus::FocusEngine>()
+                        .focus_group(&scope, &group)
+                    {
+                        let _ = cx
+                            .global_mut::<dolphin_components::focus::FocusEngine>()
+                            .set_input_mode(dolphin_components::focus::FocusInputMode::Gamepad);
+                        self.detail_focus = DetailFocusZone::EmbeddedTabContent;
+                        self.play_sfx(Some(UiSfxKind::Confirm));
+                    }
                 }
                 _ => {}
             },
@@ -1836,19 +1880,53 @@ impl GamepadShell {
             }
             DetailFocusZone::EmbeddedTabContent => match cmd {
                 GamepadCommand::Navigate(dir) => {
-                    let outcome = self.game_settings_modal.update(cx, |m, cx| {
-                        m.handle_embedded_navigate(dir, window, cx)
-                    });
-                    if outcome == EmbeddedNavOutcome::ExitTop {
-                        self.detail_focus = DetailFocusZone::Tab(active_tab);
-                        self.scroll_overview_to_top();
-                        self.play_sfx(Some(UiSfxKind::Move));
+                    if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                        let scope_id = dolphin_components::focus::FocusScopeId::from(
+                            "game_settings_embedded_bridge",
+                        );
+                        let before = cx
+                            .global::<dolphin_components::focus::FocusEngine>()
+                            .active_node(&scope_id)
+                            .cloned();
+                        let top_is_bridge = cx
+                            .global::<dolphin_components::focus::FocusEngine>()
+                            .top_scope_id()
+                            == Some(&scope_id);
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            focus_cmd,
+                            dolphin_components::focus::FocusInputMode::Gamepad,
+                            window,
+                            cx,
+                        );
+                        let after = cx
+                            .global::<dolphin_components::focus::FocusEngine>()
+                            .active_node(&scope_id)
+                            .cloned();
+                        if dir == Direction::Up && top_is_bridge && before == after {
+                            self.detail_focus = DetailFocusZone::Tab(active_tab);
+                            self.scroll_overview_to_top();
+                            self.play_sfx(Some(UiSfxKind::Move));
+                        }
                     }
                 }
-                GamepadCommand::Confirm | GamepadCommand::ScrollY(_) => {
-                    self.game_settings_modal.update(cx, |m, cx| {
-                        m.handle_gamepad_command(cmd, window, cx);
-                    });
+                GamepadCommand::Confirm => {
+                    if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            focus_cmd,
+                            dolphin_components::focus::FocusInputMode::Gamepad,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                GamepadCommand::ScrollY(delta) => {
+                    let step = cx.tokens().scale.gamepad_scroll_step();
+                    crate::gamepad::scroll_handle_by_gamepad(
+                        &self.overview_scroll,
+                        delta,
+                        step,
+                    );
+                    cx.notify();
                 }
                 _ => {}
             },
@@ -2709,9 +2787,6 @@ impl Render for GamepadShell {
                                         this.game_settings_modal.update(cx, |modal, cx| {
                                             modal.set_active_tab(mapped, cx);
                                         });
-                                    } else {
-                                        this.game_settings_modal
-                                            .update(cx, |modal, cx| modal.clear_gamepad_focus(cx));
                                     }
                                     cx.notify();
                                 });

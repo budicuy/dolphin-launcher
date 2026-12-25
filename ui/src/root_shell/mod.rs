@@ -1184,9 +1184,13 @@ impl RootShell {
         let active_popup = self.navigation.read(cx).popup.clone();
         match active_popup {
             ActivePopup::GameSettings { .. } => {
-                return self
-                    .game_settings_modal
-                    .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
+                if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                    return dolphin_components::focus::FocusEngine::dispatch_command(
+                        focus_cmd, input_mode, window, cx,
+                    )
+                    .handled;
+                }
+                return false;
             }
             ActivePopup::DownloadGame { .. } => {
                 return self

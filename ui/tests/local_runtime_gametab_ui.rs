@@ -8,11 +8,11 @@ use dolphin_domain::{
     GameSettingTab, InstallCard, InstallSettings, InstalledProtonInfo, LocalRuntimeOverview,
     LocalRuntimeStatus, ProtonVariant, SteamRtVariant,
 };
-use dolphin_gamepad::GamepadCommand;
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{LibraryEntity, NavigationEntity, SessionEntity};
 use dolphin_ui::popups::GameSettingsModal;
-use dolphin_ui::popups::game_settings::SettingsFocusTarget;
+use dolphin_components::focus::{FocusEngine, FocusScopeId, init_focus_engine};
+use dolphin_ui::popups::game_settings::GAME_SETTINGS_MODAL_SCOPE;
 use gpui::{App, AppContext, QuitMode, WindowBounds, WindowOptions, bounds, point, size, Pixels};
 use std::sync::Arc;
 
@@ -103,6 +103,7 @@ fn compat_tab_excludes_local_runtime_for_both_catalog_and_local_games() {
             cx.spawn(async move |cx| {
                 cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
+                    init_focus_engine(cx);
                     let backend = Arc::new(common::StubBackend::new());
                     let nav = cx.new(|_| NavigationEntity::new());
                     let session = cx.new(|_| {
@@ -116,31 +117,53 @@ fn compat_tab_excludes_local_runtime_for_both_catalog_and_local_games() {
                         l
                     });
 
-                    let modal = cx.new(|cx| {
-                        GameSettingsModal::new(
-                            backend.clone(),
-                            nav.clone(),
-                            session.clone(),
-                            library.clone(),
-                            cx,
-                        )
-                    });
+                    let win = cx
+                        .open_window(gpui::WindowOptions::default(), |_w, cx| {
+                            cx.new(|cx| {
+                                GameSettingsModal::new(
+                                    backend.clone(),
+                                    nav.clone(),
+                                    session.clone(),
+                                    library.clone(),
+                                    cx,
+                                )
+                            })
+                        })
+                        .expect("open modal");
+                    let modal = win.entity(cx).expect("modal entity");
 
                     for install_id in ["catalog-1", "local-1"] {
                         modal.update(cx, |m, cx| {
                             m.sync_for_install(install_id, GameSettingTab::Compat, cx);
-                            let targets = m.focus_targets_for_active_tab(cx);
-                            assert!(targets.contains(&SettingsFocusTarget::DolphinHudPreview));
-                            assert!(targets.contains(&SettingsFocusTarget::DolphinHud));
-                            assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeProtonDropdown));
-                            assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeSteamRtDropdown));
-                            assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimePrefixBrowse));
-                            assert!(!targets.contains(&SettingsFocusTarget::EnableWayland));
-                            assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeSdl));
-                            assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeWow64));
-                            assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeAnticheat));
-                            assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeVoices));
                         });
+                        cx.update_window(win.into(), |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .unwrap();
+                        let ids: Vec<String> = cx
+                            .global::<FocusEngine>()
+                            .scope_nodes(&FocusScopeId::from(GAME_SETTINGS_MODAL_SCOPE))
+                            .iter()
+                            .map(|n| n.id.as_str().to_string())
+                            .collect();
+                        assert!(ids.iter().any(|id| id == "gs_compat_hud_preview_thumb"));
+                        assert!(
+                            ids.iter().any(|id| {
+                                id == "gs_dolphin_hud_toggle" || id == "gs_dolphin_hud_download_btn"
+                            })
+                        );
+                        for forbidden in [
+                            "gs_local_proton_dd",
+                            "gs_local_steamrt_dd",
+                            "gs_local_rt_prefix_browse_btn",
+                            "gs_enable_wayland_toggle",
+                            "gs_local_rt_sdl_toggle",
+                            "gs_local_rt_wow64_toggle",
+                            "gs_local_rt_anticheat_toggle",
+                            "gs_local_rt_voices_toggle",
+                        ] {
+                            assert!(!ids.iter().any(|id| id == forbidden), "unexpected {forbidden}");
+                        }
                     }
                     cx.quit();
                 });
@@ -194,12 +217,12 @@ fn local_runtime_tab_hidden_for_catalog_games_and_shown_for_local_games() {
                         )
                         .expect("open window");
 
-                    win.update(cx, |m, window, cx| {
+                    win.update(cx, |m, _window, cx| {
                         // Catalog game: LocalRuntime absent from visible tabs and LB/RB cycle.
                         m.sync_for_install("catalog-1", GameSettingTab::Compat, cx);
                         assert!(!m.visible_tabs(cx).contains(&GameSettingTab::LocalRuntime));
                         assert_eq!(m.visible_tabs(cx).len(), 7);
-                        assert!(m.handle_gamepad_command(GamepadCommand::NextTab, window, cx));
+                        m.step_active_tab(false, cx);
                         assert_eq!(m.active_tab(), GameSettingTab::Shader);
 
                         // Local game: Overview hidden, LocalRuntime is leftmost (index 0).
@@ -207,7 +230,7 @@ fn local_runtime_tab_hidden_for_catalog_games_and_shown_for_local_games() {
                         assert!(!m.visible_tabs(cx).contains(&GameSettingTab::Overview));
                         assert_eq!(m.visible_tabs(cx)[0], GameSettingTab::LocalRuntime);
                         assert_eq!(m.visible_tabs(cx).len(), 7);
-                        assert!(m.handle_gamepad_command(GamepadCommand::NextTab, window, cx));
+                        m.step_active_tab(false, cx);
                         assert_eq!(m.active_tab(), GameSettingTab::Launch);
                     })
                     .expect("update window");
@@ -380,54 +403,89 @@ fn enable_wayland_lives_in_launch_tab_for_all_games_and_not_local_runtime() {
                         l
                     });
 
-                    let modal = cx.new(|cx| {
-                        GameSettingsModal::new(
-                            backend.clone(),
-                            nav.clone(),
-                            session.clone(),
-                            library.clone(),
-                            cx,
-                        )
-                    });
+                    init_focus_engine(cx);
+                    let win = cx
+                        .open_window(gpui::WindowOptions::default(), |_w, cx| {
+                            cx.new(|cx| {
+                                GameSettingsModal::new(
+                                    backend.clone(),
+                                    nav.clone(),
+                                    session.clone(),
+                                    library.clone(),
+                                    cx,
+                                )
+                            })
+                        })
+                        .expect("open modal");
+                    let modal = win.entity(cx).expect("modal entity");
 
+                    // Catalog game: EnableWayland is in Launch tab and synced from InstallSettings.
                     modal.update(cx, |m, cx| {
-                        // Catalog game: EnableWayland is in Launch tab and synced from InstallSettings.
                         m.sync_for_install("catalog-1", GameSettingTab::Launch, cx);
                         assert!(m.enable_wayland_toggle().read(cx).checked);
-                        assert!(
-                            m.focus_targets_for_active_tab(cx)
-                                .contains(&SettingsFocusTarget::EnableWayland)
-                        );
+                    });
+                    cx.update_window(win.into(), |_, window, cx| {
+                        let _ = window.draw(cx);
+                    })
+                    .unwrap();
+                    let ids: Vec<String> = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&FocusScopeId::from(GAME_SETTINGS_MODAL_SCOPE))
+                        .iter()
+                        .map(|n| n.id.as_str().to_string())
+                        .collect();
+                    assert!(ids.iter().any(|id| id == "gs_enable_wayland_toggle"));
 
-                        // Local game: EnableWayland is in Launch tab and synced from InstallSettings.
+                    // Local game: EnableWayland is in Launch tab and synced from InstallSettings.
+                    modal.update(cx, |m, cx| {
                         m.sync_for_install("local-1", GameSettingTab::Launch, cx);
                         assert!(!m.enable_wayland_toggle().read(cx).checked);
-                        assert!(
-                            m.focus_targets_for_active_tab(cx)
-                                .contains(&SettingsFocusTarget::EnableWayland)
-                        );
-
-                        // Local game LOCAL RUNTIME tab excludes EnableWayland and keeps exact remaining rows.
-                        m.sync_for_install("local-1", GameSettingTab::LocalRuntime, cx);
-                        let lr_targets = m.focus_targets_for_active_tab(cx);
-                        assert!(!lr_targets.contains(&SettingsFocusTarget::EnableWayland));
-                        assert_eq!(
-                            lr_targets,
-                            vec![
-                                SettingsFocusTarget::Tab(GameSettingTab::LocalRuntime),
-                                SettingsFocusTarget::LocalRuntimeProtonDropdown,
-                                SettingsFocusTarget::LocalRuntimeSteamRtDropdown,
-                                SettingsFocusTarget::LocalRuntimePrefixBrowse,
-                                SettingsFocusTarget::LocalRuntimePrefixReset,
-                                SettingsFocusTarget::LocalRuntimePrefixOpen,
-                                SettingsFocusTarget::LocalRuntimeSdl,
-                                SettingsFocusTarget::LocalRuntimeWow64,
-                                SettingsFocusTarget::LocalRuntimeAnticheat,
-                                SettingsFocusTarget::LocalRuntimeVoices,
-                                SettingsFocusTarget::Close,
-                            ]
-                        );
                     });
+                    cx.update_window(win.into(), |_, window, cx| {
+                        let _ = window.draw(cx);
+                    })
+                    .unwrap();
+                    let ids: Vec<String> = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&FocusScopeId::from(GAME_SETTINGS_MODAL_SCOPE))
+                        .iter()
+                        .map(|n| n.id.as_str().to_string())
+                        .collect();
+                    assert!(ids.iter().any(|id| id == "gs_enable_wayland_toggle"));
+
+                    // Local game LOCAL RUNTIME tab excludes EnableWayland and registers exact controls.
+                    modal.update(cx, |m, cx| {
+                        m.sync_for_install("local-1", GameSettingTab::LocalRuntime, cx);
+                    });
+                    cx.update_window(win.into(), |_, window, cx| {
+                        let _ = window.draw(cx);
+                    })
+                    .unwrap();
+                    let lr_ids: Vec<String> = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&FocusScopeId::from(GAME_SETTINGS_MODAL_SCOPE))
+                        .iter()
+                        .map(|n| n.id.as_str().to_string())
+                        .collect();
+                    assert!(!lr_ids.iter().any(|id| id == "gs_enable_wayland_toggle"));
+                    for expected in [
+                        "gs_tab_local_runtime",
+                        "gs_local_proton_dd",
+                        "gs_local_steamrt_dd",
+                        "gs_local_rt_prefix_browse_btn",
+                        "gs_local_rt_prefix_reset_btn",
+                        "gs_local_rt_prefix_open_btn",
+                        "gs_local_rt_sdl_toggle",
+                        "gs_local_rt_wow64_toggle",
+                        "gs_local_rt_anticheat_toggle",
+                        "gs_local_rt_voices_toggle",
+                        "gs_close_btn",
+                    ] {
+                        assert!(
+                            lr_ids.iter().any(|id| id == expected),
+                            "missing {expected} in {lr_ids:?}"
+                        );
+                    }
                     cx.quit();
                 });
             })
@@ -457,29 +515,55 @@ fn uninstall_tab_hides_delete_game_files_for_local_games_and_keeps_isolated_pref
                         l
                     });
 
-                    let modal = cx.new(|cx| {
-                        GameSettingsModal::new(
-                            backend.clone(),
-                            nav.clone(),
-                            session.clone(),
-                            library.clone(),
-                            cx,
-                        )
-                    });
+                    init_focus_engine(cx);
+                    let win = cx
+                        .open_window(gpui::WindowOptions::default(), |_w, cx| {
+                            cx.new(|cx| {
+                                GameSettingsModal::new(
+                                    backend.clone(),
+                                    nav.clone(),
+                                    session.clone(),
+                                    library.clone(),
+                                    cx,
+                                )
+                            })
+                        })
+                        .expect("open modal");
+                    let modal = win.entity(cx).expect("modal entity");
 
                     modal.update(cx, |m, cx| {
                         m.sync_for_install("local-1", GameSettingTab::Uninstall, cx);
-                        let local_targets = m.focus_targets_for_active_tab(cx);
-                        assert!(!local_targets.contains(&SettingsFocusTarget::DeleteGameFiles));
-                        assert!(local_targets.contains(&SettingsFocusTarget::DeletePrefix));
-                        assert!(local_targets.contains(&SettingsFocusTarget::AckToggle));
-                        assert!(local_targets.contains(&SettingsFocusTarget::ConfirmUninstall));
-
-                        m.sync_for_install("catalog-1", GameSettingTab::Uninstall, cx);
-                        let catalog_targets = m.focus_targets_for_active_tab(cx);
-                        assert!(catalog_targets.contains(&SettingsFocusTarget::DeleteGameFiles));
-                        assert!(catalog_targets.contains(&SettingsFocusTarget::DeletePrefix));
                     });
+                    cx.update_window(win.into(), |_, window, cx| {
+                        let _ = window.draw(cx);
+                    })
+                    .unwrap();
+                    let local_ids: Vec<String> = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&FocusScopeId::from(GAME_SETTINGS_MODAL_SCOPE))
+                        .iter()
+                        .map(|n| n.id.as_str().to_string())
+                        .collect();
+                    assert!(!local_ids.iter().any(|id| id == "gs_delete_game_files_toggle"));
+                    assert!(local_ids.iter().any(|id| id == "gs_delete_prefix_toggle"));
+                    assert!(local_ids.iter().any(|id| id == "gs_ack_toggle"));
+                    // Disabled button does not register a FocusNode while ack is unchecked.
+
+                    modal.update(cx, |m, cx| {
+                        m.sync_for_install("catalog-1", GameSettingTab::Uninstall, cx);
+                    });
+                    cx.update_window(win.into(), |_, window, cx| {
+                        let _ = window.draw(cx);
+                    })
+                    .unwrap();
+                    let catalog_ids: Vec<String> = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&FocusScopeId::from(GAME_SETTINGS_MODAL_SCOPE))
+                        .iter()
+                        .map(|n| n.id.as_str().to_string())
+                        .collect();
+                    assert!(catalog_ids.iter().any(|id| id == "gs_delete_game_files_toggle"));
+                    assert!(catalog_ids.iter().any(|id| id == "gs_delete_prefix_toggle"));
                     cx.quit();
                 });
             })

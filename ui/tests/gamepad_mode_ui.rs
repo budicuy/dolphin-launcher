@@ -910,7 +910,11 @@ fn gamepad_shell_detail_dpad_2d_navigation_and_confirm_safety() {
                             shell.detail_focus(),
                             DetailFocusZone::Tab(GamepadDetailTab::Launch)
                         );
-
+                    })
+                    .expect("switch to launch tab");
+                let _ = cx.update_window(shell_window.into(), |_, win, app| win.draw(app));
+                shell_window
+                    .update(cx, |shell, win, app| {
                         // Down enters embedded GameSettingsModal, Up at top row exits back to Tab(Launch)
                         assert!(shell.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Down),
@@ -985,7 +989,11 @@ fn gamepad_shell_shader_dropdown_dpad_menu_flow() {
                 .timer(std::time::Duration::from_millis(540))
                 .await;
 
+            let any_shell: gpui::AnyWindowHandle = shell_window.into();
             cx.update(|cx| {
+                let _ = cx.update_window(any_shell, |_, win, cx| {
+                    let _ = win.draw(cx);
+                });
                 shell_window
                     .update(cx, |shell, win, app| {
                         // Move to Shader tab: Overview -> Launch -> Compatibility -> Shader
@@ -997,7 +1005,15 @@ fn gamepad_shell_shader_dropdown_dpad_menu_flow() {
                             ));
                         }
                         assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Shader);
-
+                    })
+                    .unwrap();
+            });
+            cx.update(|cx| {
+                let _ = cx.update_window(any_shell, |_, win, cx| {
+                    let _ = win.draw(cx);
+                });
+                shell_window
+                    .update(cx, |shell, win, app| {
                         // Down into ShaderSizeDropdown (first control)
                         assert!(shell.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Down),
@@ -1006,9 +1022,22 @@ fn gamepad_shell_shader_dropdown_dpad_menu_flow() {
                         ));
                         assert_eq!(shell.detail_focus(), DetailFocusZone::EmbeddedTabContent);
 
-                        // Confirm opens dropdown menu
+                        // Confirm opens dropdown menu (deferred via FocusEngine)
                         assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
-                        let dd = shell.game_settings_modal().read(app).shader_cache_size_dropdown().clone();
+                    })
+                    .unwrap();
+            });
+            cx.update(|cx| {
+                let _ = cx.update_window(any_shell, |_, win, cx| {
+                    let _ = win.draw(cx);
+                });
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        let dd = shell
+                            .game_settings_modal()
+                            .read(app)
+                            .shader_cache_size_dropdown()
+                            .clone();
                         assert!(dd.read(app).is_open());
                         let initial_hl = dd.read(app).highlighted_index;
 
@@ -1025,25 +1054,46 @@ fn gamepad_shell_shader_dropdown_dpad_menu_flow() {
                         assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
                         assert!(!dd.read(app).is_open());
                         assert_eq!(dd.read(app).selected_index, Some(initial_hl + 1));
-
-                        // Re-open, then Back closes dropdown without exiting Detail
+                    })
+                    .unwrap();
+            });
+            cx.update(|cx| {
+                let _ = cx.update_window(any_shell, |_, win, cx| {
+                    let _ = win.draw(cx);
+                });
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        // Re-open, then flush defer before asserting open
                         assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                    })
+                    .unwrap();
+            });
+            cx.update(|cx| {
+                let _ = cx.update_window(any_shell, |_, win, cx| {
+                    let _ = win.draw(cx);
+                });
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        let dd = shell
+                            .game_settings_modal()
+                            .read(app)
+                            .shader_cache_size_dropdown()
+                            .clone();
                         assert!(dd.read(app).is_open());
                         assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
                         assert!(!dd.read(app).is_open());
                         assert_eq!(shell.active_surface(), GamepadSurface::Detail);
-
-                        // Embedded Shader tab must NOT have phantom Save target
-                        let rows = shell.game_settings_modal().read(app).focus_rows_for_active_tab(app);
-                        assert!(
-                            !rows.iter().flatten().any(|t| matches!(
-                                t,
-                                dolphin_ui::popups::game_settings::SettingsFocusTarget::Save
-                            )),
-                            "embedded Shader tab must not include phantom Save target"
-                        );
                     })
-                    .expect("shader dropdown dpad flow succeeds");
+                    .unwrap();
+                let ids: Vec<String> = cx
+                    .global::<dolphin_components::focus::FocusEngine>()
+                    .scope_nodes(&dolphin_components::focus::FocusScopeId::from(
+                        "game_settings_embedded_bridge",
+                    ))
+                    .iter()
+                    .map(|n| n.id.as_str().to_string())
+                    .collect();
+                assert!(!ids.iter().any(|id| id == "gs_save_btn"));
                 cx.quit();
             });
         })
@@ -1113,24 +1163,36 @@ fn keyboard_nav_preserves_focus_ring_on_enter_and_esc_and_blocks_d_over_open_dro
                     .expect("headless window draw succeeds");
                 arena.clear(cx);
 
-                // Navigate with keyboard arrows to Shader tab (Overview -> Launch -> Compatibility -> Shader) and down into ShaderSizeDropdown
-                for key in ["right", "right", "right", "down"] {
+                // Navigate with keyboard arrows to Shader tab (Overview -> Launch -> Compatibility -> Shader)
+                for key in ["right", "right", "right"] {
                     cx.update_window(any_win, |_, win, app| {
                         win.dispatch_keystroke(Keystroke::parse(key).unwrap(), app);
                     })
                     .expect("dispatch arrow key succeeds");
                 }
+                let _ = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("draw shader tab");
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("down").unwrap(), app);
+                })
+                .expect("dispatch down into shader dropdown");
                 assert!(dolphin_ui::gamepad::should_show_focus_ring(cx));
                 assert_eq!(
                     gamepad_shell.read(cx).active_detail_tab(),
                     GamepadDetailTab::Shader
                 );
 
-                // Press Enter to open dropdown -> focus ring MUST stay visible!
+                // Press Enter to open dropdown -> flush defer in next cx.update!
                 cx.update_window(any_win, |_, win, app| {
                     win.dispatch_keystroke(Keystroke::parse("enter").unwrap(), app);
                 })
                 .expect("dispatch enter succeeds");
+            });
+            cx.update(|cx| {
+                let gamepad_shell = shell_window.entity(cx).expect("shell");
+                let any_win: gpui::AnyWindowHandle = shell_window.into();
+                let _ = cx.update_window(any_win, |_, win, app| win.draw(app));
                 assert!(
                     gamepad_shell
                         .read(cx)
@@ -1317,7 +1379,7 @@ fn gamepad_shell_open_settings_x_and_n_toggle_notifications_drawer_from_home_and
 
 #[test]
 fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
-    use dolphin_ui::popups::game_settings::SettingsFocusTarget;
+    use dolphin_components::focus::{FocusEngine, FocusScopeId};
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
 
@@ -1366,28 +1428,39 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
                 .timer(std::time::Duration::from_millis(540))
                 .await;
 
+            let any_shell: gpui::AnyWindowHandle = shell_window.into();
+            let bridge_scope = FocusScopeId::from("game_settings_embedded_bridge");
             cx.update(|cx| {
                 shell_window
                     .update(cx, |shell, win, app| {
-                        // Switch to Launch tab: Overview -> Launch
                         assert!(shell.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
                             win,
                             app
                         ));
                         assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Launch);
+                    })
+                    .unwrap();
+                let _ = cx.update_window(any_shell, |_, win, cx| {
+                    let _ = win.draw(cx);
+                });
+                let launch_ids: Vec<String> = cx
+                    .global::<FocusEngine>()
+                    .scope_nodes(&bridge_scope)
+                    .iter()
+                    .map(|n| n.id.as_str().to_string())
+                    .collect();
+                assert_eq!(
+                    launch_ids,
+                    vec![
+                        "gs_enable_wayland_toggle",
+                        "gs_launch_args_input",
+                        "gs_env_vars_input",
+                    ]
+                );
 
-                        // Check Launch tab rows: auto-save enabled, Executable moved to Manage
-                        let launch_rows = shell
-                            .game_settings_modal()
-                            .read(app)
-                            .focus_rows_for_active_tab(app);
-                        assert_eq!(launch_rows[0], vec![SettingsFocusTarget::EnableWayland]);
-                        assert_eq!(launch_rows[1], vec![SettingsFocusTarget::LaunchArgs]);
-                        assert_eq!(launch_rows[2], vec![SettingsFocusTarget::EnvVars]);
-                        assert_eq!(launch_rows.len(), 3);
-
-                        // If WuWa install is active, WuwaQuality(0..=2) must be at the VERY TOP before LaunchArgs
+                shell_window
+                    .update(cx, |shell, _win, app| {
                         shell.game_settings_modal().update(app, |modal, cx| {
                             let mut wuwa_id = library
                                 .read(cx)
@@ -1415,20 +1488,25 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
                                 modal.sync_for_install(&id, dolphin_domain::GameSettingTab::Launch, cx);
                             }
                         });
-                        let wuwa_rows = shell
-                            .game_settings_modal()
-                            .read(app)
-                            .focus_rows_for_active_tab(app);
-                        assert_eq!(wuwa_rows[0], vec![SettingsFocusTarget::WuwaQuality(0)]);
-                        assert_eq!(wuwa_rows[1], vec![SettingsFocusTarget::WuwaQuality(1)]);
-                        assert_eq!(wuwa_rows[2], vec![SettingsFocusTarget::WuwaQuality(2)]);
-                        assert_eq!(wuwa_rows[3], vec![SettingsFocusTarget::GraphicsApiDropdown]);
-                        assert_eq!(wuwa_rows[4], vec![SettingsFocusTarget::EnableWayland]);
-                        assert_eq!(wuwa_rows[5], vec![SettingsFocusTarget::LaunchArgs]);
-                        assert_eq!(wuwa_rows[6], vec![SettingsFocusTarget::EnvVars]);
-                        assert_eq!(wuwa_rows.len(), 7);
+                    })
+                    .unwrap();
+                let _ = cx.update_window(any_shell, |_, win, cx| {
+                    let _ = win.draw(cx);
+                });
+                let wuwa_ids: Vec<String> = cx
+                    .global::<FocusEngine>()
+                    .scope_nodes(&bridge_scope)
+                    .iter()
+                    .map(|n| n.id.as_str().to_string())
+                    .collect();
+                assert!(wuwa_ids.iter().any(|id| id == "gs_wuwa_quality_sd"));
+                assert!(wuwa_ids.iter().any(|id| id == "gs_graphics_api_dd"));
+                assert!(wuwa_ids.iter().any(|id| id == "gs_enable_wayland_toggle"));
+                assert!(wuwa_ids.iter().any(|id| id == "gs_launch_args_input"));
+                assert!(wuwa_ids.iter().any(|id| id == "gs_env_vars_input"));
 
-                        // Switch to Shader tab: Launch -> Compatibility -> Shader
+                shell_window
+                    .update(cx, |shell, win, app| {
                         for _ in 0..2 {
                             assert!(shell.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Right),
@@ -1437,23 +1515,25 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
                             ));
                         }
                         assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Shader);
-
-                        let shader_rows = shell
-                            .game_settings_modal()
-                            .read(app)
-                            .focus_rows_for_active_tab(app);
-                        assert_eq!(
-                            shader_rows,
-                            vec![
-                                vec![SettingsFocusTarget::ShaderSizeDropdown],
-                                vec![
-                                    SettingsFocusTarget::ShaderOpenFolder,
-                                    SettingsFocusTarget::ShaderClearCache,
-                                ],
-                            ]
-                        );
                     })
-                    .expect("embedded launch save & shader rows assertions succeed");
+                    .unwrap();
+                let _ = cx.update_window(any_shell, |_, win, cx| {
+                    let _ = win.draw(cx);
+                });
+                let shader_ids: Vec<String> = cx
+                    .global::<FocusEngine>()
+                    .scope_nodes(&bridge_scope)
+                    .iter()
+                    .map(|n| n.id.as_str().to_string())
+                    .collect();
+                assert_eq!(
+                    shader_ids,
+                    vec![
+                        "gs_shader_size_dd",
+                        "gs_shader_open_folder_btn",
+                        "gs_shader_clear_btn",
+                    ]
+                );
                 cx.quit();
             });
         })

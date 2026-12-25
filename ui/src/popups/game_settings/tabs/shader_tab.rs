@@ -6,8 +6,7 @@ use dolphin_components::LocaleExt;
 use dolphin_domain::RunningState;
 use dolphin_ui_controllers::game_settings::format_shader_cache_size_mb;
 
-use super::super::super::focusable_button;
-use super::super::{GameSettingsModal, SettingsFocusTarget};
+use super::super::GameSettingsModal;
 
 /// Returns the button tone used by the Shader tab's Open Shader Folder action.
 pub(in crate::popups::game_settings) fn shader_open_folder_button_tone() -> ButtonTone {
@@ -18,7 +17,7 @@ impl GameSettingsModal {
     pub fn render_shader_tab(
         &self,
         t: &DesignTokens,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_game_running = !matches!(
@@ -44,44 +43,30 @@ impl GameSettingsModal {
             ("0.0 MB".to_string(), None, false)
         };
 
-        let entity_open = cx.entity().clone();
-        let open_btn = focusable_button(
-            "game_settings_shader_open_folder_btn",
-            &self.shader_open_folder_focus,
-            Button::secondary(cx.tr("game_settings.shader_open_folder"))
-                .size(ButtonSize::Sm)
-                .tone(shader_open_folder_button_tone()),
-            window,
-            cx,
-            move |_window, cx| {
-                entity_open.update(cx, |this, cx| {
-                    this.open_shader_cache_folder(cx);
-                });
-            },
-        );
+        let open_btn = Button::secondary(cx.tr("game_settings.shader_open_folder"))
+            .id("game_settings_shader_open_folder_btn")
+            .focus_id("gs_shader_open_folder_btn")
+            .size(ButtonSize::Sm)
+            .tone(shader_open_folder_button_tone())
+            .on_activate(Self::bind_action(cx, |this, _, cx| {
+                this.open_shader_cache_folder(cx);
+            }));
 
         let clear_disabled = self.ctrl.is_clearing_shader_cache || is_game_running;
-        let entity_clear = cx.entity().clone();
         let clear_label = if self.ctrl.is_clearing_shader_cache {
             cx.tr("game_settings.shader_clearing_ellipsis")
         } else {
             cx.tr("game_settings.shader_clear_btn")
         };
-        let clear_btn = focusable_button(
-            "game_settings_shader_clear_btn",
-            &self.shader_clear_cache_focus,
-            Button::secondary(clear_label)
-                .size(ButtonSize::Sm)
-                .tone(ButtonTone::Danger)
-                .disabled(clear_disabled),
-            window,
-            cx,
-            move |_window, cx| {
-                entity_clear.update(cx, |this, cx| {
-                    this.request_clear_shader_cache(cx);
-                });
-            },
-        );
+        let clear_btn = Button::secondary(clear_label)
+            .id("game_settings_shader_clear_btn")
+            .focus_id("gs_shader_clear_btn")
+            .size(ButtonSize::Sm)
+            .tone(ButtonTone::Danger)
+            .disabled(clear_disabled)
+            .on_activate(Self::bind_action(cx, |this, _, cx| {
+                this.request_clear_shader_cache(cx);
+            }));
 
         div()
             .flex()
@@ -146,47 +131,42 @@ impl GameSettingsModal {
                     )
                     // Shader Cache Size Limit row
                     .child(
-                        self.gamepad_focus_ring(
-                            SettingsFocusTarget::ShaderSizeDropdown,
-                            t,
-                            cx,
-                            div()
-                                .w_full()
-                                .p(t.scale.space_sm())
-                                .rounded(t.radius.md)
-                                .bg(t.colors.bg_surface)
-                                .border_1()
-                                .border_color(t.colors.border_subtle)
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap(t.scale.space_sm())
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(t.scale.space_xs())
-                                        .child(
-                                            div()
-                                                .text_size(t.typography.sm())
-                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(t.colors.text_primary)
-                                                .truncate()
-                                                .child(cx.tr("game_settings.shader_cache_limit")),
-                                        )
-                                        .child(self.shader_size_tooltip.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .w(t.scale.control_height_lg() * 4.5)
-                                        .flex_shrink_0()
-                                        .child(self.shader_cache_size_dropdown.clone()),
-                                ),
-                        ),
+                        div()
+                            .w_full()
+                            .p(t.scale.space_sm())
+                            .rounded(t.radius.md)
+                            .bg(t.colors.bg_surface)
+                            .border_1()
+                            .border_color(t.colors.border_subtle)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(t.scale.space_sm())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.sm())
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(t.colors.text_primary)
+                                            .truncate()
+                                            .child(cx.tr("game_settings.shader_cache_limit")),
+                                    )
+                                    .child(self.shader_size_tooltip.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(t.scale.control_height_lg() * 4.5)
+                                    .flex_shrink_0()
+                                    .child(self.shader_cache_size_dropdown.clone()),
+                            ),
                     )
                     // Current Cache Usage row (with 1-row inline Open Folder + Clear Cache actions)
                     .child(
@@ -224,7 +204,9 @@ impl GameSettingsModal {
                                                     .child(
                                                         div()
                                                             .text_size(t.typography.sm())
-                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .font_weight(
+                                                                gpui::FontWeight::MEDIUM,
+                                                            )
                                                             .text_color(t.colors.text_primary)
                                                             .child(cx.tr("game_settings.shader_current_usage")),
                                                     )
@@ -262,18 +244,8 @@ impl GameSettingsModal {
                                             .flex_row()
                                             .items_center()
                                             .gap(t.scale.space_xs())
-                                            .child(self.gamepad_focus_ring(
-                                                SettingsFocusTarget::ShaderOpenFolder,
-                                                t,
-                                                cx,
-                                                open_btn,
-                                            ))
-                                            .child(self.gamepad_focus_ring(
-                                                SettingsFocusTarget::ShaderClearCache,
-                                                t,
-                                                cx,
-                                                clear_btn,
-                                            )),
+                                            .child(open_btn)
+                                            .child(clear_btn),
                                     ),
                             )
                             .when(is_game_running, |el| {

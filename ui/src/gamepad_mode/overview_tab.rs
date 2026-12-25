@@ -1,6 +1,6 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, div, svg,
 };
 use dolphin_components::LocaleExt;
@@ -225,6 +225,7 @@ pub fn render_overview_tab(
     vm: &OverviewViewModel,
     focused_link_idx: Option<usize>,
     t: &DesignTokens,
+    cx: &App,
 ) -> AnyElement {
     let has_desc = !description.trim().is_empty();
     let desc_text = description.trim().to_string();
@@ -384,14 +385,22 @@ pub fn render_overview_tab(
                             .gap(t.scale.space_md())
                             .children(vm.official_links.iter().enumerate().map(|(idx, link)| {
                                 let url = link.url.clone();
+                                let url_for_activate = link.url.clone();
+                                let node_id = dolphin_components::focus::FocusNodeId::new(format!(
+                                    "gs_overview_link_{idx}"
+                                ));
                                 let icon_color = match link.kind {
                                     OfficialLinkKind::Website => t.colors.text_secondary,
                                     OfficialLinkKind::YouTube => t.colors.danger,
                                     OfficialLinkKind::Discord => t.colors.info,
                                     OfficialLinkKind::Instagram => t.colors.accent_primary,
                                 };
-                                let is_focused = focused_link_idx == Some(idx);
-                                div()
+                                let is_focused = focused_link_idx == Some(idx)
+                                    || dolphin_components::focus::is_node_visually_focused(
+                                        cx,
+                                        &node_id,
+                                    );
+                                let card = div()
                                     .id(("official-link", idx))
                                     .flex_1()
                                     .min_w_0()
@@ -456,7 +465,21 @@ pub fn render_overview_tab(
                                             .path("icons/external-link.svg")
                                             .size(t.scale.icon_sm())
                                             .text_color(t.colors.text_muted),
-                                    )
+                                    );
+                                dolphin_components::focus::FocusNode::new(
+                                    node_id,
+                                    dolphin_components::focus::FocusRole::Action,
+                                    card,
+                                )
+                                .on_activate(move |_, _| {
+                                    if let Some(safe_url) =
+                                        validate_official_link_url(&url_for_activate)
+                                    {
+                                        let _ = std::process::Command::new("xdg-open")
+                                            .arg(safe_url)
+                                            .spawn();
+                                    }
+                                })
                             })),
                     ),
             )

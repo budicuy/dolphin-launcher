@@ -156,12 +156,17 @@ pub fn render_detail_view(
                     props.overview_vm,
                     focused_link_idx,
                     t,
+                    cx,
                 ))
                 .into_any_element()
         } else {
             div()
                 .w_full()
-                .child(props.game_settings_modal.clone())
+                .child(dolphin_components::focus::FocusScope::new(
+                    "game_settings_embedded_bridge",
+                    dolphin_components::focus::ScopeLayer::Base,
+                    props.game_settings_modal.clone(),
+                ))
                 .into_any_element()
         };
 

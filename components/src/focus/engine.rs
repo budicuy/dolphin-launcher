@@ -566,6 +566,20 @@ impl FocusEngine {
         true
     }
 
+    /// Moves focus directly to `node_id` inside `scope_id` without changing `input_mode`.
+    pub fn set_active_node(&mut self, scope_id: &FocusScopeId, node_id: &FocusNodeId) -> bool {
+        let Some(scope) = self.scopes.get_mut(scope_id) else {
+            return false;
+        };
+        let Some(target) = scope.find_node(node_id).cloned() else {
+            return false;
+        };
+        scope.set_active(&target);
+        scope.sticky_x = None;
+        self.pending_scroll = Some((scope_id.clone(), target.id));
+        true
+    }
+
     /// Explicitly marks `node_id` as currently editing text (e.g. after mouse click inside input).
     pub fn enter_text_edit(&mut self, node_id: &FocusNodeId) -> bool {
         for scope in self.scopes.values_mut() {

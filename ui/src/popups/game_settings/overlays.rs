@@ -1,14 +1,18 @@
 //! Confirmation overlay dialogs for `GameSettingsModal`.
 
+use dolphin_components::focus::{FocusScope, ScopeLayer};
+
 use super::*;
 
 fn wrap_confirm_overlay(
     id: impl Into<gpui::ElementId>,
     dialog: gpui::Div,
     pad: bool,
+    default_node: &'static str,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     t: &DesignTokens,
-) -> gpui::Stateful<gpui::Div> {
-    div()
+) -> impl IntoElement {
+    let overlay = div()
         .id(id)
         .absolute()
         .inset_0()
@@ -21,7 +25,11 @@ fn wrap_confirm_overlay(
         .items_center()
         .justify_center()
         .when(pad, |d| d.p(t.scale.space_lg()))
-        .child(dialog)
+        .child(dialog);
+
+    FocusScope::new("gs_confirm_overlay", ScopeLayer::Dialog, overlay)
+        .default_node(default_node)
+        .on_dismiss(on_dismiss)
 }
 
 fn confirm_dialog_card(
@@ -57,22 +65,6 @@ fn confirm_dialog_card(
         .child(actions)
 }
 
-fn focus_ring_button(btn: impl IntoElement, focused: bool, t: &DesignTokens) -> gpui::Div {
-    div()
-        .rounded(t.radius.md)
-        .border_2()
-        .border_color(if focused {
-            t.colors.border_focus
-        } else {
-            t.colors.transparent
-        })
-        .when(focused, |d| {
-            d.bg(t.colors.bg_surface)
-                .shadow(crate::gamepad::focus_glow_shadow(t))
-        })
-        .child(btn)
-}
-
 impl GameSettingsModal {
     /// Appends any active confirmation overlay (prefix relocate, shader clear,
     /// WuWa quality download, or optional pack removal) onto `root`.
@@ -83,8 +75,6 @@ impl GameSettingsModal {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let show_ring = should_show_focus_ring(cx);
-
         if let Some(pending) = self.pending_prefix_relocate.clone() {
             let new_display = if pending.new_dir.trim().is_empty() {
                 let base = &self.session.read(cx).global_settings.default_prefix_dir;
@@ -111,20 +101,22 @@ impl GameSettingsModal {
 
             let cancel_btn = Button::secondary(cx.tr("prefix_relocate.cancel"))
                 .id("prefix_relocate_cancel_btn")
+                .focus_id("prefix_relocate_cancel_btn")
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
                 .disabled(is_moving)
                 .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
                     this.cancel_prefix_relocate(cx);
                 }));
 
             let create_new_btn = Button::secondary(cx.tr("prefix_relocate.create_new"))
                 .id("prefix_relocate_create_new_btn")
+                .focus_id("prefix_relocate_create_new_btn")
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Secondary)
                 .disabled(is_moving)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_activate(Self::bind_action(cx, move |this, _, cx| {
                     this.execute_prefix_relocate(
                         new_dir_create.clone(),
                         dolphin_domain::PrefixRelocateMode::CreateNew,
@@ -138,10 +130,11 @@ impl GameSettingsModal {
                 cx.tr("prefix_relocate.move_existing")
             })
             .id("prefix_relocate_move_existing_btn")
+            .focus_id("prefix_relocate_move_existing_btn")
             .size(ButtonSize::Sm)
             .tone(ButtonTone::Primary)
             .disabled(is_moving)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_activate(Self::bind_action(cx, move |this, _, cx| {
                 this.execute_prefix_relocate(
                     new_dir_move.clone(),
                     dolphin_domain::PrefixRelocateMode::MoveExisting,
@@ -159,15 +152,24 @@ impl GameSettingsModal {
                 .child(move_existing_btn);
 
             let dialog = confirm_dialog_card(cx.tr("prefix_relocate.title"), msg, actions, t);
+            let dismiss = Self::bind_action(cx, |this, _, cx| {
+                if this
+                    .pending_prefix_relocate
+                    .as_ref()
+                    .is_some_and(|p| !p.is_moving)
+                {
+                    this.cancel_prefix_relocate(cx);
+                }
+            });
             root = root.child(wrap_confirm_overlay(
                 "prefix_relocate_confirm_overlay",
                 dialog,
                 false,
+                "prefix_relocate_cancel_btn",
+                dismiss,
                 t,
             ));
-        }
-
-        if self.ctrl.pending_shader_clear {
+        } else if self.ctrl.pending_shader_clear {
             let size_mb = self
                 .ctrl
                 .shader_cache_info
@@ -180,17 +182,21 @@ impl GameSettingsModal {
             );
 
             let cancel_btn = Button::secondary(cx.tr("common.cancel"))
+                .id("gs_confirm_cancel_btn")
+                .focus_id("gs_confirm_cancel_btn")
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
                 .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
                     this.cancel_clear_shader_cache(cx);
                 }));
 
             let confirm_btn = Button::primary(cx.tr("game_settings.shader_clear_btn"))
+                .id("gs_confirm_exec_btn")
+                .focus_id("gs_confirm_exec_btn")
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Danger)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
                     this.confirm_clear_shader_cache(cx);
                 }));
 
@@ -199,16 +205,8 @@ impl GameSettingsModal {
                 .items_center()
                 .justify_end()
                 .gap(t.scale.space_sm())
-                .child(focus_ring_button(
-                    cancel_btn,
-                    show_ring && !self.confirm_overlay_confirm_selected,
-                    t,
-                ))
-                .child(focus_ring_button(
-                    confirm_btn,
-                    show_ring && self.confirm_overlay_confirm_selected,
-                    t,
-                ));
+                .child(cancel_btn)
+                .child(confirm_btn);
 
             let dialog = confirm_dialog_card(
                 cx.tr("game_settings.shader_clear_confirm_title"),
@@ -216,10 +214,15 @@ impl GameSettingsModal {
                 actions,
                 t,
             );
+            let dismiss = Self::bind_action(cx, |this, _, cx| {
+                this.cancel_clear_shader_cache(cx);
+            });
             root = root.child(wrap_confirm_overlay(
                 "shader_clear_confirm_overlay",
                 dialog,
                 true,
+                "gs_confirm_cancel_btn",
+                dismiss,
                 t,
             ));
         } else if let Some(pending_tier) = self.ctrl.pending_quality_download {
@@ -240,17 +243,21 @@ impl GameSettingsModal {
             };
 
             let cancel_btn = Button::secondary(cx.tr("common.cancel"))
+                .id("gs_confirm_cancel_btn")
+                .focus_id("gs_confirm_cancel_btn")
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
                 .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
                     this.cancel_wuwa_quality_download(cx);
                 }));
 
             let confirm_btn = Button::primary(cx.tr("game_settings.quality_confirm_btn"))
+                .id("gs_confirm_exec_btn")
+                .focus_id("gs_confirm_exec_btn")
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Primary)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
                     this.confirm_wuwa_quality_download(cx);
                 }));
 
@@ -259,16 +266,8 @@ impl GameSettingsModal {
                 .items_center()
                 .justify_end()
                 .gap(t.scale.space_sm())
-                .child(focus_ring_button(
-                    cancel_btn,
-                    show_ring && !self.confirm_overlay_confirm_selected,
-                    t,
-                ))
-                .child(focus_ring_button(
-                    confirm_btn,
-                    show_ring && self.confirm_overlay_confirm_selected,
-                    t,
-                ));
+                .child(cancel_btn)
+                .child(confirm_btn);
 
             let dialog = confirm_dialog_card(
                 cx.tf(
@@ -279,27 +278,34 @@ impl GameSettingsModal {
                 actions,
                 t,
             );
+            let dismiss = Self::bind_action(cx, |this, _, cx| {
+                this.cancel_wuwa_quality_download(cx);
+            });
             root = root.child(wrap_confirm_overlay(
                 "wuwa_quality_download_overlay",
                 dialog,
                 true,
+                "gs_confirm_cancel_btn",
+                dismiss,
                 t,
             ));
-        }
-
-        if let Some((_pkg_id, pkg_label)) = self.ctrl.pending_pack_removal.clone() {
+        } else if let Some((_pkg_id, pkg_label)) = self.ctrl.pending_pack_removal.clone() {
             let cancel_btn = Button::secondary(cx.tr("common.cancel"))
+                .id("gs_confirm_cancel_btn")
+                .focus_id("gs_confirm_cancel_btn")
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
                 .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
                     this.cancel_remove_optional_pack(cx);
                 }));
 
             let confirm_btn = Button::secondary(cx.tr("common.remove"))
+                .id("gs_confirm_exec_btn")
+                .focus_id("gs_confirm_exec_btn")
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Danger)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
                     this.confirm_remove_optional_pack(cx);
                 }));
 
@@ -308,16 +314,8 @@ impl GameSettingsModal {
                 .items_center()
                 .justify_end()
                 .gap(t.scale.space_sm())
-                .child(focus_ring_button(
-                    cancel_btn,
-                    show_ring && !self.confirm_overlay_confirm_selected,
-                    t,
-                ))
-                .child(focus_ring_button(
-                    confirm_btn,
-                    show_ring && self.confirm_overlay_confirm_selected,
-                    t,
-                ));
+                .child(cancel_btn)
+                .child(confirm_btn);
 
             let dialog = confirm_dialog_card(
                 cx.tf(
@@ -328,10 +326,15 @@ impl GameSettingsModal {
                 actions,
                 t,
             );
+            let dismiss = Self::bind_action(cx, |this, _, cx| {
+                this.cancel_remove_optional_pack(cx);
+            });
             root = root.child(wrap_confirm_overlay(
                 "optional_pack_remove_overlay",
                 dialog,
                 true,
+                "gs_confirm_cancel_btn",
+                dismiss,
                 t,
             ));
         }
