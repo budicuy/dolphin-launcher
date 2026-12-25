@@ -5,53 +5,60 @@ use super::*;
 impl SettingsPanel {
     pub(super) fn render_updates_category(&self, t: &DesignTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let app_update = self.session.read(cx).app_update.clone();
-        let op_active = Self::app_update_operation_active(&app_update);
+        let (is_checking, check_disabled) = self.app_update_check_state(&app_update);
         let install_enabled = Self::app_update_install_enabled(&app_update);
         let active_channel = self.state.update_channel();
 
-        let (badge_text, badge_color): (SharedString, _) = match &app_update.operation {
-            AppUpdateOperationState::Checking => {
-                (cx.tr("common.checking").into(), t.colors.accent_primary)
-            }
-            AppUpdateOperationState::Downloading {
-                bytes_downloaded,
-                total_bytes,
-                ..
-            } => {
-                let label = if *total_bytes > 0 {
-                    let pct = ((*bytes_downloaded as f64 / *total_bytes as f64) * 100.0)
-                        .clamp(0.0, 100.0)
-                        .round() as u8;
-                    cx.tf("common.downloading_pct", &[("pct", &pct.to_string())])
-                } else {
-                    cx.tr("common.downloading").to_string()
-                };
-                (label.into(), t.colors.accent_primary)
-            }
-            AppUpdateOperationState::Verifying => {
-                (cx.tr("common.verifying").into(), t.colors.accent_primary)
-            }
-            AppUpdateOperationState::Applying { .. } => {
-                (cx.tr("settings.updates_applying").into(), t.colors.accent_primary)
-            }
-            AppUpdateOperationState::ReadyToRestart => (
-                cx.tr("settings.updates_ready_to_restart").into(),
-                t.colors.success,
-            ),
-            AppUpdateOperationState::Failed(_) => (cx.tr("common.failed").into(), t.colors.danger),
-            AppUpdateOperationState::Idle => {
-                if !app_update.managed_install {
-                    (
-                        cx.tr("settings.updates_managed_externally").into(),
-                        t.colors.warning,
-                    )
-                } else if app_update.update_available {
-                    (
-                        cx.tr("common.update_available").into(),
-                        t.colors.accent_primary,
-                    )
-                } else {
-                    (cx.tr("common.up_to_date").into(), t.colors.success)
+        let (badge_text, badge_color): (SharedString, _) = if is_checking {
+            (cx.tr("common.checking").into(), t.colors.accent_primary)
+        } else {
+            match &app_update.operation {
+                AppUpdateOperationState::Checking => {
+                    (cx.tr("common.checking").into(), t.colors.accent_primary)
+                }
+                AppUpdateOperationState::Downloading {
+                    bytes_downloaded,
+                    total_bytes,
+                    ..
+                } => {
+                    let label = if *total_bytes > 0 {
+                        let pct = ((*bytes_downloaded as f64 / *total_bytes as f64) * 100.0)
+                            .clamp(0.0, 100.0)
+                            .round() as u8;
+                        cx.tf("common.downloading_pct", &[("pct", &pct.to_string())])
+                    } else {
+                        cx.tr("common.downloading").to_string()
+                    };
+                    (label.into(), t.colors.accent_primary)
+                }
+                AppUpdateOperationState::Verifying => {
+                    (cx.tr("common.verifying").into(), t.colors.accent_primary)
+                }
+                AppUpdateOperationState::Applying { .. } => (
+                    cx.tr("settings.updates_applying").into(),
+                    t.colors.accent_primary,
+                ),
+                AppUpdateOperationState::ReadyToRestart => (
+                    cx.tr("settings.updates_ready_to_restart").into(),
+                    t.colors.success,
+                ),
+                AppUpdateOperationState::Failed(_) => {
+                    (cx.tr("common.failed").into(), t.colors.danger)
+                }
+                AppUpdateOperationState::Idle => {
+                    if !app_update.managed_install {
+                        (
+                            cx.tr("settings.updates_managed_externally").into(),
+                            t.colors.warning,
+                        )
+                    } else if app_update.update_available {
+                        (
+                            cx.tr("common.update_available").into(),
+                            t.colors.accent_primary,
+                        )
+                    } else {
+                        (cx.tr("common.up_to_date").into(), t.colors.success)
+                    }
                 }
             }
         };
@@ -322,16 +329,20 @@ impl SettingsPanel {
                     .child(cx.tr("settings.updates_check_for_updates")),
             )
             .child(
-                Button::new(cx.tr("home.check_update"))
+                Button::new(cx.tr(check_update_button_label_key(is_checking)))
                     .id("gp_set_app_check_btn")
                     .tone(ButtonTone::Secondary)
                     .size(ButtonSize::Sm)
-                    .disabled(op_active)
+                    .disabled(check_disabled)
                     .icon(
                         svg()
                             .path("icons/refresh.svg")
                             .size(t.scale.icon_sm())
-                            .text_color(t.colors.text_primary),
+                            .text_color(if check_disabled {
+                                t.colors.text_muted
+                            } else {
+                                t.colors.text_primary
+                            }),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.check_app_update(cx);

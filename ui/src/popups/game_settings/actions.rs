@@ -1336,8 +1336,14 @@ impl GameSettingsModal {
                     SettingsFocusTarget::ExecutableText,
                     SettingsFocusTarget::ExecutableBrowse,
                 ]);
-                rows.push(vec![SettingsFocusTarget::OpenInstallDir]);
-                rows.push(vec![SettingsFocusTarget::OpenPrefixDir]);
+                rows.push(vec![
+                    SettingsFocusTarget::ChangeInstallDir,
+                    SettingsFocusTarget::OpenInstallDir,
+                ]);
+                rows.push(vec![
+                    SettingsFocusTarget::ChangePrefixDir,
+                    SettingsFocusTarget::OpenPrefixDir,
+                ]);
             }
             GameSettingTab::Appearance => {
                 rows.push(vec![SettingsFocusTarget::AppearanceDisplayName]);
@@ -1480,6 +1486,7 @@ impl GameSettingsModal {
                 self.pending_scroll_to_focus = true;
                 self.ensure_focused_visible(next, cx);
                 self.sync_executable_path_focus_rings(cx);
+                crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Focus);
                 cx.notify();
                 EmbeddedNavOutcome::Handled
             }
@@ -1522,8 +1529,11 @@ impl GameSettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.handle_gamepad_command_with_outcome(cmd, window, cx)
-            .is_handled()
+        let outcome = self.handle_gamepad_command_with_outcome(cmd, window, cx);
+        if let Some(sfx) = outcome.sfx() {
+            crate::play_ui_sfx(cx, sfx);
+        }
+        outcome.is_handled()
     }
 
     pub fn handle_gamepad_command_with_outcome(
@@ -1770,7 +1780,7 @@ impl GameSettingsModal {
                     .or(Some(SettingsFocusTarget::Tab(next_tab)));
                 self.focus_handle.focus(window, cx);
                 cx.notify();
-                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::MenuOpen)
+                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Move)
             }
             GamepadCommand::Navigate(_) | GamepadCommand::Confirm if self.edit_state.is_editing() => {
                 crate::PanelNavOutcome::ConsumedSilent
@@ -1804,7 +1814,7 @@ impl GameSettingsModal {
                         .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
                     self.gamepad_focus = Some(SettingsFocusTarget::Tab(next_tab));
                     cx.notify();
-                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::MenuOpen);
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Move);
                 }
                 let rows = self.focus_rows_for_active_tab(cx);
                 if rows.is_empty() {
@@ -1835,8 +1845,13 @@ impl GameSettingsModal {
                     .or_else(|| targets.first().copied());
                 if let Some(target) = target {
                     self.gamepad_focus = Some(target);
+                    let emits_own_sfx = self.target_emits_own_sfx(target, cx);
                     self.activate_gamepad_target(target, window, cx);
-                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Confirm)
+                    if emits_own_sfx {
+                        crate::PanelNavOutcome::ConsumedSilent
+                    } else {
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Confirm)
+                    }
                 } else {
                     crate::PanelNavOutcome::ConsumedSilent
                 }
@@ -1874,6 +1889,28 @@ impl GameSettingsModal {
                 crate::PanelNavOutcome::ConsumedSilent
             }
             _ => crate::PanelNavOutcome::Ignored,
+        }
+    }
+
+    /// Returns `true` when activating `target` already plays its own toggle sound cue.
+    pub(super) fn target_emits_own_sfx(&self, target: SettingsFocusTarget, cx: &App) -> bool {
+        match target {
+            SettingsFocusTarget::DolphinHud => {
+                self.session.read(cx).dolphin_hud.health == dolphin_domain::DolphinHudHealth::Healthy
+            }
+            SettingsFocusTarget::Mangohud
+            | SettingsFocusTarget::Gamemode
+            | SettingsFocusTarget::Gamescope
+            | SettingsFocusTarget::DeleteGameFiles
+            | SettingsFocusTarget::DeletePrefix
+            | SettingsFocusTarget::AckToggle
+            | SettingsFocusTarget::SkipOfficialLauncher
+            | SettingsFocusTarget::EnableWayland
+            | SettingsFocusTarget::LocalRuntimeSdl
+            | SettingsFocusTarget::LocalRuntimeWow64
+            | SettingsFocusTarget::LocalRuntimeAnticheat
+            | SettingsFocusTarget::LocalRuntimeVoices => true,
+            _ => false,
         }
     }
 
@@ -2056,6 +2093,10 @@ impl GameSettingsModal {
                     self.request_remove_optional_pack(&pkg_id, &label, cx);
                 }
             }
+            SettingsFocusTarget::ChangeInstallDir => {
+                self.browse_install_dir(cx);
+                self.restore_modal_focus(window, cx);
+            }
             SettingsFocusTarget::OpenInstallDir => {
                 let install_path = self
                     .library
@@ -2067,6 +2108,10 @@ impl GameSettingsModal {
                 if !install_path.is_empty() {
                     self.open_directory(install_path, cx);
                 }
+            }
+            SettingsFocusTarget::ChangePrefixDir => {
+                self.browse_catalog_prefix_dir(cx);
+                self.restore_modal_focus(window, cx);
             }
             SettingsFocusTarget::OpenPrefixDir => {
                 let prefix_path = self.game_prefix_data_dir(cx);

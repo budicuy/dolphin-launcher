@@ -739,3 +739,12 @@ impl SettingsPanel {
         Self::inline_banner_shell(id, border_accent, border_accent, warning_msg, actions, t)
     }
 }
+
+/// Returns the localized label key for a manual Check Update button.
+pub(super) fn check_update_button_label_key(is_checking: bool) -> &'static str {
+    if is_checking {
+        "common.checking_ellipsis"
+    } else {
+        "home.check_update"
+    }
+}

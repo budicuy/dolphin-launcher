@@ -413,6 +413,21 @@ pub fn render_check_update_button(
     )
 }
 
+/// Resolves the icon color for Check Update buttons so active checks stand out from disabled states.
+pub(crate) fn check_update_icon_color(
+    is_checking: bool,
+    disabled: bool,
+    t: &DesignTokens,
+) -> gpui::Hsla {
+    if is_checking {
+        t.colors.accent_primary
+    } else if disabled {
+        t.colors.text_muted
+    } else {
+        t.colors.text_primary
+    }
+}
+
 /// Renders the shared Check Update button localized for `locale`.
 pub fn render_check_update_button_with_locale(
     id: &'static str,
@@ -423,6 +438,7 @@ pub fn render_check_update_button_with_locale(
     locale: AppLocale,
     t: &DesignTokens,
 ) -> AnyElement {
+    let icon_color = check_update_icon_color(is_checking, disabled, t);
     match variant {
         CheckUpdateButtonVariant::ClassicIconOnly => div()
             .id(id)
@@ -430,19 +446,23 @@ pub fn render_check_update_button_with_locale(
             .flex()
             .items_center()
             .justify_center()
-            .bg(t.colors.bg_surface_elevated)
+            .bg(if is_checking {
+                t.colors.accent_soft
+            } else {
+                t.colors.bg_surface_elevated
+            })
             .border_1()
-            .border_color(t.colors.border_subtle)
+            .border_color(if is_checking {
+                t.colors.accent_primary
+            } else {
+                t.colors.border_subtle
+            })
             .rounded(t.radius.md)
             .child(
                 svg()
                     .path("icons/refresh.svg")
                     .size(t.scale.icon_md())
-                    .text_color(if disabled {
-                        t.colors.text_muted
-                    } else {
-                        t.colors.text_primary
-                    }),
+                    .text_color(icon_color),
             )
             .when(disabled, |d| d.cursor_default())
             .when(!disabled, |d| {
@@ -472,11 +492,13 @@ pub fn render_check_update_button_with_locale(
                 .border_2()
                 .border_color(if focused {
                     t.colors.border_focus
+                } else if is_checking {
+                    t.colors.accent_primary
                 } else {
                     t.colors.border_subtle
                 })
                 .when(focused, |d| d.shadow(crate::gamepad::focus_glow_shadow(t)))
-                .when(disabled, |d| d.opacity(0.55))
+                .when(disabled && !is_checking, |d| d.opacity(0.55))
                 .when(!disabled && interactive, |d| {
                     d.cursor_pointer()
                         .hover(|s| {
@@ -493,13 +515,17 @@ pub fn render_check_update_button_with_locale(
                     svg()
                         .path("icons/refresh.svg")
                         .size(t.scale.icon_sm())
-                        .text_color(t.colors.text_primary),
+                        .text_color(icon_color),
                 )
                 .child(
                     div()
                         .text_size(t.typography.body())
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_primary)
+                        .text_color(if disabled && !is_checking {
+                            t.colors.text_muted
+                        } else {
+                            t.colors.text_primary
+                        })
                         .child(check_label),
                 )
                 .into_any_element()
@@ -751,6 +777,23 @@ mod tests {
             },
             |_, _| {},
             &t,
+        );
+    }
+
+    #[test]
+    fn check_update_icon_color_distinguishes_checking_from_disabled() {
+        let t = DesignTokens::default();
+        assert_eq!(
+            check_update_icon_color(true, true, &t),
+            t.colors.accent_primary
+        );
+        assert_eq!(
+            check_update_icon_color(false, true, &t),
+            t.colors.text_muted
+        );
+        assert_eq!(
+            check_update_icon_color(false, false, &t),
+            t.colors.text_primary
         );
     }
 }

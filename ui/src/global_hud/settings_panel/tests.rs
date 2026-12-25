@@ -69,6 +69,13 @@
     pub(super) struct MockSettingsBackend {
         patches: Mutex<Vec<GlobalSettingsPatch>>,
         check_app_update_calls: Mutex<usize>,
+        check_proton_update_calls: Mutex<usize>,
+        check_hud_update_calls: Mutex<usize>,
+        check_xxmi_updates_calls: Mutex<usize>,
+        check_app_update_gate: Mutex<Option<async_channel::Receiver<()>>>,
+        check_proton_update_gate: Mutex<Option<async_channel::Receiver<()>>>,
+        check_hud_update_gate: Mutex<Option<async_channel::Receiver<()>>>,
+        check_xxmi_updates_gate: Mutex<Option<async_channel::Receiver<()>>>,
         install_app_update_calls: Mutex<usize>,
         request_restart_calls: Mutex<usize>,
         check_app_update_result: Mutex<Result<AppUpdateStatus, BackendError>>,
@@ -89,6 +96,13 @@
             Self {
                 patches: Mutex::new(Vec::new()),
                 check_app_update_calls: Mutex::new(0),
+                check_proton_update_calls: Mutex::new(0),
+                check_hud_update_calls: Mutex::new(0),
+                check_xxmi_updates_calls: Mutex::new(0),
+                check_app_update_gate: Mutex::new(None),
+                check_proton_update_gate: Mutex::new(None),
+                check_hud_update_gate: Mutex::new(None),
+                check_xxmi_updates_gate: Mutex::new(None),
                 install_app_update_calls: Mutex::new(0),
                 request_restart_calls: Mutex::new(0),
                 check_app_update_result: Mutex::new(Ok(AppUpdateStatus::default())),
@@ -301,7 +315,59 @@
             ready(Ok(ShaderCacheInfo::default()))
         }
         fn check_proton_update(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
-            ready(Ok(NativeProtonStatus::default()))
+            *self
+                .check_proton_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            let gate = self
+                .check_proton_update_gate
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            Box::pin(async move {
+                if let Some(rx) = gate {
+                    let _ = rx.recv().await;
+                }
+                Ok(NativeProtonStatus::default())
+            })
+        }
+        fn check_dolphin_hud_update(
+            &self,
+        ) -> BackendFuture<Result<DolphinHudStatus, BackendError>> {
+            *self
+                .check_hud_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            let gate = self
+                .check_hud_update_gate
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            Box::pin(async move {
+                if let Some(rx) = gate {
+                    let _ = rx.recv().await;
+                }
+                Ok(DolphinHudStatus::default())
+            })
+        }
+        fn check_xxmi_updates(
+            &self,
+        ) -> BackendFuture<Result<dolphin_domain::XxmiOverview, BackendError>> {
+            *self
+                .check_xxmi_updates_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            let gate = self
+                .check_xxmi_updates_gate
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            Box::pin(async move {
+                if let Some(rx) = gate {
+                    let _ = rx.recv().await;
+                }
+                Ok(dolphin_domain::XxmiOverview::default())
+            })
         }
         fn install_or_update_proton(
             &self,
@@ -321,7 +387,17 @@
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone();
-            ready(res)
+            let gate = self
+                .check_app_update_gate
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            Box::pin(async move {
+                if let Some(rx) = gate {
+                    let _ = rx.recv().await;
+                }
+                res
+            })
         }
         fn install_app_update(&self) -> BackendFuture<Result<AppUpdateStatus, BackendError>> {
             *self
@@ -3136,4 +3212,155 @@ fn storage_row_menu_actions_defer_without_reentrant_panic() {
         })
         .detach();
     });
+}
+
+#[test]
+fn check_update_rows_stay_visible_and_show_optimistic_checking_state() {
+    let (app_tx, app_rx) = async_channel::bounded(1);
+    let (proton_tx, proton_rx) = async_channel::bounded(1);
+    let (hud_tx, hud_rx) = async_channel::bounded(1);
+    let (xxmi_tx, xxmi_rx) = async_channel::bounded(1);
+    let backend = Arc::new(MockSettingsBackend::new());
+    *backend.check_app_update_gate.lock().unwrap() = Some(app_rx);
+    *backend.check_app_update_result.lock().unwrap() =
+        Err(BackendError::Network("simulated failure".into()));
+    *backend.check_proton_update_gate.lock().unwrap() = Some(proton_rx);
+    *backend.check_hud_update_gate.lock().unwrap() = Some(hud_rx);
+    *backend.check_xxmi_updates_gate.lock().unwrap() = Some(xxmi_rx);
+    let backend_dyn: Arc<dyn LauncherBackend> = backend.clone();
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let (win, session) =
+                cx.update(|cx| open_test_panel(cx, backend_dyn, Vec::new(), Vec::new()));
+
+            cx.update(|cx| {
+                assert_eq!(
+                    helpers::check_update_button_label_key(false),
+                    "home.check_update"
+                );
+                assert_eq!(
+                    helpers::check_update_button_label_key(true),
+                    "common.checking_ellipsis"
+                );
+
+                // Even when backend reports Checking, Proton/HUD/Updates rows stay visible.
+                session.update(cx, |s, _| {
+                    s.app_update.operation = AppUpdateOperationState::Checking;
+                    s.native_proton.operation = ProtonOperationState::Checking;
+                    s.dolphin_hud.operation = DolphinHudOperationState::Checking;
+                });
+                win.update(cx, |panel, _, cx| {
+                    panel.select_category(SettingsCategory::Updates, cx);
+                    assert!(panel.focus_rows(cx).contains(&SettingsRow::CheckForUpdates));
+                    panel.select_category(SettingsCategory::Proton, cx);
+                    assert!(panel.focus_rows(cx).contains(&SettingsRow::ProtonCheckUpdate));
+                    panel.select_category(SettingsCategory::DolphinHud, cx);
+                    assert!(panel.focus_rows(cx).contains(&SettingsRow::HudCheckUpdate));
+                })
+                .unwrap();
+
+                // Reset backend state to Idle so optimistic UI flags are tested independently.
+                session.update(cx, |s, _| {
+                    s.app_update.operation = AppUpdateOperationState::Idle;
+                    s.native_proton.operation = ProtonOperationState::Idle;
+                    s.dolphin_hud.operation = DolphinHudOperationState::Idle;
+                });
+
+                win.update(cx, |panel, _, cx| {
+                    assert_eq!(
+                        panel.app_update_check_state(&session.read(cx).app_update),
+                        (false, false)
+                    );
+                    assert_eq!(
+                        panel.proton_check_state(&session.read(cx).native_proton),
+                        (false, false)
+                    );
+                    assert_eq!(
+                        panel.hud_check_state(&session.read(cx).dolphin_hud),
+                        (false, false)
+                    );
+                    assert_eq!(
+                        panel.xxmi_check_state(&session.read(cx).xxmi),
+                        (false, false)
+                    );
+
+                    panel.check_app_update(cx);
+                    panel.check_app_update(cx);
+                    panel.check_proton_update(cx);
+                    panel.check_proton_update(cx);
+                    panel.check_dolphin_hud_update(cx);
+                    panel.check_dolphin_hud_update(cx);
+                    panel.check_xxmi_updates(cx);
+                    panel.check_xxmi_updates(cx);
+
+                    assert_eq!(
+                        panel.app_update_check_state(&session.read(cx).app_update),
+                        (true, true)
+                    );
+                    assert_eq!(
+                        panel.proton_check_state(&session.read(cx).native_proton),
+                        (true, true)
+                    );
+                    assert_eq!(
+                        panel.hud_check_state(&session.read(cx).dolphin_hud),
+                        (true, true)
+                    );
+                    assert_eq!(
+                        panel.xxmi_check_state(&session.read(cx).xxmi),
+                        (true, true)
+                    );
+                })
+                .unwrap();
+            });
+
+            let _ = app_tx.send(()).await;
+            let _ = proton_tx.send(()).await;
+            let _ = hud_tx.send(()).await;
+            let _ = xxmi_tx.send(()).await;
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(30))
+                .await;
+
+            cx.update(|cx| {
+                assert_eq!(backend.check_app_update_count(), 1);
+                assert_eq!(*backend.check_proton_update_calls.lock().unwrap(), 1);
+                assert_eq!(*backend.check_hud_update_calls.lock().unwrap(), 1);
+                assert_eq!(*backend.check_xxmi_updates_calls.lock().unwrap(), 1);
+                win.update(cx, |panel, _, cx| {
+                    assert_eq!(
+                        panel.app_update_check_state(&session.read(cx).app_update),
+                        (false, false)
+                    );
+                    assert_eq!(
+                        panel.proton_check_state(&session.read(cx).native_proton),
+                        (false, false)
+                    );
+                    assert_eq!(
+                        panel.hud_check_state(&session.read(cx).dolphin_hud),
+                        (false, false)
+                    );
+                    assert_eq!(
+                        panel.xxmi_check_state(&session.read(cx).xxmi),
+                        (false, false)
+                    );
+                })
+                .unwrap();
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn settings_rail_click_sfx_uses_focus_when_switching_category() {
+    assert_eq!(
+        SettingsPanel::rail_click_sfx(SettingsCategory::General, SettingsCategory::Storage),
+        Some(dolphin_ui_sfx::UiSfxKind::Focus)
+    );
+    assert_eq!(
+        SettingsPanel::rail_click_sfx(SettingsCategory::Storage, SettingsCategory::Storage),
+        None
+    );
 }

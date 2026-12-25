@@ -429,7 +429,10 @@ impl GameSettingsModal {
                                     .items_center()
                                     .gap(t.scale.space_xs())
                                     .flex_shrink_0()
-                                    .child(
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::ChangeInstallDir,
+                                        t,
+                                        cx,
                                         Button::secondary(cx.tr("settings.storage_change"))
                                             .id("gs_change_install_dir_btn")
                                             .size(ButtonSize::Sm)
@@ -438,7 +441,7 @@ impl GameSettingsModal {
                                                 this.browse_install_dir(cx);
                                                 this.restore_modal_focus(window, cx);
                                             })),
-                                    )
+                                    ))
                                     .child(self.gamepad_focus_ring(
                                         SettingsFocusTarget::OpenInstallDir,
                                         t,
@@ -507,7 +510,10 @@ impl GameSettingsModal {
                                     .items_center()
                                     .gap(t.scale.space_xs())
                                     .flex_shrink_0()
-                                    .child(
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::ChangePrefixDir,
+                                        t,
+                                        cx,
                                         Button::secondary(cx.tr("settings.storage_change"))
                                             .id("gs_catalog_prefix_browse_btn")
                                             .size(ButtonSize::Sm)
@@ -516,7 +522,7 @@ impl GameSettingsModal {
                                                 this.browse_catalog_prefix_dir(cx);
                                                 this.restore_modal_focus(window, cx);
                                             })),
-                                    )
+                                    ))
                                     .child(self.gamepad_focus_ring(
                                         SettingsFocusTarget::OpenPrefixDir,
                                         t,

@@ -84,7 +84,9 @@ pub enum SettingsFocusTarget {
     PackInstall(usize),
     PackRepair(usize),
     PackRemove(usize),
+    ChangeInstallDir,
     OpenInstallDir,
+    ChangePrefixDir,
     OpenPrefixDir,
     // Appearance tab
     AppearanceDisplayName,
@@ -1318,8 +1320,8 @@ impl Render for GameSettingsModal {
                     t.colors.text_muted
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.ctrl.active_tab != tab {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                    if let Some(sfx) = Self::tab_click_sfx(this.ctrl.active_tab, tab) {
+                        crate::play_ui_sfx(cx, sfx);
                     }
                     this.flush_auto_save(cx);
                     this.ctrl.select_tab(tab);
@@ -1352,8 +1354,8 @@ impl Render for GameSettingsModal {
                 })
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "enter" || event.keystroke.key == "space" {
-                        if this.ctrl.active_tab != tab {
-                            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                        if let Some(sfx) = Self::tab_click_sfx(this.ctrl.active_tab, tab) {
+                            crate::play_ui_sfx(cx, sfx);
                         }
                         this.ctrl.select_tab(tab);
                         if tab == GameSettingTab::Shader {
@@ -1362,7 +1364,7 @@ impl Render for GameSettingsModal {
                         cx.notify();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "right" {
-                        crate::play_ui_sfx(cx, UiSfxKind::Focus);
+                        crate::play_ui_sfx(cx, UiSfxKind::Move);
                         let is_local = this.is_active_local_game(cx);
                         let tabs = game_setting_tabs_for(is_local);
                         let next_tab = this.ctrl.step_tab_for(false, is_local);
@@ -1378,7 +1380,7 @@ impl Render for GameSettingsModal {
                         cx.notify();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "left" {
-                        crate::play_ui_sfx(cx, UiSfxKind::Focus);
+                        crate::play_ui_sfx(cx, UiSfxKind::Move);
                         let is_local = this.is_active_local_game(cx);
                         let tabs = game_setting_tabs_for(is_local);
                         let prev_tab = this.ctrl.step_tab_for(true, is_local);
@@ -1572,7 +1574,6 @@ impl Render for GameSettingsModal {
                     }
                     match key {
                         "escape" => {
-                            crate::play_ui_sfx(cx, UiSfxKind::Back);
                             this.handle_gamepad_command(GamepadCommand::Back, window, cx);
                             cx.stop_propagation();
                         }
@@ -1917,6 +1918,14 @@ impl GameSettingsModal {
             || ctrl.pending_pack_removal.is_some()
     }
 
+    /// Returns the navigation SFX played when switching Game Settings tabs.
+    pub(super) fn tab_click_sfx(
+        active: GameSettingTab,
+        clicked: GameSettingTab,
+    ) -> Option<UiSfxKind> {
+        (active != clicked).then_some(UiSfxKind::Move)
+    }
+
     #[cfg(test)]
     pub(crate) fn compute_focus_targets(
         ctrl: &GameSettingsController,
@@ -1975,7 +1984,9 @@ impl GameSettingsModal {
                 }
                 targets.push(SettingsFocusTarget::ExecutableText);
                 targets.push(SettingsFocusTarget::ExecutableBrowse);
+                targets.push(SettingsFocusTarget::ChangeInstallDir);
                 targets.push(SettingsFocusTarget::OpenInstallDir);
+                targets.push(SettingsFocusTarget::ChangePrefixDir);
                 targets.push(SettingsFocusTarget::OpenPrefixDir);
             }
             GameSettingTab::Appearance => {

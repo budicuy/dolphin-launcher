@@ -674,3 +674,84 @@
             .detach();
         });
     }
+
+    #[test]
+    fn manage_change_buttons_shader_tone_and_tab_sfx_parity() {
+        let ctrl = GameSettingsController {
+            active_tab: GameSettingTab::Manage,
+            ..Default::default()
+        };
+        let targets = GameSettingsModal::compute_focus_targets(&ctrl, true, false);
+        assert!(targets.contains(&SettingsFocusTarget::ChangeInstallDir));
+        assert!(targets.contains(&SettingsFocusTarget::ChangePrefixDir));
+        assert_eq!(
+            super::tabs::shader_tab::shader_open_folder_button_tone(),
+            dolphin_components::button::ButtonTone::Secondary
+        );
+        assert_eq!(
+            GameSettingsModal::tab_click_sfx(GameSettingTab::Overview, GameSettingTab::Launch),
+            Some(dolphin_ui_sfx::UiSfxKind::Move)
+        );
+        assert_eq!(
+            GameSettingsModal::tab_click_sfx(GameSettingTab::Launch, GameSettingTab::Launch),
+            None
+        );
+
+        gpui_platform::headless().run(|cx| {
+            cx.spawn(async move |cx| {
+                let (window, _nav, _session, _mock) = cx.update(open_test_modal);
+
+                cx.update(|cx| {
+                    window
+                        .update(cx, |modal, win, cx| {
+                            modal.set_embedded_mode(true, cx);
+                            modal.sync_for_install("inst-1", GameSettingTab::Manage, cx);
+                            let rows = modal.focus_rows_for_active_tab(cx);
+                            assert!(rows.contains(&vec![
+                                SettingsFocusTarget::ChangeInstallDir,
+                                SettingsFocusTarget::OpenInstallDir,
+                            ]));
+                            assert!(rows.contains(&vec![
+                                SettingsFocusTarget::ChangePrefixDir,
+                                SettingsFocusTarget::OpenPrefixDir,
+                            ]));
+
+                            modal.set_embedded_mode(false, cx);
+                            modal.sync_for_install("inst-1", GameSettingTab::Overview, cx);
+                            modal.gamepad_focus =
+                                Some(SettingsFocusTarget::Tab(GameSettingTab::Overview));
+                            let right_outcome = modal.handle_gamepad_command_with_outcome(
+                                GamepadCommand::Navigate(Direction::Right),
+                                win,
+                                cx,
+                            );
+                            assert_eq!(
+                                right_outcome,
+                                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Move)
+                            );
+
+                            let next_outcome = modal.handle_gamepad_command_with_outcome(
+                                GamepadCommand::NextTab,
+                                win,
+                                cx,
+                            );
+                            assert_eq!(
+                                next_outcome,
+                                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Move)
+                            );
+
+                            assert!(modal.target_emits_own_sfx(SettingsFocusTarget::Mangohud, cx));
+                            assert!(
+                                modal.target_emits_own_sfx(SettingsFocusTarget::EnableWayland, cx)
+                            );
+                            assert!(
+                                !modal.target_emits_own_sfx(SettingsFocusTarget::OpenInstallDir, cx)
+                            );
+                        })
+                        .expect("modal update");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }

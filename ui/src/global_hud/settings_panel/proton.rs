@@ -8,30 +8,38 @@ impl SettingsPanel {
             let sess = self.session.read(cx);
             (sess.native_proton.clone(), sess.running_state)
         };
-        let op_active = Self::proton_operation_active(&native_proton);
+        let (is_checking, check_disabled) = self.proton_check_state(&native_proton);
         let actions_disabled = Self::proton_actions_disabled(&native_proton, running_state);
         let show_repair = Self::proton_show_repair(&native_proton);
         let is_env_managed = native_proton.externally_managed
             && native_proton.path.as_deref() != Some("/usr/share/dolphin-proton");
 
-        let (badge_text, badge_color) = match &native_proton.operation {
-            ProtonOperationState::Checking => (cx.tr("common.checking"), t.colors.accent_primary),
-            ProtonOperationState::Downloading { .. } => {
-                (cx.tr("common.downloading"), t.colors.accent_primary)
-            }
-            ProtonOperationState::Verifying => (cx.tr("common.verifying"), t.colors.accent_primary),
-            ProtonOperationState::Extracting { .. } => {
-                (cx.tr("common.extracting"), t.colors.accent_primary)
-            }
-            ProtonOperationState::Failed(_) => (cx.tr("common.failed"), t.colors.danger),
-            ProtonOperationState::Idle => match native_proton.health {
-                ProtonHealth::Corrupted => (cx.tr("settings.proton_needs_repair"), t.colors.danger),
-                ProtonHealth::NotInstalled => (cx.tr("common.not_installed"), t.colors.warning),
-                ProtonHealth::Healthy if native_proton.update_available => {
-                    (cx.tr("common.update_available"), t.colors.accent_primary)
+        let (badge_text, badge_color) = if is_checking {
+            (cx.tr("common.checking"), t.colors.accent_primary)
+        } else {
+            match &native_proton.operation {
+                ProtonOperationState::Checking => (cx.tr("common.checking"), t.colors.accent_primary),
+                ProtonOperationState::Downloading { .. } => {
+                    (cx.tr("common.downloading"), t.colors.accent_primary)
                 }
-                ProtonHealth::Healthy => (cx.tr("common.up_to_date"), t.colors.success),
-            },
+                ProtonOperationState::Verifying => {
+                    (cx.tr("common.verifying"), t.colors.accent_primary)
+                }
+                ProtonOperationState::Extracting { .. } => {
+                    (cx.tr("common.extracting"), t.colors.accent_primary)
+                }
+                ProtonOperationState::Failed(_) => (cx.tr("common.failed"), t.colors.danger),
+                ProtonOperationState::Idle => match native_proton.health {
+                    ProtonHealth::Corrupted => {
+                        (cx.tr("settings.proton_needs_repair"), t.colors.danger)
+                    }
+                    ProtonHealth::NotInstalled => (cx.tr("common.not_installed"), t.colors.warning),
+                    ProtonHealth::Healthy if native_proton.update_available => {
+                        (cx.tr("common.update_available"), t.colors.accent_primary)
+                    }
+                    ProtonHealth::Healthy => (cx.tr("common.up_to_date"), t.colors.success),
+                },
+            }
         };
 
         let version_line = match (
@@ -193,45 +201,47 @@ impl SettingsPanel {
             _ => {}
         }
 
-        let mut items = vec![status_card.into_any_element()];
-
-        if !op_active {
-            items.push(
-                self.row_container(
-                    "gp_set_row_proton_check",
-                    SettingsRow::ProtonCheckUpdate,
-                    cx,
-                    t,
-                )
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(cx.tr("settings.proton_check_updates")),
-                )
-                .child(
-                    Button::new(cx.tr("home.check_update"))
-                        .id("gp_set_proton_check_btn")
-                        .tone(ButtonTone::Secondary)
-                        .size(ButtonSize::Sm)
-                        .icon(
-                            svg()
-                                .path("icons/refresh.svg")
-                                .size(t.scale.icon_sm())
-                                .text_color(t.colors.text_primary),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.check_proton_update(cx);
-                        })),
-                )
-                .into_any_element(),
-            );
-        }
+        let mut items = vec![
+            status_card.into_any_element(),
+            self.row_container(
+                "gp_set_row_proton_check",
+                SettingsRow::ProtonCheckUpdate,
+                cx,
+                t,
+            )
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_md())
+            .child(
+                div()
+                    .text_size(t.typography.sm())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_primary)
+                    .child(cx.tr("settings.proton_check_updates")),
+            )
+            .child(
+                Button::new(cx.tr(check_update_button_label_key(is_checking)))
+                    .id("gp_set_proton_check_btn")
+                    .tone(ButtonTone::Secondary)
+                    .size(ButtonSize::Sm)
+                    .disabled(check_disabled)
+                    .icon(
+                        svg()
+                            .path("icons/refresh.svg")
+                            .size(t.scale.icon_sm())
+                            .text_color(if check_disabled {
+                                t.colors.text_muted
+                            } else {
+                                t.colors.text_primary
+                            }),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.check_proton_update(cx);
+                    })),
+            )
+            .into_any_element(),
+        ];
 
         if !actions_disabled {
             let install_label = if !native_proton.installed {

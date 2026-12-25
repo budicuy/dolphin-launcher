@@ -55,3 +55,19 @@
             Some("  CachyOS-Custom  ")
         );
     }
+
+    #[test]
+    fn addons_and_steamrt_tabs_focus_controls_instead_of_whole_cards() {
+        let addons_src = include_str!("addons.rs");
+        let steamrt_src = include_str!("steamrt.rs");
+        assert!(
+            !addons_src.contains(".row_container("),
+            "Add-ons tab must focus buttons/toggles directly, not whole cards"
+        );
+        assert!(
+            !steamrt_src.contains(".row_container("),
+            "SteamRT tab must focus buttons directly, not whole cards"
+        );
+        assert!(addons_src.contains("focus_control_wrap("));
+        assert!(steamrt_src.contains("focus_control_wrap("));
+    }

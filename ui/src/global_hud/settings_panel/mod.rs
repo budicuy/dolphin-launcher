@@ -58,8 +58,9 @@ pub use helpers::{
 };
 pub(crate) use helpers::settings_category_badge_count;
 use helpers::{
-    ChangelogScope, format_system_info_for_bug_report_localized, open_external_url,
-    open_launcher_logs_dir, render_download_size_badge,
+    ChangelogScope, check_update_button_label_key,
+    format_system_info_for_bug_report_localized, open_external_url, open_launcher_logs_dir,
+    render_download_size_badge,
 };
 #[cfg(test)]
 use helpers::{
@@ -336,6 +337,10 @@ pub struct SettingsPanel {
     storage_active_tab: storage::StorageActiveTab,
     pub(super) storage_summaries: Vec<dolphin_domain::InstallStorageSummary>,
     pub(super) storage_is_refreshing: bool,
+    pub(super) checking_app_update: bool,
+    pub(super) checking_proton_update: bool,
+    pub(super) checking_hud_update: bool,
+    pub(super) checking_xxmi_updates: bool,
     pub(super) storage_open_row_menu: Option<String>,
     pub(super) storage_menu_index: usize,
     pub(super) storage_menu_focus_handle: FocusHandle,
@@ -643,6 +648,10 @@ impl SettingsPanel {
             storage_active_tab: storage::StorageActiveTab::Games,
             storage_summaries: Vec::new(),
             storage_is_refreshing: false,
+            checking_app_update: false,
+            checking_proton_update: false,
+            checking_hud_update: false,
+            checking_xxmi_updates: false,
             storage_open_row_menu: None,
             storage_menu_index: 0,
             storage_menu_focus_handle: cx.focus_handle(),
@@ -948,14 +957,10 @@ impl SettingsPanel {
             SettingsCategory::Storage => self.storage_focus_rows(cx),
             SettingsCategory::Proton => {
                 let sess = self.session.read(cx);
-                let op_active = Self::proton_operation_active(&sess.native_proton);
                 let disabled =
                     Self::proton_actions_disabled(&sess.native_proton, sess.running_state);
                 let show_repair = Self::proton_show_repair(&sess.native_proton);
-                let mut rows = Vec::new();
-                if !op_active {
-                    rows.push(SettingsRow::ProtonCheckUpdate);
-                }
+                let mut rows = vec![SettingsRow::ProtonCheckUpdate];
                 if !disabled {
                     rows.push(SettingsRow::ProtonInstallOrUpdate);
                     if show_repair {
@@ -967,13 +972,12 @@ impl SettingsPanel {
             SettingsCategory::LocalGame => self.local_game_focus_rows(cx),
             SettingsCategory::DolphinHud => {
                 let sess = self.session.read(cx);
-                let op_active = Self::hud_operation_active(&sess.dolphin_hud);
                 let disabled = Self::hud_actions_disabled(&sess.dolphin_hud, sess.running_state);
                 let show_repair = Self::hud_show_repair(&sess.dolphin_hud);
-                let mut rows = vec![SettingsRow::HudPreviewOverview];
-                if !op_active {
-                    rows.push(SettingsRow::HudCheckUpdate);
-                }
+                let mut rows = vec![
+                    SettingsRow::HudPreviewOverview,
+                    SettingsRow::HudCheckUpdate,
+                ];
                 if !disabled {
                     rows.push(SettingsRow::HudInstallOrUpdate);
                     if show_repair {
@@ -989,17 +993,17 @@ impl SettingsPanel {
                 let sess = self.session.read(cx);
                 let overview = &sess.xxmi;
                 let any_busy = overview.packages.iter().any(|p| p.busy) || overview.nrmm.busy;
-                let delete_disabled = overview.checking_updates
-                    || any_busy
-                    || sess.running_state != RunningState::Idle;
+                let (checking, _) = self.xxmi_check_state(overview);
+                let delete_disabled =
+                    checking || any_busy || sess.running_state != RunningState::Idle;
                 let mut rows = vec![SettingsRow::XxmiMasterToggle];
-                if !overview.checking_updates && !any_busy {
+                if !checking && !any_busy {
                     rows.push(SettingsRow::XxmiCheckUpdates);
                 }
                 if let Some(libs) = overview.libs()
                     && libs.update_available
                     && !any_busy
-                    && !overview.checking_updates
+                    && !checking
                 {
                     rows.push(SettingsRow::XxmiUpdatePackage(
                         dolphin_domain::XxmiPackageId::Libs,
@@ -1049,14 +1053,11 @@ impl SettingsPanel {
             }
             SettingsCategory::Updates => {
                 let app_update = &self.session.read(cx).app_update;
-                let op_active = Self::app_update_operation_active(app_update);
                 let mut rows = vec![
                     SettingsRow::UpdateChannel,
                     SettingsRow::AutoCheckUpdates,
+                    SettingsRow::CheckForUpdates,
                 ];
-                if !op_active {
-                    rows.push(SettingsRow::CheckForUpdates);
-                }
                 if Self::app_update_install_enabled(app_update) {
                     rows.push(SettingsRow::InstallOrRestart);
                 }
@@ -1361,6 +1362,14 @@ impl SettingsPanel {
         let mut offset = self.scroll_handle.offset();
         offset.y = Pixels::from(0.0);
         self.scroll_handle.set_offset(offset);
+    }
+
+    /// Returns the navigation SFX to play when clicking a Settings rail category item.
+    fn rail_click_sfx(
+        active: SettingsCategory,
+        clicked: SettingsCategory,
+    ) -> Option<dolphin_ui_sfx::UiSfxKind> {
+        (active != clicked).then_some(dolphin_ui_sfx::UiSfxKind::Focus)
     }
 
     fn select_category(&mut self, category: SettingsCategory, cx: &mut Context<Self>) {
@@ -2697,27 +2706,47 @@ impl SettingsPanel {
         .detach();
     }
 
+    /// Returns `(is_checking, disabled)` for the XXMI Check Update button.
+    pub(super) fn xxmi_check_state(&self, overview: &dolphin_domain::XxmiOverview) -> (bool, bool) {
+        let is_checking = self.checking_xxmi_updates || overview.checking_updates;
+        let any_busy = overview.packages.iter().any(|p| p.busy) || overview.nrmm.busy;
+        (is_checking, is_checking || any_busy)
+    }
+
     fn check_xxmi_updates(&mut self, cx: &mut Context<Self>) {
+        if self.xxmi_check_state(&self.session.read(cx).xxmi).1 {
+            return;
+        }
+        self.checking_xxmi_updates = true;
+        cx.notify();
+
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
         let err_title = cx.tr("settings.xxmi_check_err");
-        cx.spawn(async move |_, cx| match backend.check_xxmi_updates().await {
-            Ok(overview) => {
-                session.update(cx, |sess, cx| {
-                    sess.set_xxmi(overview);
-                    cx.notify();
-                });
-            }
-            Err(err) => {
-                session.update(cx, |sess, cx| {
-                    sess.push_notification(
-                        err_title,
-                        true,
-                        Some(err.to_string()),
-                        "ui::settings_xxmi",
-                    );
-                    cx.notify();
-                });
+        cx.spawn(async move |weak_self, cx| {
+            let result = backend.check_xxmi_updates().await;
+            let _ = weak_self.update(cx, |this, cx| {
+                this.checking_xxmi_updates = false;
+                cx.notify();
+            });
+            match result {
+                Ok(overview) => {
+                    session.update(cx, |sess, cx| {
+                        sess.set_xxmi(overview);
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    session.update(cx, |sess, cx| {
+                        sess.push_notification(
+                            err_title,
+                            true,
+                            Some(err.to_string()),
+                            "ui::settings_xxmi",
+                        );
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();
@@ -2951,27 +2980,48 @@ impl SettingsPanel {
         .detach();
     }
 
+    /// Returns `(is_checking, disabled)` for the Dolphin Proton Check Update button.
+    pub(super) fn proton_check_state(&self, proton: &NativeProtonStatus) -> (bool, bool) {
+        let is_checking =
+            self.checking_proton_update || matches!(proton.operation, ProtonOperationState::Checking);
+        let disabled = self.checking_proton_update || Self::proton_operation_active(proton);
+        (is_checking, disabled)
+    }
+
     fn check_proton_update(&mut self, cx: &mut Context<Self>) {
+        if self.proton_check_state(&self.session.read(cx).native_proton).1 {
+            return;
+        }
+        self.checking_proton_update = true;
+        cx.notify();
+
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
         let err_title = cx.tr("settings.proton_check_err");
-        cx.spawn(async move |_, cx| match backend.check_proton_update().await {
-            Ok(status) => {
-                session.update(cx, |sess, cx| {
-                    sess.native_proton = status;
-                    cx.notify();
-                });
-            }
-            Err(err) => {
-                session.update(cx, |sess, cx| {
-                    sess.push_notification(
-                        err_title,
-                        true,
-                        Some(err.to_string()),
-                        "ui::gamepad_settings",
-                    );
-                    cx.notify();
-                });
+        cx.spawn(async move |weak_self, cx| {
+            let result = backend.check_proton_update().await;
+            let _ = weak_self.update(cx, |this, cx| {
+                this.checking_proton_update = false;
+                cx.notify();
+            });
+            match result {
+                Ok(status) => {
+                    session.update(cx, |sess, cx| {
+                        sess.native_proton = status;
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    session.update(cx, |sess, cx| {
+                        sess.push_notification(
+                            err_title,
+                            true,
+                            Some(err.to_string()),
+                            "ui::gamepad_settings",
+                        );
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();
@@ -3062,27 +3112,48 @@ impl SettingsPanel {
             && !proton.update_available
     }
 
+    /// Returns `(is_checking, disabled)` for the Dolphin HUD Check Update button.
+    pub(super) fn hud_check_state(&self, hud: &DolphinHudStatus) -> (bool, bool) {
+        let is_checking =
+            self.checking_hud_update || matches!(hud.operation, DolphinHudOperationState::Checking);
+        let disabled = self.checking_hud_update || Self::hud_operation_active(hud);
+        (is_checking, disabled)
+    }
+
     fn check_dolphin_hud_update(&mut self, cx: &mut Context<Self>) {
+        if self.hud_check_state(&self.session.read(cx).dolphin_hud).1 {
+            return;
+        }
+        self.checking_hud_update = true;
+        cx.notify();
+
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
         let err_title = cx.tr("settings.hud_check_err");
-        cx.spawn(async move |_, cx| match backend.check_dolphin_hud_update().await {
-            Ok(status) => {
-                session.update(cx, |sess, cx| {
-                    sess.dolphin_hud = status;
-                    cx.notify();
-                });
-            }
-            Err(err) => {
-                session.update(cx, |sess, cx| {
-                    sess.push_notification(
-                        err_title,
-                        true,
-                        Some(err.to_string()),
-                        "ui::gamepad_settings",
-                    );
-                    cx.notify();
-                });
+        cx.spawn(async move |weak_self, cx| {
+            let result = backend.check_dolphin_hud_update().await;
+            let _ = weak_self.update(cx, |this, cx| {
+                this.checking_hud_update = false;
+                cx.notify();
+            });
+            match result {
+                Ok(status) => {
+                    session.update(cx, |sess, cx| {
+                        sess.dolphin_hud = status;
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    session.update(cx, |sess, cx| {
+                        sess.push_notification(
+                            err_title,
+                            true,
+                            Some(err.to_string()),
+                            "ui::gamepad_settings",
+                        );
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();
@@ -3267,30 +3338,48 @@ impl SettingsPanel {
             && status.operation != AppUpdateOperationState::ReadyToRestart
     }
 
+    /// Returns `(is_checking, disabled)` for the Launcher Updates Check Update button.
+    pub(super) fn app_update_check_state(&self, status: &AppUpdateStatus) -> (bool, bool) {
+        let is_checking =
+            self.checking_app_update || matches!(status.operation, AppUpdateOperationState::Checking);
+        let disabled = self.checking_app_update || Self::app_update_operation_active(status);
+        (is_checking, disabled)
+    }
+
     fn check_app_update(&mut self, cx: &mut Context<Self>) {
-        if Self::app_update_operation_active(&self.session.read(cx).app_update) {
+        if self.app_update_check_state(&self.session.read(cx).app_update).1 {
             return;
         }
+        self.checking_app_update = true;
+        cx.notify();
+
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
         let err_title = cx.tr("settings.updates_check_err");
-        cx.spawn(async move |_, cx| match backend.check_app_update().await {
-            Ok(status) => {
-                session.update(cx, |sess, cx| {
-                    sess.app_update = status;
-                    cx.notify();
-                });
-            }
-            Err(err) => {
-                session.update(cx, |sess, cx| {
-                    sess.push_notification(
-                        err_title,
-                        true,
-                        Some(err.to_string()),
-                        "ui::gamepad_settings",
-                    );
-                    cx.notify();
-                });
+        cx.spawn(async move |weak_self, cx| {
+            let result = backend.check_app_update().await;
+            let _ = weak_self.update(cx, |this, cx| {
+                this.checking_app_update = false;
+                cx.notify();
+            });
+            match result {
+                Ok(status) => {
+                    session.update(cx, |sess, cx| {
+                        sess.app_update = status;
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    session.update(cx, |sess, cx| {
+                        sess.push_notification(
+                            err_title,
+                            true,
+                            Some(err.to_string()),
+                            "ui::gamepad_settings",
+                        );
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();
@@ -3550,6 +3639,22 @@ impl SettingsPanel {
         }
         wrap
     }
+
+    /// Wraps an individual button or toggle with a focus ring and records its bounds for scrolling.
+    pub(super) fn focus_control_wrap(
+        &self,
+        id: impl Into<ElementId>,
+        row: SettingsRow,
+        t: &DesignTokens,
+        cx: &App,
+    ) -> gpui::Stateful<gpui::Div> {
+        let bounds_map = Rc::clone(&self.focus_bounds);
+        self.focus_button_wrap(&row, t, cx)
+            .id(id)
+            .on_prepaint(move |info, _, _| {
+                record_focus_bounds(&bounds_map, row.clone(), info.bounds);
+            })
+    }
 }
 
 impl Render for SettingsPanel {
@@ -3643,8 +3748,8 @@ impl Render for SettingsPanel {
 
             item = item
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.active_category != cat {
-                        crate::play_ui_sfx(cx, dolphin_ui_sfx::UiSfxKind::Confirm);
+                    if let Some(kind) = Self::rail_click_sfx(this.active_category, cat) {
+                        crate::play_ui_sfx(cx, kind);
                     }
                     this.select_category(cat, cx);
                 }))

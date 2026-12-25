@@ -48,7 +48,8 @@ use helpers::{
     badge_optional, badge_pill, badge_up_to_date, badge_update_available,
     build_default_proton_items, build_default_proton_selected, build_default_steamrt_items,
     find_matching_installed_proton, format_steamrt_friendly_phase,
-    is_op_active, parse_remote_proton, proton_tab_label, render_indeterminate_progress_bar,
+    is_op_active, local_game_card_surface, parse_remote_proton, proton_tab_label,
+    render_indeterminate_progress_bar,
     render_path_pill_content, uninstall_prompt_copy, with_alpha,
 };
 

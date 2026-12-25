@@ -69,6 +69,15 @@ fn is_gamepad_top_modal(nav: &NavigationEntity) -> bool {
         )
 }
 
+/// Returns the SFX cue for the `L` / `OpenContextMenu` shortcut opening or returning to Library.
+fn library_open_shortcut_sfx(already_open: bool) -> UiSfxKind {
+    if already_open {
+        UiSfxKind::Back
+    } else {
+        UiSfxKind::Confirm
+    }
+}
+
 fn resolve_active_background_image(lib: &dolphin_app_state::LibraryState) -> Option<String> {
     if let Some(active_card) = lib.active_install() {
         if let Some(path) = active_card
@@ -1174,13 +1183,17 @@ impl RootShell {
                         return true;
                     }
                     GamepadCommand::OpenContextMenu => {
+                        let already_open = self.navigation.read(cx).main_view == MainView::Library;
                         self.global_hud.update(cx, |hud, cx| hud.close_drawer(cx));
-                        self.library_view
-                            .update(cx, |v, cx| v.reset_for_overlay_open(cx));
-                        self.navigation.update(cx, |nav, cx| {
-                            nav.open_library();
-                            cx.notify();
-                        });
+                        if !already_open {
+                            self.library_view
+                                .update(cx, |v, cx| v.reset_for_overlay_open(cx));
+                            self.navigation.update(cx, |nav, cx| {
+                                nav.open_library();
+                                cx.notify();
+                            });
+                        }
+                        crate::play_ui_sfx(cx, library_open_shortcut_sfx(already_open));
                         return true;
                     }
                     _ => {}
@@ -1211,6 +1224,7 @@ impl RootShell {
                             nav.show_game_stage();
                             cx.notify();
                         });
+                        crate::play_ui_sfx(cx, UiSfxKind::Back);
                         return true;
                     }
                     GamepadCommand::Submit => {
@@ -1308,6 +1322,7 @@ impl RootShell {
                     nav.open_library();
                     cx.notify();
                 });
+                crate::play_ui_sfx(cx, library_open_shortcut_sfx(false));
                 true
             }
             GamepadCommand::Back => false,
@@ -1800,12 +1815,18 @@ impl Render for RootShell {
                                 || lib.selected_catalog_game_id.is_some()
                         };
                         if can_show_stage {
-                            this.navigation.update(cx, |nav, cx| {
+                            let closed_library = this.navigation.update(cx, |nav, cx| {
                                 if nav.main_view == MainView::Library {
                                     nav.show_game_stage();
                                     cx.notify();
+                                    true
+                                } else {
+                                    false
                                 }
                             });
+                            if closed_library {
+                                crate::play_ui_sfx(cx, UiSfxKind::Back);
+                            }
                         }
                     }
                     return;
@@ -2138,5 +2159,11 @@ mod tests {
 
         nav.push_dialog(DialogRequest::confirm("Delete?", "Confirm"));
         assert!(is_gamepad_top_modal(&nav));
+    }
+
+    #[test]
+    fn library_open_shortcut_sfx_uses_confirm_when_opening_and_back_when_returning() {
+        assert_eq!(library_open_shortcut_sfx(false), UiSfxKind::Confirm);
+        assert_eq!(library_open_shortcut_sfx(true), UiSfxKind::Back);
     }
 }

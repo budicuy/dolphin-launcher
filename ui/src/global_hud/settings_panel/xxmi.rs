@@ -9,7 +9,7 @@ impl SettingsPanel {
             (sess.xxmi.clone(), sess.running_state)
         };
         let any_busy = overview.packages.iter().any(|p| p.busy) || overview.nrmm.busy;
-        let checking = overview.checking_updates;
+        let (checking, check_disabled) = self.xxmi_check_state(&overview);
         let delete_disabled = checking || any_busy || running_state != RunningState::Idle;
 
         let libs = overview.libs().cloned();
@@ -176,18 +176,24 @@ impl SettingsPanel {
                         .items_center()
                         .gap(t.scale.space_xs())
                         .child(
-                            Button::new(if checking {
-                                cx.tr("common.checking_ellipsis")
-                            } else {
-                                cx.tr("home.check_update")
-                            })
-                            .id("gp_set_xxmi_check_btn")
-                            .tone(ButtonTone::Secondary)
-                            .size(ButtonSize::Sm)
-                            .disabled(checking || any_busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.check_xxmi_updates(cx);
-                            })),
+                            Button::new(cx.tr(check_update_button_label_key(checking)))
+                                .id("gp_set_xxmi_check_btn")
+                                .tone(ButtonTone::Secondary)
+                                .size(ButtonSize::Sm)
+                                .disabled(check_disabled)
+                                .icon(
+                                    svg()
+                                        .path("icons/refresh.svg")
+                                        .size(t.scale.icon_sm())
+                                        .text_color(if check_disabled {
+                                            t.colors.text_muted
+                                        } else {
+                                            t.colors.text_primary
+                                        }),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.check_xxmi_updates(cx);
+                                })),
                         )
                         .child(
                             Button::new(if libs_busy {

@@ -53,6 +53,15 @@ impl Render for DragPreviewView {
     }
 }
 
+/// Returns the SFX cue for clicking the sidebar Library toggle button.
+fn library_toggle_click_sfx(is_library_open: bool, can_show_stage: bool) -> UiSfxKind {
+    if is_library_open && can_show_stage {
+        UiSfxKind::Back
+    } else {
+        UiSfxKind::Confirm
+    }
+}
+
 /// Fixed-width persistent vertical game dock rail on the left.
 pub struct Sidebar {
     backend: Arc<dyn LauncherBackend>,
@@ -119,15 +128,19 @@ impl Sidebar {
                     let nav_click = nav_for_lib_btn.clone();
                     let lib_click = lib_for_lib_btn.clone();
                     btn.child(grid_icon).on_click(move |_, _, cx| {
-                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         let can_show_stage = {
                             let lib = lib_click.read(cx);
                             !lib.installs.is_empty()
                                 || lib.active_install_id.is_some()
                                 || lib.selected_catalog_game_id.is_some()
                         };
+                        let is_library_open = nav_click.read(cx).main_view == MainView::Library;
+                        crate::play_ui_sfx(
+                            cx,
+                            library_toggle_click_sfx(is_library_open, can_show_stage),
+                        );
                         NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
-                            if nav.main_view == MainView::Library && can_show_stage {
+                            if is_library_open && can_show_stage {
                                 nav.show_game_stage();
                             } else {
                                 nav.open_library();
@@ -628,5 +641,18 @@ mod tests {
         assert_eq!(entries[1].0, "cat:genshin");
         assert_eq!(entries[1].1, "genshin");
         assert_eq!(entries[1].2, None);
+    }
+
+    #[test]
+    fn library_toggle_click_sfx_plays_back_when_closing_and_confirm_when_opening() {
+        assert_eq!(
+            library_toggle_click_sfx(false, true),
+            UiSfxKind::Confirm
+        );
+        assert_eq!(
+            library_toggle_click_sfx(true, false),
+            UiSfxKind::Confirm
+        );
+        assert_eq!(library_toggle_click_sfx(true, true), UiSfxKind::Back);
     }
 }

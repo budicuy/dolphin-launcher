@@ -12,34 +12,38 @@ impl SettingsPanel {
             let sess = self.session.read(cx);
             (sess.dolphin_hud.clone(), sess.running_state)
         };
-        let op_active = Self::hud_operation_active(&hud);
+        let (is_checking, check_disabled) = self.hud_check_state(&hud);
         let actions_disabled = Self::hud_actions_disabled(&hud, running_state);
         let show_repair = Self::hud_show_repair(&hud);
 
-        let (badge_text, badge_color) = match &hud.operation {
-            DolphinHudOperationState::Checking => {
-                (cx.tr("common.checking_ellipsis"), t.colors.text_secondary)
-            }
-            DolphinHudOperationState::Downloading { .. } => {
-                (cx.tr("common.downloading_ellipsis"), t.colors.accent_primary)
-            }
-            DolphinHudOperationState::Verifying => {
-                (cx.tr("common.verifying_ellipsis"), t.colors.accent_primary)
-            }
-            DolphinHudOperationState::Extracting { .. } => {
-                (cx.tr("common.extracting_ellipsis"), t.colors.accent_primary)
-            }
-            DolphinHudOperationState::Failed(_) => (cx.tr("common.failed"), t.colors.danger),
-            DolphinHudOperationState::Idle => match hud.health {
-                DolphinHudHealth::NotInstalled => {
-                    (cx.tr("common.not_installed"), t.colors.text_muted)
+        let (badge_text, badge_color) = if is_checking {
+            (cx.tr("common.checking_ellipsis"), t.colors.text_secondary)
+        } else {
+            match &hud.operation {
+                DolphinHudOperationState::Checking => {
+                    (cx.tr("common.checking_ellipsis"), t.colors.text_secondary)
                 }
-                DolphinHudHealth::Corrupted => (cx.tr("settings.hud_corrupted"), t.colors.danger),
-                DolphinHudHealth::Healthy if hud.update_available => {
-                    (cx.tr("common.update_available"), t.colors.accent_primary)
+                DolphinHudOperationState::Downloading { .. } => {
+                    (cx.tr("common.downloading_ellipsis"), t.colors.accent_primary)
                 }
-                DolphinHudHealth::Healthy => (cx.tr("common.up_to_date"), t.colors.success),
-            },
+                DolphinHudOperationState::Verifying => {
+                    (cx.tr("common.verifying_ellipsis"), t.colors.accent_primary)
+                }
+                DolphinHudOperationState::Extracting { .. } => {
+                    (cx.tr("common.extracting_ellipsis"), t.colors.accent_primary)
+                }
+                DolphinHudOperationState::Failed(_) => (cx.tr("common.failed"), t.colors.danger),
+                DolphinHudOperationState::Idle => match hud.health {
+                    DolphinHudHealth::NotInstalled => {
+                        (cx.tr("common.not_installed"), t.colors.text_muted)
+                    }
+                    DolphinHudHealth::Corrupted => (cx.tr("settings.hud_corrupted"), t.colors.danger),
+                    DolphinHudHealth::Healthy if hud.update_available => {
+                        (cx.tr("common.update_available"), t.colors.accent_primary)
+                    }
+                    DolphinHudHealth::Healthy => (cx.tr("common.up_to_date"), t.colors.success),
+                },
+            }
         };
 
         let version_line = match (hud.version.as_deref(), hud.latest_version.as_deref()) {
@@ -355,43 +359,46 @@ impl SettingsPanel {
         items.push(status_card.into_any_element());
 
         // 3. Action Rows
-        if !op_active {
-            items.push(
-                self.row_container(
-                    "gp_set_row_hud_check",
-                    SettingsRow::HudCheckUpdate,
-                    cx,
-                    t,
-                )
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(cx.tr("settings.hud_check_updates")),
-                )
-                .child(
-                    Button::new(cx.tr("home.check_update"))
-                        .id("gp_set_hud_check_btn")
-                        .tone(ButtonTone::Secondary)
-                        .size(ButtonSize::Sm)
-                        .icon(
-                            svg()
-                                .path("icons/refresh.svg")
-                                .size(t.scale.icon_sm())
-                                .text_color(t.colors.text_primary),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.check_dolphin_hud_update(cx);
-                        })),
-                )
-                .into_any_element(),
-            );
-        }
+        items.push(
+            self.row_container(
+                "gp_set_row_hud_check",
+                SettingsRow::HudCheckUpdate,
+                cx,
+                t,
+            )
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_md())
+            .child(
+                div()
+                    .text_size(t.typography.sm())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_primary)
+                    .child(cx.tr("settings.hud_check_updates")),
+            )
+            .child(
+                Button::new(cx.tr(check_update_button_label_key(is_checking)))
+                    .id("gp_set_hud_check_btn")
+                    .tone(ButtonTone::Secondary)
+                    .size(ButtonSize::Sm)
+                    .disabled(check_disabled)
+                    .icon(
+                        svg()
+                            .path("icons/refresh.svg")
+                            .size(t.scale.icon_sm())
+                            .text_color(if check_disabled {
+                                t.colors.text_muted
+                            } else {
+                                t.colors.text_primary
+                            }),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.check_dolphin_hud_update(cx);
+                    })),
+            )
+            .into_any_element(),
+        );
 
         if !actions_disabled {
             let install_label = if !hud.installed {

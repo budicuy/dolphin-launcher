@@ -31,8 +31,9 @@ impl SettingsPanel {
             .gap(t.scale.space_xs());
         if !status.steamrt4_installed {
             rt4_actions = rt4_actions.child(
-                self.focus_button_wrap(
-                    &SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
+                self.focus_control_wrap(
+                    "gp_set_local_game_steamrt4_action_focus",
+                    SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
                     t,
                     cx,
                 )
@@ -53,8 +54,9 @@ impl SettingsPanel {
         } else {
             rt4_actions = rt4_actions
                 .child(
-                    self.focus_button_wrap(
-                        &SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
+                    self.focus_control_wrap(
+                        "gp_set_local_game_steamrt4_action_focus",
+                        SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
                         t,
                         cx,
                     )
@@ -73,8 +75,9 @@ impl SettingsPanel {
                     ),
                 )
                 .child(
-                    self.focus_button_wrap(
-                        &SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4),
+                    self.focus_control_wrap(
+                        "gp_set_local_game_steamrt4_rm_focus",
+                        SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4),
                         t,
                         cx,
                     )
@@ -93,14 +96,7 @@ impl SettingsPanel {
                     ),
                 );
         }
-        let rt4_card = div()
-            .id("gp_set_local_game_card_steamrt4")
-            .w_full()
-            .p(t.scale.space_md())
-            .rounded(t.radius.md)
-            .bg(t.colors.bg_surface)
-            .border_1()
-            .border_color(t.colors.border_subtle)
+        let rt4_card = local_game_card_surface("gp_set_local_game_card_steamrt4", t)
             .flex()
             .items_center()
             .justify_between()
@@ -153,13 +149,7 @@ impl SettingsPanel {
             .child(rt4_actions.flex_shrink_0())
             .into_any_element();
 
-        let card = self
-            .row_container(
-                "gp_set_local_game_steamrt3",
-                SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt3),
-                cx,
-                t,
-            )
+        let card = local_game_card_surface("gp_set_local_game_card_steamrt3", t)
             .flex()
             .flex_col()
             .gap(t.scale.space_sm())
@@ -242,32 +232,41 @@ impl SettingsPanel {
                             .items_center()
                             .gap(t.scale.space_xs())
                             .child(
-                                Button::new(if status.steamrt3_installed {
-                                    cx.tr("local_runtime.action_repair")
-                                } else {
-                                    cx.tr("local_runtime.action_install")
-                                })
-                                .id("gp_set_local_game_steamrt3_btn")
-                                .size(ButtonSize::Sm)
-                                .tone(if status.steamrt3_installed {
-                                    ButtonTone::Secondary
-                                } else {
-                                    ButtonTone::Primary
-                                })
-                                .disabled(op_active || !steamrt_ready_deps)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.activate_local_game_row(
-                                        SettingsRow::LocalGameSteamRtAction(
-                                            SteamRtVariant::SteamRt3,
-                                        ),
-                                        cx,
-                                    );
-                                })),
+                                self.focus_control_wrap(
+                                    "gp_set_local_game_steamrt3_action_focus",
+                                    SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt3),
+                                    t,
+                                    cx,
+                                )
+                                .child(
+                                    Button::new(if status.steamrt3_installed {
+                                        cx.tr("local_runtime.action_repair")
+                                    } else {
+                                        cx.tr("local_runtime.action_install")
+                                    })
+                                    .id("gp_set_local_game_steamrt3_btn")
+                                    .size(ButtonSize::Sm)
+                                    .tone(if status.steamrt3_installed {
+                                        ButtonTone::Secondary
+                                    } else {
+                                        ButtonTone::Primary
+                                    })
+                                    .disabled(op_active || !steamrt_ready_deps)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.activate_local_game_row(
+                                            SettingsRow::LocalGameSteamRtAction(
+                                                SteamRtVariant::SteamRt3,
+                                            ),
+                                            cx,
+                                        );
+                                    })),
+                                ),
                             )
                             .when(status.steamrt3_installed, |el| {
                                 el.child(
-                                    self.focus_button_wrap(
-                                        &SettingsRow::LocalGameSteamRtRemove(
+                                    self.focus_control_wrap(
+                                        "gp_set_local_game_steamrt3_rm_focus",
+                                        SettingsRow::LocalGameSteamRtRemove(
                                             SteamRtVariant::SteamRt3,
                                         ),
                                         t,

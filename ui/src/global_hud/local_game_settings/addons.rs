@@ -12,13 +12,7 @@ impl SettingsPanel {
         let status = &overview.status;
         let op_active = is_op_active(&overview.op_state);
 
-        let anticheat_card = self
-            .row_container(
-                "gp_set_local_game_anticheat",
-                SettingsRow::LocalGameAnticheatAction,
-                cx,
-                t,
-            )
+        let anticheat_card = local_game_card_surface("gp_set_local_game_card_anticheat", t)
             .flex()
             .flex_col()
             .gap(t.scale.space_sm())
@@ -66,30 +60,39 @@ impl SettingsPanel {
                             .items_center()
                             .gap(t.scale.space_xs())
                             .child(
-                                Button::new(if status.anticheat_installed {
-                                    cx.tr("local_runtime.action_repair")
-                                } else {
-                                    cx.tr("local_runtime.action_install")
-                                })
-                                .id("gp_set_local_game_anticheat_btn")
-                                .size(ButtonSize::Sm)
-                                .tone(if status.anticheat_installed {
-                                    ButtonTone::Secondary
-                                } else {
-                                    ButtonTone::Primary
-                                })
-                                .disabled(op_active)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.activate_local_game_row(
-                                        SettingsRow::LocalGameAnticheatAction,
-                                        cx,
-                                    );
-                                })),
+                                self.focus_control_wrap(
+                                    "gp_set_local_game_anticheat_action_focus",
+                                    SettingsRow::LocalGameAnticheatAction,
+                                    t,
+                                    cx,
+                                )
+                                .child(
+                                    Button::new(if status.anticheat_installed {
+                                        cx.tr("local_runtime.action_repair")
+                                    } else {
+                                        cx.tr("local_runtime.action_install")
+                                    })
+                                    .id("gp_set_local_game_anticheat_btn")
+                                    .size(ButtonSize::Sm)
+                                    .tone(if status.anticheat_installed {
+                                        ButtonTone::Secondary
+                                    } else {
+                                        ButtonTone::Primary
+                                    })
+                                    .disabled(op_active)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.activate_local_game_row(
+                                            SettingsRow::LocalGameAnticheatAction,
+                                            cx,
+                                        );
+                                    })),
+                                ),
                             )
                             .when(status.anticheat_installed, |el| {
                                 el.child(
-                                    self.focus_button_wrap(
-                                        &SettingsRow::LocalGameAnticheatRemove,
+                                    self.focus_control_wrap(
+                                        "gp_set_local_game_anticheat_rm_focus",
+                                        SettingsRow::LocalGameAnticheatRemove,
                                         t,
                                         cx,
                                     )
@@ -130,8 +133,9 @@ impl SettingsPanel {
                             .child(cx.tr("local_runtime.anticheat_default_toggle")),
                     )
                     .child(
-                        self.focus_button_wrap(
-                            &SettingsRow::LocalGameAnticheatDefaultToggle,
+                        self.focus_control_wrap(
+                            "gp_set_local_game_anticheat_toggle_focus",
+                            SettingsRow::LocalGameAnticheatDefaultToggle,
                             t,
                             cx,
                         )
@@ -140,13 +144,7 @@ impl SettingsPanel {
             )
             .into_any_element();
 
-        let voices_card = self
-            .row_container(
-                "gp_set_local_game_voices",
-                SettingsRow::LocalGameVoicesAction,
-                cx,
-                t,
-            )
+        let voices_card = local_game_card_surface("gp_set_local_game_card_voices", t)
             .flex()
             .flex_col()
             .gap(t.scale.space_sm())
@@ -194,30 +192,39 @@ impl SettingsPanel {
                             .items_center()
                             .gap(t.scale.space_xs())
                             .child(
-                                Button::new(if status.voices_installed {
-                                    cx.tr("local_runtime.action_repair")
-                                } else {
-                                    cx.tr("local_runtime.action_install")
-                                })
-                                .id("gp_set_local_game_voices_btn")
-                                .size(ButtonSize::Sm)
-                                .tone(if status.voices_installed {
-                                    ButtonTone::Secondary
-                                } else {
-                                    ButtonTone::Primary
-                                })
-                                .disabled(op_active)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.activate_local_game_row(
-                                        SettingsRow::LocalGameVoicesAction,
-                                        cx,
-                                    );
-                                })),
+                                self.focus_control_wrap(
+                                    "gp_set_local_game_voices_action_focus",
+                                    SettingsRow::LocalGameVoicesAction,
+                                    t,
+                                    cx,
+                                )
+                                .child(
+                                    Button::new(if status.voices_installed {
+                                        cx.tr("local_runtime.action_repair")
+                                    } else {
+                                        cx.tr("local_runtime.action_install")
+                                    })
+                                    .id("gp_set_local_game_voices_btn")
+                                    .size(ButtonSize::Sm)
+                                    .tone(if status.voices_installed {
+                                        ButtonTone::Secondary
+                                    } else {
+                                        ButtonTone::Primary
+                                    })
+                                    .disabled(op_active)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.activate_local_game_row(
+                                            SettingsRow::LocalGameVoicesAction,
+                                            cx,
+                                        );
+                                    })),
+                                ),
                             )
                             .when(status.voices_installed, |el| {
                                 el.child(
-                                    self.focus_button_wrap(
-                                        &SettingsRow::LocalGameVoicesRemove,
+                                    self.focus_control_wrap(
+                                        "gp_set_local_game_voices_rm_focus",
+                                        SettingsRow::LocalGameVoicesRemove,
                                         t,
                                         cx,
                                     )
@@ -258,8 +265,13 @@ impl SettingsPanel {
                             .child(cx.tr("local_runtime.voices_default_toggle")),
                     )
                     .child(
-                        self.focus_button_wrap(&SettingsRow::LocalGameVoicesDefaultToggle, t, cx)
-                            .child(self.local_game_voices_toggle.clone()),
+                        self.focus_control_wrap(
+                            "gp_set_local_game_voices_toggle_focus",
+                            SettingsRow::LocalGameVoicesDefaultToggle,
+                            t,
+                            cx,
+                        )
+                        .child(self.local_game_voices_toggle.clone()),
                     ),
             )
             .into_any_element();

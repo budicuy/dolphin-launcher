@@ -9,6 +9,11 @@ use dolphin_ui_controllers::game_settings::format_shader_cache_size_mb;
 use super::super::super::focusable_button;
 use super::super::{GameSettingsModal, SettingsFocusTarget};
 
+/// Returns the button tone used by the Shader tab's Open Shader Folder action.
+pub(in crate::popups::game_settings) fn shader_open_folder_button_tone() -> ButtonTone {
+    ButtonTone::Secondary
+}
+
 impl GameSettingsModal {
     pub fn render_shader_tab(
         &self,
@@ -45,7 +50,7 @@ impl GameSettingsModal {
             &self.shader_open_folder_focus,
             Button::secondary(cx.tr("game_settings.shader_open_folder"))
                 .size(ButtonSize::Sm)
-                .tone(ButtonTone::Ghost),
+                .tone(shader_open_folder_button_tone()),
             window,
             cx,
             move |_window, cx| {

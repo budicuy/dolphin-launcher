@@ -379,6 +379,21 @@ pub(super) struct SegmentedTabItem {
     pub(super) row: SettingsRow,
 }
 
+/// Renders a plain non-focusable card surface so focus rings highlight individual controls inside.
+pub(super) fn local_game_card_surface(
+    id: impl Into<gpui::ElementId>,
+    t: &DesignTokens,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w_full()
+        .p(t.scale.space_md())
+        .rounded(t.radius.md)
+        .bg(t.colors.bg_surface)
+        .border_1()
+        .border_color(t.colors.border_subtle)
+}
+
 pub(super) fn render_path_pill_content(
     path: String,
     _window: &mut Window,
