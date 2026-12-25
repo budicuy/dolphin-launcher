@@ -438,33 +438,35 @@ impl GlobalHud {
                     self.close_drawer(cx);
                     return true;
                 }
-                let handled = self
+                let outcome = self
                     .downloads_panel
-                    .update(cx, |p, cx| p.handle_gamepad_command(cmd, window, cx));
-                if handled {
-                    Self::play_panel_command_sfx(cmd, cx);
+                    .update(cx, |p, cx| p.handle_gamepad_command_with_outcome(cmd, window, cx));
+                if let Some(kind) = outcome.sfx() {
+                    crate::play_ui_sfx(cx, kind);
                 }
-                handled
+                outcome.is_handled()
             }
             GlobalDrawer::Notifications => {
                 if cmd == GamepadCommand::Back {
                     self.close_drawer(cx);
                     return true;
                 }
-                let handled = self
+                let outcome = self
                     .notifications_panel
-                    .update(cx, |p, cx| p.handle_gamepad_command(cmd, window, cx));
-                if handled {
-                    Self::play_panel_command_sfx(cmd, cx);
+                    .update(cx, |p, cx| p.handle_gamepad_command_with_outcome(cmd, window, cx));
+                if let Some(kind) = outcome.sfx() {
+                    crate::play_ui_sfx(cx, kind);
                 }
-                handled
+                outcome.is_handled()
             }
             GlobalDrawer::Settings => {
-                let handled = self
+                let outcome = self
                     .settings_panel
-                    .update(cx, |p, cx| p.handle_gamepad_command(cmd, window, cx));
-                if handled {
-                    Self::play_panel_command_sfx(cmd, cx);
+                    .update(cx, |p, cx| p.handle_gamepad_command_with_outcome(cmd, window, cx));
+                if outcome.is_handled() {
+                    if let Some(kind) = outcome.sfx() {
+                        crate::play_ui_sfx(cx, kind);
+                    }
                     return true;
                 }
                 if cmd == GamepadCommand::Back {

@@ -1522,28 +1522,39 @@ impl GameSettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.handle_gamepad_command_with_outcome(cmd, window, cx)
+            .is_handled()
+    }
+
+    pub fn handle_gamepad_command_with_outcome(
+        &mut self,
+        cmd: GamepadCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crate::PanelNavOutcome {
         if self.has_confirmation_overlay() {
             match cmd {
                 GamepadCommand::Navigate(_) => {
                     self.confirm_overlay_confirm_selected = !self.confirm_overlay_confirm_selected;
                     cx.notify();
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus);
                 }
                 GamepadCommand::Confirm => {
+                    let confirmed = self.confirm_overlay_confirm_selected;
                     if self.ctrl.pending_quality_download.is_some() {
-                        if self.confirm_overlay_confirm_selected {
+                        if confirmed {
                             self.confirm_wuwa_quality_download(cx);
                         } else {
                             self.cancel_wuwa_quality_download(cx);
                         }
                     } else if self.ctrl.pending_pack_removal.is_some() {
-                        if self.confirm_overlay_confirm_selected {
+                        if confirmed {
                             self.confirm_remove_optional_pack(cx);
                         } else {
                             self.cancel_remove_optional_pack(cx);
                         }
                     } else if self.ctrl.pending_shader_clear {
-                        if self.confirm_overlay_confirm_selected {
+                        if confirmed {
                             self.confirm_clear_shader_cache(cx);
                         } else {
                             self.cancel_clear_shader_cache(cx);
@@ -1551,7 +1562,11 @@ impl GameSettingsModal {
                     }
                     self.confirm_overlay_confirm_selected = false;
                     cx.notify();
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(if confirmed {
+                        dolphin_ui_sfx::UiSfxKind::Confirm
+                    } else {
+                        dolphin_ui_sfx::UiSfxKind::Back
+                    });
                 }
                 GamepadCommand::Back => {
                     if self.ctrl.pending_shader_clear {
@@ -1563,9 +1578,9 @@ impl GameSettingsModal {
                     }
                     self.confirm_overlay_confirm_selected = false;
                     cx.notify();
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
                 }
-                _ => return true,
+                _ => return crate::PanelNavOutcome::ConsumedSilent,
             }
         }
 
@@ -1575,16 +1590,16 @@ impl GameSettingsModal {
                     self.graphics_api_dropdown.update(cx, |dd, cx| {
                         dd.move_highlight(-1, cx);
                     });
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
                     self.graphics_api_dropdown.update(cx, |dd, cx| {
                         dd.move_highlight(1, cx);
                     });
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Confirm => {
                     if let Some(selected_api) = self.graphics_api_dropdown.update(cx, |dd, cx| {
@@ -1595,16 +1610,16 @@ impl GameSettingsModal {
                     }) {
                         self.select_graphics_api(selected_api, cx);
                     }
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Back => {
                     self.graphics_api_dropdown.update(cx, |dd, cx| {
                         dd.close(cx);
                     });
                     cx.notify();
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
                 }
-                _ => return true,
+                _ => return crate::PanelNavOutcome::ConsumedSilent,
             }
         }
 
@@ -1614,16 +1629,16 @@ impl GameSettingsModal {
                     self.shader_cache_size_dropdown.update(cx, |dd, cx| {
                         dd.move_highlight(-1, cx);
                     });
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
                     self.shader_cache_size_dropdown.update(cx, |dd, cx| {
                         dd.move_highlight(1, cx);
                     });
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Confirm => {
                     if let Some(selected_gb) = self.shader_cache_size_dropdown.update(cx, |dd, cx| {
@@ -1634,16 +1649,16 @@ impl GameSettingsModal {
                     }) {
                         self.select_shader_cache_size(selected_gb, cx);
                     }
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Back => {
                     self.shader_cache_size_dropdown.update(cx, |dd, cx| {
                         dd.close(cx);
                     });
                     cx.notify();
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
                 }
-                _ => return true,
+                _ => return crate::PanelNavOutcome::ConsumedSilent,
             }
         }
 
@@ -1653,16 +1668,16 @@ impl GameSettingsModal {
                     self.local_proton_dropdown.update(cx, |dd, cx| {
                         dd.move_highlight(-1, cx);
                     });
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
                     self.local_proton_dropdown.update(cx, |dd, cx| {
                         dd.move_highlight(1, cx);
                     });
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Confirm => {
                     if let Some(selected) = self.local_proton_dropdown.update(cx, |dd, cx| {
@@ -1675,16 +1690,16 @@ impl GameSettingsModal {
                         next.proton_name = selected;
                         self.save_local_runtime_setting(next, cx);
                     }
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Back => {
                     self.local_proton_dropdown.update(cx, |dd, cx| {
                         dd.close(cx);
                     });
                     cx.notify();
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
                 }
-                _ => return true,
+                _ => return crate::PanelNavOutcome::ConsumedSilent,
             }
         }
 
@@ -1694,16 +1709,16 @@ impl GameSettingsModal {
                     self.local_steamrt_dropdown.update(cx, |dd, cx| {
                         dd.move_highlight(-1, cx);
                     });
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
                     self.local_steamrt_dropdown.update(cx, |dd, cx| {
                         dd.move_highlight(1, cx);
                     });
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Confirm => {
                     if let Some(selected) = self.local_steamrt_dropdown.update(cx, |dd, cx| {
@@ -1716,23 +1731,23 @@ impl GameSettingsModal {
                         next.steamrt = selected;
                         self.save_local_runtime_setting(next, cx);
                     }
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Back => {
                     self.local_steamrt_dropdown.update(cx, |dd, cx| {
                         dd.close(cx);
                     });
                     cx.notify();
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
                 }
-                _ => return true,
+                _ => return crate::PanelNavOutcome::ConsumedSilent,
             }
         }
 
         match cmd {
             GamepadCommand::PrevTab | GamepadCommand::NextTab => {
                 if self.embedded_mode {
-                    return false;
+                    return crate::PanelNavOutcome::Ignored;
                 }
                 let prev = matches!(cmd, GamepadCommand::PrevTab);
                 self.flush_auto_save(cx);
@@ -1763,10 +1778,10 @@ impl GameSettingsModal {
                     .or(Some(SettingsFocusTarget::Tab(next_tab)));
                 self.focus_handle.focus(window, cx);
                 cx.notify();
-                true
+                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::MenuOpen)
             }
             GamepadCommand::Navigate(_) | GamepadCommand::Confirm if self.edit_state.is_editing() => {
-                true
+                crate::PanelNavOutcome::ConsumedSilent
             }
             GamepadCommand::Navigate(dir) => {
                 if !self.embedded_mode
@@ -1797,11 +1812,11 @@ impl GameSettingsModal {
                         .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
                     self.gamepad_focus = Some(SettingsFocusTarget::Tab(next_tab));
                     cx.notify();
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::MenuOpen);
                 }
                 let rows = self.focus_rows_for_active_tab(cx);
                 if rows.is_empty() {
-                    return false;
+                    return crate::PanelNavOutcome::Ignored;
                 }
                 let nav_res = navigate_spatial_2d(
                     self.gamepad_focus.as_ref(),
@@ -1815,8 +1830,10 @@ impl GameSettingsModal {
                     self.ensure_focused_visible(next, cx);
                     self.sync_executable_path_focus_rings(cx);
                     cx.notify();
+                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                } else {
+                    crate::PanelNavOutcome::ConsumedSilent
                 }
-                true
             }
             GamepadCommand::Confirm => {
                 let targets = self.focus_targets_for_active_tab(cx);
@@ -1827,42 +1844,44 @@ impl GameSettingsModal {
                 if let Some(target) = target {
                     self.gamepad_focus = Some(target);
                     self.activate_gamepad_target(target, window, cx);
+                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Confirm)
+                } else {
+                    crate::PanelNavOutcome::ConsumedSilent
                 }
-                true
             }
             GamepadCommand::Submit => {
                 if self.edit_state.exit() {
                     self.focus_handle.focus(window, cx);
                 }
                 self.save_settings_silent(cx);
-                true
+                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Confirm)
             }
             GamepadCommand::Back => {
                 if self.edit_state.exit() {
                     self.flush_auto_save(cx);
                     self.focus_handle.focus(window, cx);
                     cx.notify();
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
                 }
                 if self.ctrl.active_tab == GameSettingTab::Appearance
                     && self.appearance_search_kind.is_some()
                 {
                     self.close_appearance_search(cx);
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
                 }
                 if self.embedded_mode {
-                    return false;
+                    return crate::PanelNavOutcome::Ignored;
                 }
                 self.close(cx);
-                true
+                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back)
             }
             GamepadCommand::ScrollY(delta) => {
                 let step = cx.tokens().scale.gamepad_scroll_step();
                 scroll_handle_by_gamepad(self.active_scroll_handle(), delta, step);
                 cx.notify();
-                true
+                crate::PanelNavOutcome::ConsumedSilent
             }
-            _ => false,
+            _ => crate::PanelNavOutcome::Ignored,
         }
     }
 

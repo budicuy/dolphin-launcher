@@ -1091,23 +1091,37 @@ impl SettingsPanel {
     }
 
     /// Handles gamepad navigation, value stepping, activation, and back capture.
+    /// Handles gamepad navigation, scroll, and confirmation inside the settings drawer.
     pub fn handle_gamepad_command(
         &mut self,
         cmd: GamepadCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.handle_gamepad_command_with_outcome(cmd, window, cx)
+            .is_handled()
+    }
+
+    /// Handles gamepad navigation, distinguishing boundary no-ops from actions with SFX.
+    pub fn handle_gamepad_command_with_outcome(
+        &mut self,
+        cmd: GamepadCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crate::PanelNavOutcome {
         if self.hud_preview_lightbox_open {
             if matches!(cmd, GamepadCommand::Back | GamepadCommand::Confirm) {
                 self.close_hud_preview_lightbox(cx);
+                return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
             }
-            return true;
+            return crate::PanelNavOutcome::ConsumedSilent;
         }
         if self.local_game_guide_lightbox_open {
             if matches!(cmd, GamepadCommand::Back | GamepadCommand::Confirm) {
                 self.close_local_game_guide_lightbox(cx);
+                return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
             }
-            return true;
+            return crate::PanelNavOutcome::ConsumedSilent;
         }
         if self.language_dropdown.read(cx).is_open() {
             match cmd {
@@ -1115,16 +1129,16 @@ impl SettingsPanel {
                     self.language_dropdown.update(cx, |dd, cx| {
                         dd.move_highlight(-1, cx);
                     });
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
                     self.language_dropdown.update(cx, |dd, cx| {
                         dd.move_highlight(1, cx);
                     });
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Confirm => {
                     if let Some(chosen) = self.language_dropdown.update(cx, |dd, cx| {
@@ -1135,29 +1149,30 @@ impl SettingsPanel {
                     }) {
                         self.set_language(chosen, cx);
                     }
-                    return true;
+                    return crate::PanelNavOutcome::ConsumedSilent;
                 }
                 GamepadCommand::Back => {
                     self.language_dropdown.update(cx, |dd, cx| {
                         dd.close(cx);
                     });
                     cx.notify();
-                    return true;
+                    return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
                 }
-                _ => return true,
+                _ => return crate::PanelNavOutcome::ConsumedSilent,
             }
         }
         if self.handle_local_game_dropdown_gamepad(cmd, window, cx) {
-            return true;
+            return crate::PanelNavOutcome::ConsumedSilent;
         }
-        if self.handle_storage_dropdown_gamepad(cmd, cx) {
-            return true;
+        let storage_outcome = self.handle_storage_dropdown_gamepad(cmd, cx);
+        if storage_outcome.is_handled() {
+            return storage_outcome;
         }
         if self.text_edit.is_editing() {
-            if matches!(cmd, GamepadCommand::Back) {
-                return self.exit_text_edit(window, cx);
+            if matches!(cmd, GamepadCommand::Back) && self.exit_text_edit(window, cx) {
+                return crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back);
             }
-            return false;
+            return crate::PanelNavOutcome::Ignored;
         }
 
         if self.has_inline_confirmation() {
@@ -1166,39 +1181,46 @@ impl SettingsPanel {
                 GamepadCommand::Navigate(Direction::Left) => {
                     self.inline_prompt_choice = (self.inline_prompt_choice + count - 1) % count;
                     cx.notify();
-                    true
+                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
                 }
                 GamepadCommand::Navigate(Direction::Right) => {
                     self.inline_prompt_choice = (self.inline_prompt_choice + 1) % count;
                     cx.notify();
-                    true
+                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
                 }
                 GamepadCommand::Confirm => {
                     if self.inline_prompt_choice == 0 {
                         self.cancel_inline_confirmation(cx);
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back)
                     } else {
                         self.execute_inline_confirmation(cx);
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Confirm)
                     }
-                    true
                 }
                 GamepadCommand::Back => {
                     self.cancel_inline_confirmation(cx);
-                    true
+                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back)
                 }
-                GamepadCommand::Navigate(_) => true,
-                _ => false,
+                GamepadCommand::Navigate(_) => crate::PanelNavOutcome::ConsumedSilent,
+                _ => crate::PanelNavOutcome::Ignored,
             };
         }
 
         match self.active_zone {
             SettingsFocusZone::Rail => match cmd {
                 GamepadCommand::Navigate(Direction::Up) => {
-                    self.step_category(-1, cx);
-                    true
+                    if self.step_category(-1, cx) {
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                    } else {
+                        crate::PanelNavOutcome::ConsumedSilent
+                    }
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
-                    self.step_category(1, cx);
-                    true
+                    if self.step_category(1, cx) {
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                    } else {
+                        crate::PanelNavOutcome::ConsumedSilent
+                    }
                 }
                 GamepadCommand::Navigate(Direction::Right) | GamepadCommand::Confirm => {
                     let rows = self.focus_rows(cx);
@@ -1208,47 +1230,66 @@ impl SettingsPanel {
                         self.pending_scroll_to_focus = true;
                         let _ = self.ensure_focused_visible(&first, cx);
                         cx.notify();
+                        crate::PanelNavOutcome::Consumed(if matches!(cmd, GamepadCommand::Confirm) {
+                            dolphin_ui_sfx::UiSfxKind::Confirm
+                        } else {
+                            dolphin_ui_sfx::UiSfxKind::Focus
+                        })
+                    } else {
+                        crate::PanelNavOutcome::ConsumedSilent
                     }
-                    true
                 }
                 GamepadCommand::ScrollY(delta) => {
                     let step = cx.global::<DesignTokens>().scale.gamepad_scroll_step();
                     scroll_handle_by_gamepad(&self.scroll_handle, delta, step);
                     cx.notify();
-                    true
+                    crate::PanelNavOutcome::ConsumedSilent
                 }
-                GamepadCommand::Back => false,
-                _ => false,
+                GamepadCommand::Back => crate::PanelNavOutcome::Ignored,
+                _ => crate::PanelNavOutcome::Ignored,
             },
             SettingsFocusZone::Content => match cmd {
                 GamepadCommand::ScrollY(delta) => {
                     let step = cx.global::<DesignTokens>().scale.gamepad_scroll_step();
                     scroll_handle_by_gamepad(&self.scroll_handle, delta, step);
                     cx.notify();
-                    true
+                    crate::PanelNavOutcome::ConsumedSilent
                 }
                 GamepadCommand::Navigate(Direction::Up) => {
-                    self.move_content_row(-1, cx);
-                    true
+                    if self.move_content_row(-1, cx) {
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                    } else {
+                        crate::PanelNavOutcome::ConsumedSilent
+                    }
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
-                    self.move_content_row(1, cx);
-                    true
+                    if self.move_content_row(1, cx) {
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                    } else {
+                        crate::PanelNavOutcome::ConsumedSilent
+                    }
                 }
                 GamepadCommand::Navigate(Direction::Left) => {
                     let row = self.current_content_row(cx);
                     if let Some(row) = row {
                         if row.is_horizontal_control() {
-                            self.step_horizontal_row(&row, -1, cx);
+                            let moved = self.step_horizontal_row(&row, -1, cx);
                             cx.notify();
+                            if moved {
+                                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                            } else {
+                                crate::PanelNavOutcome::ConsumedSilent
+                            }
                         } else if matches!(row, SettingsRow::StoragePrefixesCard) {
                             self.focused_row = Some(SettingsRow::StorageGamesCard);
                             self.pending_scroll_to_focus = true;
                             cx.notify();
+                            crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
                         } else if matches!(row, SettingsRow::StoragePrefixesChangeDir) {
                             self.focused_row = Some(SettingsRow::StorageGamesChangeDir);
                             self.pending_scroll_to_focus = true;
                             cx.notify();
+                            crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
                         } else if let Some(group) = self.local_game_horizontal_group(&row, cx)
                             && let Some(idx) = group.iter().position(|r| r == &row)
                             && idx > 0
@@ -1256,33 +1297,42 @@ impl SettingsPanel {
                             self.focused_row = Some(group[idx - 1].clone());
                             self.pending_scroll_to_focus = true;
                             cx.notify();
+                            crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
                         } else {
                             self.active_zone = SettingsFocusZone::Rail;
                             self.focused_row = None;
                             self.pending_scroll_to_focus = false;
                             cx.notify();
+                            crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
                         }
                     } else {
                         self.active_zone = SettingsFocusZone::Rail;
                         self.focused_row = None;
                         self.pending_scroll_to_focus = false;
                         cx.notify();
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
                     }
-                    true
                 }
                 GamepadCommand::Navigate(Direction::Right) => {
                     if let Some(row) = self.current_content_row(cx) {
                         if row.is_horizontal_control() {
-                            self.step_horizontal_row(&row, 1, cx);
+                            let moved = self.step_horizontal_row(&row, 1, cx);
                             cx.notify();
+                            if moved {
+                                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                            } else {
+                                crate::PanelNavOutcome::ConsumedSilent
+                            }
                         } else if matches!(row, SettingsRow::StorageGamesCard) {
                             self.focused_row = Some(SettingsRow::StoragePrefixesCard);
                             self.pending_scroll_to_focus = true;
                             cx.notify();
+                            crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
                         } else if matches!(row, SettingsRow::StorageGamesChangeDir) {
                             self.focused_row = Some(SettingsRow::StoragePrefixesChangeDir);
                             self.pending_scroll_to_focus = true;
                             cx.notify();
+                            crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
                         } else if let Some(group) = self.local_game_horizontal_group(&row, cx)
                             && let Some(idx) = group.iter().position(|r| r == &row)
                             && idx + 1 < group.len()
@@ -1290,18 +1340,22 @@ impl SettingsPanel {
                             self.focused_row = Some(group[idx + 1].clone());
                             self.pending_scroll_to_focus = true;
                             cx.notify();
+                            crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                        } else {
+                            crate::PanelNavOutcome::ConsumedSilent
                         }
+                    } else {
+                        crate::PanelNavOutcome::ConsumedSilent
                     }
-                    true
                 }
                 GamepadCommand::Confirm => {
                     if let Some(row) = self.current_content_row(cx) {
                         self.focused_row = Some(row.clone());
                         self.activate_row(row, window, cx);
                         cx.notify();
-                        true
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Confirm)
                     } else {
-                        false
+                        crate::PanelNavOutcome::Ignored
                     }
                 }
                 GamepadCommand::Back => {
@@ -1309,9 +1363,9 @@ impl SettingsPanel {
                     self.focused_row = None;
                     self.pending_scroll_to_focus = false;
                     cx.notify();
-                    true
+                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back)
                 }
-                _ => false,
+                _ => crate::PanelNavOutcome::Ignored,
             },
         }
     }
@@ -1350,7 +1404,7 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    fn step_category(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn step_category(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
         let current_idx = SettingsCategory::ALL
             .iter()
             .position(|&c| c == self.active_category)
@@ -1381,6 +1435,9 @@ impl SettingsPanel {
                 self.refresh_storage_summary_async(cx);
             }
             cx.notify();
+            true
+        } else {
+            false
         }
     }
 
@@ -1396,15 +1453,16 @@ impl SettingsPanel {
             .or_else(|| rows.first().cloned())
     }
 
-    fn move_content_row(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn move_content_row(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
         let rows = self.focus_rows(cx);
         if rows.is_empty() {
             self.active_zone = SettingsFocusZone::Rail;
             self.focused_row = None;
             self.pending_scroll_to_focus = false;
             cx.notify();
-            return;
+            return false;
         }
+        let prev_row = self.focused_row.clone();
         let current_idx = self
             .focused_row
             .as_ref()
@@ -1437,10 +1495,11 @@ impl SettingsPanel {
                 _ => None,
             };
             if let Some(target) = next_row {
+                let changed = prev_row.as_ref() != Some(&target);
                 self.focused_row = Some(target);
                 self.pending_scroll_to_focus = true;
                 cx.notify();
-                return;
+                return changed;
             }
         }
         let next_idx = if delta > 0 {
@@ -1481,10 +1540,12 @@ impl SettingsPanel {
             current_idx
         };
         let next = rows[next_idx].clone();
+        let changed = prev_row.as_ref() != Some(&next);
         self.focused_row = Some(next.clone());
         self.pending_scroll_to_focus = true;
         let _ = self.ensure_focused_visible(&next, cx);
         cx.notify();
+        changed
     }
 
     fn ensure_focused_visible(&mut self, row: &SettingsRow, cx: &App) -> bool {
@@ -1515,15 +1576,27 @@ impl SettingsPanel {
         row: &SettingsRow,
         delta: i8,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         match row {
             SettingsRow::UiScale => {
-                let next = self.state.ui_scale().step(i16::from(delta));
-                self.set_ui_scale(next, cx);
+                let prev = self.state.ui_scale();
+                let next = prev.step(i16::from(delta));
+                if next != prev {
+                    self.set_ui_scale(next, cx);
+                    true
+                } else {
+                    false
+                }
             }
             SettingsRow::FontSize => {
-                let next = self.state.font_size().step(i16::from(delta));
-                self.set_font_size(next, cx);
+                let prev = self.state.font_size();
+                let next = prev.step(i16::from(delta));
+                if next != prev {
+                    self.set_font_size(next, cx);
+                    true
+                } else {
+                    false
+                }
             }
             SettingsRow::AfterLaunch => {
                 let options = after_launch_options();
@@ -1533,18 +1606,33 @@ impl SettingsPanel {
                     .position(|&(_, _, action)| action == current)
                     .unwrap_or(0) as isize;
                 let next_idx = (idx + isize::from(delta)).clamp(0, options.len() as isize - 1);
-                let (_, _, next_action) = options[next_idx as usize];
-                self.set_after_launch(next_action, cx);
+                if next_idx != idx {
+                    let (_, _, next_action) = options[next_idx as usize];
+                    self.set_after_launch(next_action, cx);
+                    true
+                } else {
+                    false
+                }
             }
             SettingsRow::DownloadWorkers => {
                 let current = self.session.read(cx).global_settings.download_workers;
                 let next = step_download_workers(current, delta);
-                self.set_download_workers(next, cx);
+                if next != current {
+                    self.set_download_workers(next, cx);
+                    true
+                } else {
+                    false
+                }
             }
             SettingsRow::SpeedLimit => {
                 let current = self.session.read(cx).global_settings.max_download_speed_kbps;
                 let next = step_speed_limit_kbps(current, delta);
-                self.set_speed_limit_kbps(next, cx);
+                if next != current {
+                    self.set_speed_limit_kbps(next, cx);
+                    true
+                } else {
+                    false
+                }
             }
             SettingsRow::GamepadModeUi => {
                 let next = delta > 0;
@@ -1553,16 +1641,30 @@ impl SettingsPanel {
                         t.checked = next;
                         cx.notify();
                     });
+                    crate::play_ui_sfx(
+                        cx,
+                        if next {
+                            dolphin_ui_sfx::UiSfxKind::ToggleOn
+                        } else {
+                            dolphin_ui_sfx::UiSfxKind::ToggleOff
+                        },
+                    );
                     self.set_gamepad_mode_ui(next, cx);
+                    true
+                } else {
+                    false
                 }
             }
             SettingsRow::UpdateChannel => {
                 // Stable channel is Coming Soon; keep channel on Beta.
                 if self.state.update_channel() != UpdateChannel::Beta {
                     self.set_update_channel(UpdateChannel::Beta, cx);
+                    true
+                } else {
+                    false
                 }
             }
-            _ => {}
+            _ => false,
         }
     }
 

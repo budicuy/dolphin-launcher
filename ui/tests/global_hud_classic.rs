@@ -564,10 +564,14 @@ fn setup_wizard_completes_without_profile_and_ui_sfx_global_syncs_toggle() {
                 cx.update(|cx| {
                     draw_window(any_root, cx);
 
-                    // 1. UiSfxGlobal must be installed by RootShell and match initial ui_sound_effects = true.
+                    // 1. UiSfxGlobal and ComponentSfxSink must be installed by RootShell and match initial ui_sound_effects = true.
                     assert!(
                         cx.has_global::<UiSfxGlobal>(),
                         "RootShell must install UiSfxGlobal"
+                    );
+                    assert!(
+                        cx.has_global::<dolphin_components::ComponentSfxSink>(),
+                        "RootShell must register ComponentSfxSink"
                     );
                     assert!(
                         cx.global::<UiSfxGlobal>().0.is_enabled(),

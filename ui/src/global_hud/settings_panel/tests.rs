@@ -456,20 +456,26 @@
                             assert_eq!(panel.active_category(), expected);
                         }
 
-                        // Clamp at bottom of rail
-                        assert!(panel.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            window,
-                            cx
-                        ));
+                        // Clamp at bottom of rail (Option 4B: silent at boundary)
+                        assert_eq!(
+                            panel.handle_gamepad_command_with_outcome(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx
+                            ),
+                            crate::PanelNavOutcome::ConsumedSilent
+                        );
                         assert_eq!(panel.active_category(), SettingsCategory::About);
 
                         // Step back up to DolphinHud (About -> Updates -> Xxmi -> DolphinHud)
-                        assert!(panel.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Up),
-                            window,
-                            cx
-                        ));
+                        assert_eq!(
+                            panel.handle_gamepad_command_with_outcome(
+                                GamepadCommand::Navigate(Direction::Up),
+                                window,
+                                cx
+                            ),
+                            crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                        );
                         assert_eq!(panel.active_category(), SettingsCategory::Updates);
                         assert!(panel.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Up),
@@ -2778,7 +2784,10 @@ fn storage_dropdown_captures_back_steps_items_and_executes_confirm() {
                     assert_eq!(panel.storage_menu_index, 0);
 
                     // Back closes only dropdown and keeps focus in Content
-                    assert!(panel.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                    assert_eq!(
+                        panel.handle_gamepad_command_with_outcome(GamepadCommand::Back, window, cx),
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back)
+                    );
                     assert!(panel.storage_open_row_menu.is_none());
                     assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
 

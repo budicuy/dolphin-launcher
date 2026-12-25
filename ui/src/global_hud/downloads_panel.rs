@@ -160,21 +160,32 @@ impl DownloadsPanel {
     pub fn handle_gamepad_command(
         &mut self,
         cmd: GamepadCommand,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.handle_gamepad_command_with_outcome(cmd, window, cx)
+            .is_handled()
+    }
+
+    /// Handles gamepad navigation, distinguishing boundary no-ops from focus movement.
+    pub fn handle_gamepad_command_with_outcome(
+        &mut self,
+        cmd: GamepadCommand,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crate::PanelNavOutcome {
         match cmd {
             GamepadCommand::ScrollY(delta) => {
                 let step = cx.global::<DesignTokens>().scale.gamepad_scroll_step();
                 scroll_handle_by_gamepad(&self.scroll_handle, delta, step);
                 cx.notify();
-                true
+                crate::PanelNavOutcome::ConsumedSilent
             }
             GamepadCommand::Navigate(dir) => {
                 let rows = self.focus_rows(cx);
                 if rows.is_empty() {
                     self.focused_target = None;
-                    return false;
+                    return crate::PanelNavOutcome::Ignored;
                 }
                 let nav_result = navigate_spatial_2d(
                     self.focused_target.as_ref(),
@@ -188,16 +199,18 @@ impl DownloadsPanel {
                         self.pending_scroll_to_focus = true;
                         let _ = self.ensure_focused_visible(&next, cx);
                         cx.notify();
-                        true
+                        crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
                     }
-                    SpatialNavResult::Boundary(_) | SpatialNavResult::Stayed => true,
+                    SpatialNavResult::Boundary(_) | SpatialNavResult::Stayed => {
+                        crate::PanelNavOutcome::ConsumedSilent
+                    }
                 }
             }
             GamepadCommand::Confirm => {
                 let targets = self.focus_targets(cx);
                 if targets.is_empty() {
                     self.focused_target = None;
-                    return false;
+                    return crate::PanelNavOutcome::Ignored;
                 }
                 let target = self
                     .focused_target
@@ -208,9 +221,9 @@ impl DownloadsPanel {
                 self.focused_target = Some(target.clone());
                 self.activate_focus_target(target, cx);
                 cx.notify();
-                true
+                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Confirm)
             }
-            _ => false,
+            _ => crate::PanelNavOutcome::Ignored,
         }
     }
 

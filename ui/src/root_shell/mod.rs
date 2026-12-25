@@ -216,6 +216,21 @@ impl RootShell {
             UiSfxEngine::new(initial_ui_sfx)
         });
         cx.set_global(UiSfxGlobal(Arc::clone(&sfx)));
+        let sfx_for_components = Arc::clone(&sfx);
+        dolphin_components::register_component_sfx(
+            cx,
+            Arc::new(move |ev| {
+                let kind = match ev {
+                    dolphin_components::ComponentSfxEvent::Focus => UiSfxKind::Focus,
+                    dolphin_components::ComponentSfxEvent::Confirm => UiSfxKind::Confirm,
+                    dolphin_components::ComponentSfxEvent::Back => UiSfxKind::Back,
+                    dolphin_components::ComponentSfxEvent::ToggleOn => UiSfxKind::ToggleOn,
+                    dolphin_components::ComponentSfxEvent::ToggleOff => UiSfxKind::ToggleOff,
+                    dolphin_components::ComponentSfxEvent::MenuOpen => UiSfxKind::MenuOpen,
+                };
+                sfx_for_components.play(kind);
+            }),
+        );
 
         let (
             displayed_gamepad_mode,

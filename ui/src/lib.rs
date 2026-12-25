@@ -28,6 +28,30 @@ pub fn play_ui_sfx(cx: &gpui::App, kind: dolphin_ui_sfx::UiSfxKind) {
     }
 }
 
+/// Outcome of routing a gamepad/keyboard command to a panel, distinguishing
+/// boundary/no-op consumption from actions that should play a UI sound effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelNavOutcome {
+    Ignored,
+    ConsumedSilent,
+    Consumed(dolphin_ui_sfx::UiSfxKind),
+}
+
+impl PanelNavOutcome {
+    /// Returns `true` when the command was handled (even if silent at a boundary).
+    pub const fn is_handled(self) -> bool {
+        !matches!(self, Self::Ignored)
+    }
+
+    /// Returns the sound effect to emit for this outcome, if any.
+    pub const fn sfx(self) -> Option<dolphin_ui_sfx::UiSfxKind> {
+        match self {
+            Self::Consumed(kind) => Some(kind),
+            Self::Ignored | Self::ConsumedSilent => None,
+        }
+    }
+}
+
 use gpui::{
     AnyElement, Div, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, Styled, StyledImage, div,
     img, svg,

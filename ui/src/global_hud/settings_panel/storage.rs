@@ -330,44 +330,58 @@ impl SettingsPanel {
         &mut self,
         cmd: GamepadCommand,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> crate::PanelNavOutcome {
         let Some(menu_key) = self.storage_open_row_menu.clone() else {
-            return false;
+            return crate::PanelNavOutcome::Ignored;
         };
         let items = self.storage_menu_items_for_key(&menu_key, cx);
         if items.is_empty() {
             self.storage_open_row_menu = None;
             self.storage_menu_index = 0;
-            return false;
+            return crate::PanelNavOutcome::Ignored;
         }
         let count = items.len();
         match cmd {
             GamepadCommand::Navigate(Direction::Up) => {
-                self.storage_menu_index = (self.storage_menu_index + count - 1) % count;
+                let next = (self.storage_menu_index + count - 1) % count;
+                let changed = next != self.storage_menu_index;
+                self.storage_menu_index = next;
                 cx.notify();
-                true
+                if changed {
+                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                } else {
+                    crate::PanelNavOutcome::ConsumedSilent
+                }
             }
             GamepadCommand::Navigate(Direction::Down) => {
-                self.storage_menu_index = (self.storage_menu_index + 1) % count;
+                let next = (self.storage_menu_index + 1) % count;
+                let changed = next != self.storage_menu_index;
+                self.storage_menu_index = next;
                 cx.notify();
-                true
+                if changed {
+                    crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Focus)
+                } else {
+                    crate::PanelNavOutcome::ConsumedSilent
+                }
             }
-            GamepadCommand::Navigate(Direction::Left | Direction::Right) => true,
+            GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
+                crate::PanelNavOutcome::ConsumedSilent
+            }
             GamepadCommand::Confirm => {
                 let idx = self.storage_menu_index.min(count - 1);
                 self.storage_open_row_menu = None;
                 self.storage_menu_index = 0;
                 (items[idx].3)(self, cx);
                 cx.notify();
-                true
+                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Confirm)
             }
             GamepadCommand::Back => {
                 self.storage_open_row_menu = None;
                 self.storage_menu_index = 0;
                 cx.notify();
-                true
+                crate::PanelNavOutcome::Consumed(dolphin_ui_sfx::UiSfxKind::Back)
             }
-            _ => true,
+            _ => crate::PanelNavOutcome::ConsumedSilent,
         }
     }
 
