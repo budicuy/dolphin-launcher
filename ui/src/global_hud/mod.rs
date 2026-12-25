@@ -726,8 +726,9 @@ pub fn render_image_preview_lightbox(
 ) -> gpui::AnyElement {
     let title = title.into();
     let on_close_backdrop = on_close.clone();
-    let on_close_btn = on_close;
-    div()
+    let on_close_btn = on_close.clone();
+    let on_close_scope = on_close;
+    let backdrop = div()
         .id("global-hud-preview-lightbox-backdrop")
         .absolute()
         .top_0()
@@ -745,6 +746,10 @@ pub fn render_image_preview_lightbox(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
+            dolphin_components::emit_component_sfx(
+                cx,
+                dolphin_components::ComponentSfxEvent::Back,
+            );
             on_close_backdrop(window, cx);
         })
         .child(
@@ -782,32 +787,21 @@ pub fn render_image_preview_lightbox(
                                 .child(title),
                         )
                         .child(
-                            div()
+                            dolphin_components::Button::new("")
                                 .id("global-hud-preview-lightbox-close")
-                                .px(t.scale.space_xs())
-                                .py(t.scale.space_xxs())
-                                .rounded(t.radius.md)
-                                .bg(t.colors.bg_surface_elevated)
-                                .border_1()
-                                .border_color(t.colors.border_subtle)
-                                .hover(|s| {
-                                    s.bg(t.colors.bg_surface_hover)
-                                        .border_color(t.colors.accent_primary)
-                                })
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    on_close_btn(window, cx);
-                                })
-                                .child(
+                                .focus_id("hud_preview_lightbox_close")
+                                .tone(dolphin_components::ButtonTone::Secondary)
+                                .size(dolphin_components::ButtonSize::Sm)
+                                .sfx(Some(dolphin_components::ComponentSfxEvent::Back))
+                                .icon(
                                     gpui::svg()
                                         .path("icons/x.svg")
                                         .size(t.scale.icon_sm())
                                         .text_color(t.colors.text_primary),
-                                ),
+                                )
+                                .on_activate(move |window, cx| {
+                                    on_close_btn(window, cx);
+                                }),
                         ),
                 )
                 .child(
@@ -827,8 +821,35 @@ pub fn render_image_preview_lightbox(
                                 .object_fit(gpui::ObjectFit::Contain),
                         ),
                 ),
-        )
-        .into_any_element()
+        );
+
+    let on_close_handler = on_close_scope.clone();
+    dolphin_components::focus::FocusScope::new(
+        "hud_preview_lightbox",
+        dolphin_components::focus::ScopeLayer::Dialog,
+        backdrop,
+    )
+    .default_node("hud_preview_lightbox_close")
+    .popup_handler(std::rc::Rc::new(move |cmd, window, cx| match cmd {
+        dolphin_components::focus::FocusCommand::Back => {
+            let cb = on_close_handler.clone();
+            window.defer(cx, move |window, cx| cb(window, cx));
+            if let Some(_engine) = cx.try_global::<dolphin_components::focus::FocusEngine>() {
+                cx.global_mut::<dolphin_components::focus::FocusEngine>()
+                    .unmount_scope(&dolphin_components::focus::FocusScopeId::from(
+                        "hud_preview_lightbox",
+                    ));
+            }
+            dolphin_components::focus::FocusHandlerOutcome::Consumed(
+                dolphin_components::ComponentSfxEvent::Back,
+            )
+        }
+        _ => dolphin_components::focus::FocusHandlerOutcome::ConsumedSilent,
+    }))
+    .on_dismiss(move |window, cx| {
+        on_close_scope(window, cx);
+    })
+    .into_any_element()
 }
 
 /// Renders the blurred Dolphin HUD preview lightbox above drawers and modals while keeping

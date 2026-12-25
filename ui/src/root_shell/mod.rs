@@ -1110,7 +1110,16 @@ impl RootShell {
             if cmd == GamepadCommand::Back {
                 self.global_hud
                     .update(cx, |hud, cx| hud.close_hud_preview_lightbox(cx));
-                crate::play_ui_sfx(cx, UiSfxKind::Back);
+                if let Some(_engine) = cx.try_global::<dolphin_components::focus::FocusEngine>() {
+                    cx.global_mut::<dolphin_components::focus::FocusEngine>()
+                        .unmount_scope(&dolphin_components::focus::FocusScopeId::from(
+                            "hud_preview_lightbox",
+                        ));
+                }
+                dolphin_components::emit_component_sfx(
+                    cx,
+                    dolphin_components::ComponentSfxEvent::Back,
+                );
                 let overlay = self.last_active_overlay.clone();
                 self.focus_active_overlay(&overlay, window, cx);
                 cx.notify();
@@ -1126,9 +1135,13 @@ impl RootShell {
 
         if self.is_gamepad_mode_ui(cx) {
             if !self.navigation.read(cx).dialog_queue.is_empty() {
-                return self
-                    .dialog_overlay
-                    .update(cx, |dlg, cx| dlg.handle_gamepad_command(cmd, window, cx));
+                if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                    let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                        focus_cmd, input_mode, window, cx,
+                    );
+                    cx.notify();
+                }
+                return true;
             }
             let active_popup = self.navigation.read(cx).popup.clone();
             match active_popup {
@@ -1159,9 +1172,13 @@ impl RootShell {
         }
 
         if !self.navigation.read(cx).dialog_queue.is_empty() {
-            return self
-                .dialog_overlay
-                .update(cx, |dlg, cx| dlg.handle_gamepad_command(cmd, window, cx));
+            if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                    focus_cmd, input_mode, window, cx,
+                );
+                cx.notify();
+            }
+            return true;
         }
 
         let active_popup = self.navigation.read(cx).popup.clone();
@@ -1239,9 +1256,24 @@ impl RootShell {
         }
 
         if self.navigation.read(cx).context_menu_open {
-            return self
-                .install_context_menu
-                .update(cx, |menu, cx| menu.handle_gamepad_command(cmd, window, cx));
+            if cmd == GamepadCommand::OpenContextMenu {
+                dolphin_components::emit_component_sfx(
+                    cx,
+                    dolphin_components::ComponentSfxEvent::Back,
+                );
+                self.navigation.update(cx, |nav, cx| {
+                    nav.set_context_menu(false);
+                    cx.notify();
+                });
+                return true;
+            }
+            if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                    focus_cmd, input_mode, window, cx,
+                );
+                cx.notify();
+            }
+            return true;
         }
 
         if self.navigation.read(cx).main_view == MainView::Library {

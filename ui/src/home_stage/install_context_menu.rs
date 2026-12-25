@@ -10,13 +10,11 @@ use dolphin_backend_api::LauncherBackend;
 use dolphin_domain::{ActivePopup, GameAction, GameSettingTab, InstallId};
 use dolphin_components::tokens::DesignTokens;
 use dolphin_components::{ActionMenuItem, ActionMenuPanel, ActiveLocale, LocaleExt, ThemeExt};
-use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
 
 use dolphin_home_stage::{clamp_context_menu_y, compute_reordered_ids};
-use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{LibraryEntity, NavigationEntity};
-use crate::gamepad::{current_input_mode, cycle_index};
+use crate::gamepad::cycle_index;
 
 const CONTEXT_MENU_ITEM_COUNT: usize = 6;
 
@@ -147,47 +145,6 @@ impl InstallContextMenu {
             }
         }
     }
-
-    /// Handles gamepad commands for the install context menu.
-    pub fn handle_gamepad_command(
-        &mut self,
-        cmd: GamepadCommand,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.target_install_id.is_none() {
-            return false;
-        }
-        match cmd {
-            GamepadCommand::Navigate(Direction::Up) => {
-                if let Some(next) = cycle_index(Some(self.selected_idx), CONTEXT_MENU_ITEM_COUNT, -1) {
-                    self.selected_idx = next;
-                    crate::play_ui_sfx(cx, UiSfxKind::Focus);
-                    cx.notify();
-                }
-                true
-            }
-            GamepadCommand::Navigate(Direction::Down) => {
-                if let Some(next) = cycle_index(Some(self.selected_idx), CONTEXT_MENU_ITEM_COUNT, 1) {
-                    self.selected_idx = next;
-                    crate::play_ui_sfx(cx, UiSfxKind::Focus);
-                    cx.notify();
-                }
-                true
-            }
-            GamepadCommand::Confirm => {
-                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                self.execute_action(self.selected_idx, cx);
-                true
-            }
-            GamepadCommand::Back | GamepadCommand::OpenContextMenu => {
-                crate::play_ui_sfx(cx, UiSfxKind::Back);
-                self.close_menu(cx);
-                true
-            }
-            _ => false,
-        }
-    }
 }
 
 impl Render for InstallContextMenu {
@@ -223,7 +180,9 @@ impl Render for InstallContextMenu {
         );
         let clamped_y = t.scale.pixels(clamped_y_f32);
 
-        let gamepad_active = current_input_mode(cx) == InputMode::Gamepad;
+        let show_highlight = cx
+            .try_global::<dolphin_components::focus::FocusEngine>()
+            .is_some_and(|e| e.should_show_focus_ring());
         let selected_idx = self.selected_idx;
         let entity = cx.entity();
 
@@ -323,7 +282,7 @@ impl Render for InstallContextMenu {
             .anchor_at(Anchor::TopLeft, point(t.scale.sidebar_width(), clamped_y))
             .width(t.scale.context_menu_width())
             .header(display_name)
-            .highlighted_index(Some(selected_idx), gamepad_active)
+            .highlighted_index(Some(selected_idx), show_highlight)
             .track_focus(self.focus_handle.clone())
             .on_dismiss(move |_, cx| {
                 dismiss_entity.update(cx, |this, cx| {

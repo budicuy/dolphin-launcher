@@ -5,12 +5,11 @@ use gpui::{
     MouseButton, ParentElement, Render, Styled, Window, div,
 };
 use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::focus::{FocusScope, ScopeLayer};
 use dolphin_components::tokens::{DesignTokens, ThemeExt};
-use dolphin_components::{ActiveLocale, LocaleExt};
-use dolphin_gamepad::{Direction, GamepadCommand};
-use dolphin_ui_sfx::UiSfxKind;
+use dolphin_components::{ActiveLocale, ComponentSfxEvent, LocaleExt};
 
-use super::{cycle_modal_focus, focusable_button};
+use super::cycle_modal_focus;
 use crate::entities::NavigationEntity;
 
 /// Modal dialog overlay rendering pending confirmation requests from the navigation dialog queue.
@@ -68,9 +67,8 @@ impl DialogOverlay {
         &self.confirm_button_focus
     }
 
-    /// Confirms and dismisses the topmost dialog.
+    /// Confirms and dismisses the topmost dialog silently (SFX emitted by `Button`/`FocusEngine`).
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
-        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.navigation.update(cx, |nav, cx| {
             nav.pop_dialog();
             cx.notify();
@@ -78,9 +76,8 @@ impl DialogOverlay {
         cx.notify();
     }
 
-    /// Cancels and dismisses the topmost dialog.
+    /// Cancels and dismisses the topmost dialog silently (SFX emitted by `Button`/`FocusEngine`).
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        crate::play_ui_sfx(cx, UiSfxKind::Back);
         self.navigation.update(cx, |nav, cx| {
             nav.pop_dialog();
             cx.notify();
@@ -88,7 +85,7 @@ impl DialogOverlay {
         cx.notify();
     }
 
-    /// Cycles focus across the dialog action buttons.
+    /// Cycles focus across the dialog action buttons (retained for legacy Tab key tests).
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let handles = [
             self.cancel_button_focus.clone(),
@@ -96,43 +93,6 @@ impl DialogOverlay {
         ];
         cycle_modal_focus(&mut self.focused_button_idx, &handles, reverse, window, cx);
         cx.notify();
-    }
-
-    /// Handles gamepad commands for the dialog overlay.
-    pub fn handle_gamepad_command(
-        &mut self,
-        cmd: GamepadCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.navigation.read(cx).dialog_queue.is_empty() {
-            return false;
-        }
-        match cmd {
-            GamepadCommand::Navigate(Direction::Left | Direction::Up) => {
-                crate::play_ui_sfx(cx, UiSfxKind::Move);
-                self.cycle_focus(true, window, cx);
-                true
-            }
-            GamepadCommand::Navigate(Direction::Right | Direction::Down) => {
-                crate::play_ui_sfx(cx, UiSfxKind::Move);
-                self.cycle_focus(false, window, cx);
-                true
-            }
-            GamepadCommand::Confirm => {
-                match self.focused_button_idx {
-                    Some(0) => self.cancel(cx),
-                    Some(1) => self.confirm(cx),
-                    _ => self.confirm(cx),
-                }
-                true
-            }
-            GamepadCommand::Back => {
-                self.cancel(cx);
-                true
-            }
-            _ => false,
-        }
     }
 }
 
@@ -143,60 +103,85 @@ impl Focusable for DialogOverlay {
 }
 
 impl Render for DialogOverlay {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
         let nav_read = self.navigation.read(cx);
         let current_dialog = nav_read.dialog_queue.last().cloned();
 
         let Some(dialog) = current_dialog else {
-            return div().id("dialog_overlay_empty");
+            return div().id("dialog_overlay_empty").into_any_element();
         };
 
         let is_destructive = dialog.is_destructive;
 
         let entity_cancel = cx.entity().clone();
-        let cancel_btn = focusable_button(
-            "dialog_cancel_btn",
-            &self.cancel_button_focus,
-            Button::secondary(cx.tr("common.cancel"))
-                .size(ButtonSize::Md)
-                .tone(ButtonTone::Ghost)
-                .silent(),
-            window,
-            cx,
-            move |_window, cx| {
-                entity_cancel.update(cx, |this, cx| {
-                    this.cancel(cx);
-                });
-            },
-        );
+        let entity_cancel_key = entity_cancel.clone();
+        let cancel_btn = div()
+            .id("dialog_cancel_btn_track")
+            .track_focus(&self.cancel_button_focus)
+            .on_key_down(move |ev: &KeyDownEvent, _w, cx| {
+                if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
+                    entity_cancel_key.update(cx, |this, cx| this.cancel(cx));
+                    cx.stop_propagation();
+                }
+            })
+            .child(
+                Button::secondary(cx.tr("common.cancel"))
+                    .id("dialog_cancel_btn")
+                    .focus_id("dialog_cancel_btn")
+                    .size(ButtonSize::Md)
+                    .tone(ButtonTone::Ghost)
+                    .sfx(Some(ComponentSfxEvent::Back))
+                    .on_activate(move |_window, cx| {
+                        entity_cancel.update(cx, |this, cx| {
+                            this.cancel(cx);
+                        });
+                    }),
+            );
 
         let entity_confirm = cx.entity().clone();
-        let confirm_btn = focusable_button(
-            "dialog_confirm_btn",
-            &self.confirm_button_focus,
-            Button::new(if is_destructive {
-                cx.tr("common.confirm")
-            } else {
-                cx.tr("common.ok")
+        let entity_confirm_key = entity_confirm.clone();
+        let confirm_btn = div()
+            .id("dialog_confirm_btn_track")
+            .track_focus(&self.confirm_button_focus)
+            .on_key_down(move |ev: &KeyDownEvent, _w, cx| {
+                if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Confirm);
+                    entity_confirm_key.update(cx, |this, cx| this.confirm(cx));
+                    cx.stop_propagation();
+                }
             })
-            .size(ButtonSize::Md)
-            .tone(if is_destructive {
-                ButtonTone::Danger
-            } else {
-                ButtonTone::Primary
-            })
-            .silent(),
-            window,
-            cx,
-            move |_window, cx| {
-                entity_confirm.update(cx, |this, cx| {
-                    this.confirm(cx);
-                });
-            },
-        );
+            .child(
+                Button::new(if is_destructive {
+                    cx.tr("common.confirm")
+                } else {
+                    cx.tr("common.ok")
+                })
+                .id("dialog_confirm_btn")
+                .focus_id("dialog_confirm_btn")
+                .size(ButtonSize::Md)
+                .tone(if is_destructive {
+                    ButtonTone::Danger
+                } else {
+                    ButtonTone::Primary
+                })
+                .sfx(Some(ComponentSfxEvent::Confirm))
+                .on_activate(move |_window, cx| {
+                    entity_confirm.update(cx, |this, cx| {
+                        this.confirm(cx);
+                    });
+                }),
+            );
 
-        div()
+        let default_focus = if is_destructive {
+            "dialog_cancel_btn"
+        } else {
+            "dialog_confirm_btn"
+        };
+        let dismiss_entity = cx.entity().clone();
+
+        let overlay = div()
             .id("dialog_overlay_root")
             .track_focus(&self.focus_handle)
             .key_context("dialog_overlay")
@@ -218,6 +203,7 @@ impl Render for DialogOverlay {
             // Esc and Tab keyboard capture
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
+                    dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
                     this.cancel(cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab" {
@@ -278,6 +264,116 @@ impl Render for DialogOverlay {
                             .child(cancel_btn)
                             .child(confirm_btn),
                     ),
-            )
+            );
+
+        FocusScope::new("dialog_overlay", ScopeLayer::Dialog, overlay)
+            .default_node(default_focus)
+            .on_dismiss(move |_, cx| {
+                dismiss_entity.update(cx, |this, cx| this.cancel(cx));
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use dolphin_components::ComponentSfxEvent;
+    use dolphin_components::focus::{
+        FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+        init_focus_engine,
+    };
+    use dolphin_components::{init_design_system, register_component_sfx};
+    use dolphin_domain::DialogRequest;
+    use gpui::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    use super::*;
+
+    #[test]
+    fn dialog_overlay_spatial_left_right_and_escape_dismiss_emit_single_sfx() {
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.spawn(async move |cx| {
+                    let events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+                    let (window, nav, events) = cx.update(|cx| {
+                        init_design_system(cx);
+                        init_focus_engine(cx);
+                        let sink = Arc::clone(&events);
+                        register_component_sfx(cx, Arc::new(move |ev| sink.lock().unwrap().push(ev)));
+                        let nav = cx.new(|_| NavigationEntity::default());
+                        nav.update(cx, |n, cx| {
+                            n.push_dialog(DialogRequest::destructive("Delete?", "Confirm action"));
+                            cx.notify();
+                        });
+                        let s = DesignTokens::default().scale;
+                        let nav_for_view = nav.clone();
+                        let window: gpui::AnyWindowHandle = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(s.pixels(800.0), s.pixels(600.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                |_, cx| cx.new(|cx| DialogOverlay::new(nav_for_view, cx)),
+                            )
+                            .expect("open dialog window")
+                            .into();
+                        window
+                            .update(cx, |_, window, cx| {
+                                let _ = window.draw(cx);
+                            })
+                            .expect("draw");
+                        (window, nav, events)
+                    });
+
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>()
+                                .active_node(&FocusScopeId::from("dialog_overlay")),
+                            Some(&FocusNodeId::from("dialog_cancel_btn"))
+                        );
+                        window
+                            .update(cx, |_, window, cx| {
+                                let _ = FocusEngine::dispatch_command(
+                                    FocusCommand::Navigate(FocusDirection::Right),
+                                    FocusInputMode::Keyboard,
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .expect("right");
+                        assert_eq!(
+                            cx.global::<FocusEngine>()
+                                .active_node(&FocusScopeId::from("dialog_overlay")),
+                            Some(&FocusNodeId::from("dialog_confirm_btn"))
+                        );
+                        window
+                            .update(cx, |_, window, cx| {
+                                let _ = FocusEngine::dispatch_command(
+                                    FocusCommand::Back,
+                                    FocusInputMode::Keyboard,
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .expect("back");
+                    });
+
+                    cx.update(|cx| {
+                        assert!(nav.read(cx).dialog_queue.is_empty());
+                        assert_eq!(
+                            std::mem::take(&mut *events.lock().unwrap()),
+                            vec![ComponentSfxEvent::Focus, ComponentSfxEvent::Back]
+                        );
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
     }
 }
