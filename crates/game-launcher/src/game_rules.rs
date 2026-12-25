@@ -197,9 +197,7 @@ fn parse_optional_graphics_api(raw: Option<&str>) -> Option<GraphicsApi> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate_and_convert_delta(
-    ctx: &str,
+struct RawRuleDeltaFields {
     defaults: Option<RawRuleDefaults>,
     launch_args: Vec<String>,
     env: BTreeMap<String, String>,
@@ -207,7 +205,21 @@ fn validate_and_convert_delta(
     dll_overrides: Vec<String>,
     ensure_files: Vec<RawEnsureFileRule>,
     prefix_symlinks: Vec<RawPrefixSymlinkRule>,
+}
+
+fn validate_and_convert_delta(
+    ctx: &str,
+    fields: RawRuleDeltaFields,
 ) -> Result<RuleDelta, String> {
+    let RawRuleDeltaFields {
+        defaults,
+        launch_args,
+        env,
+        unset_env,
+        dll_overrides,
+        ensure_files,
+        prefix_symlinks,
+    } = fields;
     let (default_graphics_api, default_wayland) = match defaults {
         Some(d) => (
             parse_optional_graphics_api(d.graphics_api.as_deref()),
@@ -358,25 +370,29 @@ impl GameRulesCatalog {
             let key = game_id.trim().to_ascii_lowercase();
             let base = validate_and_convert_delta(
                 &format!("games.{key}"),
-                raw_game.defaults,
-                raw_game.launch_args,
-                raw_game.env,
-                raw_game.unset_env,
-                raw_game.dll_overrides,
-                raw_game.ensure_files,
-                raw_game.prefix_symlinks,
+                RawRuleDeltaFields {
+                    defaults: raw_game.defaults,
+                    launch_args: raw_game.launch_args,
+                    env: raw_game.env,
+                    unset_env: raw_game.unset_env,
+                    dll_overrides: raw_game.dll_overrides,
+                    ensure_files: raw_game.ensure_files,
+                    prefix_symlinks: raw_game.prefix_symlinks,
+                },
             )?;
             let mut runner_overrides = BTreeMap::new();
             for (runner_key, raw_delta) in raw_game.runner_overrides {
                 let delta = validate_and_convert_delta(
                     &format!("games.{key}.runner_overrides.{runner_key}"),
-                    raw_delta.defaults,
-                    raw_delta.launch_args,
-                    raw_delta.env,
-                    raw_delta.unset_env,
-                    raw_delta.dll_overrides,
-                    raw_delta.ensure_files,
-                    raw_delta.prefix_symlinks,
+                    RawRuleDeltaFields {
+                        defaults: raw_delta.defaults,
+                        launch_args: raw_delta.launch_args,
+                        env: raw_delta.env,
+                        unset_env: raw_delta.unset_env,
+                        dll_overrides: raw_delta.dll_overrides,
+                        ensure_files: raw_delta.ensure_files,
+                        prefix_symlinks: raw_delta.prefix_symlinks,
+                    },
                 )?;
                 runner_overrides.insert(runner_key.trim().to_ascii_lowercase(), delta);
             }

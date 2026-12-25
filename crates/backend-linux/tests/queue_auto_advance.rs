@@ -7,7 +7,7 @@ use md5::{Digest, Md5};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::watch;
 
 use dolphin_backend_api::LauncherBackend;
 use dolphin_backend_linux::game_manifest::GameManifestRegistry;
@@ -21,7 +21,7 @@ struct MockServer {
 
 async fn start_gated_mock_server<F>(
     gate_path: &'static str,
-    gate: Arc<Notify>,
+    gate_rx: watch::Receiver<bool>,
     fail_first_gated: bool,
     build_routes: F,
 ) -> MockServer
@@ -42,7 +42,7 @@ where
                 accept_res = listener.accept() => {
                     if let Ok((mut stream, _)) = accept_res {
                         let routes = Arc::clone(&routes);
-                        let gate = Arc::clone(&gate);
+                        let mut gate_rx = gate_rx.clone();
                         let first_gated = Arc::clone(&first_gated);
                         tokio::spawn(async move {
                             let mut buf = [0u8; 4096];
@@ -57,7 +57,7 @@ where
                                 let is_first = path == gate_path
                                     && first_gated.swap(false, Ordering::SeqCst);
                                 if is_first {
-                                    gate.notified().await;
+                                    let _ = gate_rx.wait_for(|&released| released).await;
                                     if fail_first_gated {
                                         let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot-json";
                                         let _ = stream.write_all(resp.as_bytes()).await;
@@ -94,14 +94,17 @@ async fn setup_mock_wuwa_env(
     tmp: &tempfile::TempDir,
     version: &str,
     exe_bytes: &[u8],
-    gate: Arc<Notify>,
+    gate_rx: watch::Receiver<bool>,
     fail_first_gated: bool,
 ) -> (MockServer, LinuxBackendConfig, GameManifestRegistry) {
     let exe_md5 = hex::encode(Md5::digest(exe_bytes));
     let exe_len = exe_bytes.len();
     let version = version.to_string();
 
-    let server = start_gated_mock_server("/wuwa/index.json", gate, fail_first_gated, move |base_url| {
+    // Gate `/cdn/indexFile.json` (download manifest) rather than `/wuwa/index.json` because
+    // background bootstrap version checks also query `/wuwa/index.json` concurrently and could
+    // otherwise consume the single gated/failing response before job 1 starts.
+    let server = start_gated_mock_server("/cdn/indexFile.json", gate_rx, fail_first_gated, move |base_url| {
         let mut routes = HashMap::new();
         let index_json = serde_json::json!({
             "cdnList": [{ "P": 100, "url": format!("{base_url}/cdn/") }],
@@ -173,9 +176,9 @@ async fn setup_mock_wuwa_env(
 async fn queue_auto_advances_when_first_job_completes() {
     let tmp = tempdir().expect("tempdir");
     let exe_bytes = b"wuwa-exe-payload";
-    let gate = Arc::new(Notify::new());
+    let (gate_tx, gate_rx) = watch::channel(false);
     let (_server, config, registry) =
-        setup_mock_wuwa_env(&tmp, "3.9.0", exe_bytes, Arc::clone(&gate), false).await;
+        setup_mock_wuwa_env(&tmp, "3.9.0", exe_bytes, gate_rx, false).await;
 
     let dir1 = tmp.path().join("WuWa1");
     let dir2 = tmp.path().join("WuWa2");
@@ -240,7 +243,7 @@ async fn queue_auto_advances_when_first_job_completes() {
     );
 
     // Release Job 1's HTTP gate; Job 2 must auto-advance without any manual wakeup.
-    gate.notify_waiters();
+    let _ = gate_tx.send(true);
 
     let mut both_done = false;
     for _ in 0..120 {
@@ -273,9 +276,9 @@ async fn queue_auto_advances_when_first_job_completes() {
 async fn queue_auto_advances_when_first_job_errors() {
     let tmp = tempdir().expect("tempdir");
     let exe_bytes = b"wuwa-exe-payload";
-    let gate = Arc::new(Notify::new());
+    let (gate_tx, gate_rx) = watch::channel(false);
     let (_server, config, registry) =
-        setup_mock_wuwa_env(&tmp, "3.9.0", exe_bytes, Arc::clone(&gate), true).await;
+        setup_mock_wuwa_env(&tmp, "3.9.0", exe_bytes, gate_rx, true).await;
 
     let dir1 = tmp.path().join("WuWaErr1");
     let dir2 = tmp.path().join("WuWaOk2");
@@ -339,9 +342,10 @@ async fn queue_auto_advances_when_first_job_errors() {
     );
 
     // Release Job 1's HTTP gate -> returns HTTP 500 -> Job 1 errors; Job 2 must auto-advance & succeed.
-    gate.notify_waiters();
+    let _ = gate_tx.send(true);
 
     let mut job2_done = false;
+    let mut last_snap = None;
     for _ in 0..120 {
         let snap = backend.bootstrap().await.expect("bootstrap poll done");
         let done2 = snap
@@ -351,6 +355,7 @@ async fn queue_auto_advances_when_first_job_errors() {
         let queue_settled = snap.queue.running.is_none()
             && snap.queue.queued.is_empty()
             && snap.queue.completed.len() == 1;
+        last_snap = Some(snap);
         if done2 && queue_settled {
             job2_done = true;
             break;
@@ -360,6 +365,6 @@ async fn queue_auto_advances_when_first_job_errors() {
 
     assert!(
         job2_done,
-        "queued job 2 must automatically acquire the slot and complete after job 1 errors"
+        "queued job 2 must automatically acquire the slot and complete after job 1 errors; last_snap={last_snap:#?}"
     );
 }

@@ -5,14 +5,9 @@
 //! dropdown management for both installed games and Wine prefixes.
 
 use super::*;
+use dolphin_components::tokens::StoragePalette;
 use dolphin_domain::{InstallStorageSummary, PrefixEntryInfo, UninstallOptions};
-use gpui::{ColorExt, Hsla, deferred, hsla};
-
-const GAME_SEGMENT_COLORS: [u32; 5] = [0x3B82F6, 0x06B6D4, 0xA855F7, 0xF59E0B, 0x10B981];
-const LOCAL_GAME_COLOR: u32 = 0x64748B;
-
-const PREFIX_SEGMENT_COLORS: [u32; 5] = [0xD946EF, 0xA855F7, 0xEC4899, 0x6366F1, 0x06B6D4];
-const LEGACY_PREFIX_COLOR: u32 = 0xF59E0B;
+use gpui::{ColorExt, Hsla, deferred};
 
 type RowMenuAction = Rc<dyn Fn(&mut SettingsPanel, &mut Context<SettingsPanel>)>;
 type RowMenuItem = (&'static str, &'static str, bool, RowMenuAction);
@@ -24,43 +19,11 @@ pub(super) enum StorageActiveTab {
     Prefixes,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct BreakdownSegment {
     pub label: String,
     pub size_bytes: u64,
-    pub color: u32,
-}
-
-fn hex_color(rgb: u32) -> Hsla {
-    hex_color_alpha(rgb, 1.0)
-}
-
-fn hex_color_alpha(rgb: u32, alpha: f32) -> Hsla {
-    let r = ((rgb >> 16) & 0xff) as f32 / 255.0;
-    let g = ((rgb >> 8) & 0xff) as f32 / 255.0;
-    let b = (rgb & 0xff) as f32 / 255.0;
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) * 0.5;
-    let d = max - min;
-    let (h, s) = if d.abs() < f32::EPSILON {
-        (0.0, 0.0)
-    } else {
-        let s = if l > 0.5 {
-            d / (2.0 - max - min)
-        } else {
-            d / (max + min)
-        };
-        let h = if (max - r).abs() < f32::EPSILON {
-            ((g - b) / d + if g < b { 6.0 } else { 0.0 }) / 6.0
-        } else if (max - g).abs() < f32::EPSILON {
-            ((b - r) / d + 2.0) / 6.0
-        } else {
-            ((r - g) / d + 4.0) / 6.0
-        };
-        (h, s)
-    };
-    hsla(h, s, l, alpha)
+    pub color: Hsla,
 }
 
 /// Splits a formatted size string like `"556.5 GB"` into `("556.5", "GB")`.
@@ -107,7 +70,7 @@ pub(super) fn build_game_breakdown(
         segments.push(BreakdownSegment {
             label: item.display_name.clone(),
             size_bytes: item.size_bytes,
-            color: GAME_SEGMENT_COLORS[idx % GAME_SEGMENT_COLORS.len()],
+            color: StoragePalette::GAME_SEGMENTS[idx % StoragePalette::GAME_SEGMENTS.len()],
         });
     }
 
@@ -115,7 +78,7 @@ pub(super) fn build_game_breakdown(
         segments.push(BreakdownSegment {
             label: local_label.to_string(),
             size_bytes: local_sum,
-            color: LOCAL_GAME_COLOR,
+            color: StoragePalette::LOCAL_SLATE,
         });
     }
 
@@ -156,7 +119,7 @@ pub(super) fn build_prefix_breakdown(
         segments.push(BreakdownSegment {
             label: name_for_prefix(pfx),
             size_bytes: pfx.size_bytes,
-            color: PREFIX_SEGMENT_COLORS[idx % PREFIX_SEGMENT_COLORS.len()],
+            color: StoragePalette::PREFIX_SEGMENTS[idx % StoragePalette::PREFIX_SEGMENTS.len()],
         });
     }
 
@@ -164,7 +127,7 @@ pub(super) fn build_prefix_breakdown(
         segments.push(BreakdownSegment {
             label: legacy_label.to_string(),
             size_bytes: legacy_sum,
-            color: LEGACY_PREFIX_COLOR,
+            color: StoragePalette::LEGACY_AMBER,
         });
     }
 
@@ -271,24 +234,24 @@ impl SettingsPanel {
         for (i, path) in icon_paths.into_iter().take(4).enumerate() {
             let mut badge = crate::render_game_icon_badge(
                 path.as_deref(),
-                gpui::px(28.0),
+                t.scale.pixels(28.0),
                 t.radius.sm,
-                gpui::px(14.0),
+                t.scale.pixels(14.0),
                 t.colors.bg_surface_elevated,
                 t,
             )
             .border_2()
             .border_color(t.colors.bg_surface);
             if i > 0 {
-                badge = badge.ml(gpui::px(-8.0));
+                badge = badge.ml(t.scale.pixels(-8.0));
             }
             row = row.child(badge);
         }
         if overflow > 0 {
             row = row.child(
                 div()
-                    .ml(gpui::px(-8.0))
-                    .size(gpui::px(28.0))
+                    .ml(t.scale.pixels(-8.0))
+                    .size(t.scale.pixels(28.0))
                     .rounded(t.radius.sm)
                     .bg(t.colors.bg_surface_elevated)
                     .border_2()
@@ -296,7 +259,7 @@ impl SettingsPanel {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(gpui::px(10.0))
+                    .text_size(t.scale.pixels(10.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(t.colors.text_primary)
                     .child(format!("+{overflow}")),
@@ -309,13 +272,13 @@ impl SettingsPanel {
         let sum: u64 = segments.iter().map(|s| s.size_bytes).sum();
         let mut bar = div()
             .w_full()
-            .h(gpui::px(8.0))
+            .h(t.scale.pixels(8.0))
             .rounded_full()
             .bg(t.colors.bg_surface_elevated)
             .overflow_hidden()
             .flex()
             .flex_row()
-            .gap(gpui::px(2.0));
+            .gap(t.scale.pixels(2.0));
 
         if sum > 0 {
             for seg in segments {
@@ -329,7 +292,7 @@ impl SettingsPanel {
                         .flex_basis(gpui::relative(weight))
                         .flex_grow(1.0)
                         .rounded_full()
-                        .bg(hex_color(seg.color)),
+                        .bg(seg.color),
                 );
             }
         }
@@ -340,7 +303,7 @@ impl SettingsPanel {
             .flex_row()
             .flex_wrap()
             .gap_x(t.scale.space_sm())
-            .gap_y(gpui::px(4.0));
+            .gap_y(t.scale.pixels(4.0));
 
         for seg in segments {
             legend = legend.child(
@@ -348,16 +311,16 @@ impl SettingsPanel {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(gpui::px(5.0))
+                    .gap(t.scale.pixels(5.0))
                     .child(
                         div()
-                            .size(gpui::px(7.0))
+                            .size(t.scale.pixels(7.0))
                             .rounded_full()
-                            .bg(hex_color(seg.color)),
+                            .bg(seg.color),
                     )
                     .child(
                         div()
-                            .text_size(gpui::px(11.0))
+                            .text_size(t.scale.pixels(11.0))
                             .text_color(t.colors.text_muted)
                             .child(short_legend_label(&seg.label)),
                     ),
@@ -368,7 +331,7 @@ impl SettingsPanel {
             .w_full()
             .flex()
             .flex_col()
-            .gap(gpui::px(8.0))
+            .gap(t.scale.pixels(8.0))
             .child(bar)
             .child(legend)
             .into_any_element()
@@ -381,7 +344,7 @@ impl SettingsPanel {
         change_btn_id: &'static str,
         target_tab: StorageActiveTab,
         icon_path: &'static str,
-        accent_hex: u32,
+        accent_hex: Hsla,
         title: &'static str,
         subtitle: String,
         total_bytes: u64,
@@ -397,12 +360,12 @@ impl SettingsPanel {
         let active = self.storage_active_tab == target_tab;
         let (size_num, size_unit) = split_size_value_unit(total_bytes);
         let border_col = if active {
-            hex_color_alpha(accent_hex, 0.78)
+            accent_hex.opacity(0.78)
         } else {
             t.colors.border_subtle
         };
         let bg_col = if active {
-            hex_color_alpha(accent_hex, 0.08)
+            accent_hex.opacity(0.08)
         } else {
             t.colors.bg_surface
         };
@@ -421,7 +384,7 @@ impl SettingsPanel {
             .cursor_pointer()
             .hover(|s| {
                 s.border_color(if active {
-                    hex_color_alpha(accent_hex, 0.9)
+                    accent_hex.opacity(0.9)
                 } else {
                     t.colors.border_divider
                 })
@@ -440,14 +403,14 @@ impl SettingsPanel {
             .child(
                 div()
                     .absolute()
-                    .right(gpui::px(-10.0))
-                    .bottom(gpui::px(-10.0))
+                    .right(t.scale.pixels(-10.0))
+                    .bottom(t.scale.pixels(-10.0))
                     .opacity(0.06)
                     .child(
                         svg()
                             .path(icon_path)
-                            .size(gpui::px(88.0))
-                            .text_color(hex_color(accent_hex)),
+                            .size(t.scale.pixels(88.0))
+                            .text_color(accent_hex),
                     ),
             )
             // Card header (icon + title + count — NO ⋯ menu)
@@ -459,19 +422,19 @@ impl SettingsPanel {
                     .gap(t.scale.space_sm())
                     .child(
                         div()
-                            .size(gpui::px(36.0))
+                            .size(t.scale.pixels(36.0))
                             .rounded(t.radius.md)
-                            .bg(hex_color_alpha(accent_hex, 0.16))
+                            .bg(accent_hex.opacity(0.16))
                             .border_1()
-                            .border_color(hex_color_alpha(accent_hex, 0.35))
+                            .border_color(accent_hex.opacity(0.35))
                             .flex()
                             .items_center()
                             .justify_center()
                             .child(
                                 svg()
                                     .path(icon_path)
-                                    .size(gpui::px(18.0))
-                                    .text_color(hex_color(accent_hex)),
+                                    .size(t.scale.pixels(18.0))
+                                    .text_color(accent_hex),
                             ),
                     )
                     .child(
@@ -510,20 +473,20 @@ impl SettingsPanel {
                             .flex()
                             .flex_row()
                             .items_baseline()
-                            .gap(gpui::px(6.0))
+                            .gap(t.scale.pixels(6.0))
                             .child(
                                 div()
-                                    .text_size(gpui::px(30.0))
-                                    .line_height(gpui::px(34.0))
+                                    .text_size(t.scale.pixels(30.0))
+                                    .line_height(t.scale.pixels(34.0))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(t.colors.text_primary)
                                     .child(size_num),
                             )
                             .child(
                                 div()
-                                    .text_size(gpui::px(13.0))
+                                    .text_size(t.scale.pixels(13.0))
                                     .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(hex_color(accent_hex))
+                                    .text_color(accent_hex)
                                     .child(size_unit),
                             ),
                     )
@@ -549,10 +512,10 @@ impl SettingsPanel {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(gpui::px(2.0))
+                            .gap(t.scale.pixels(2.0))
                             .child(
                                 div()
-                                    .text_size(gpui::px(10.0))
+                                    .text_size(t.scale.pixels(10.0))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(t.colors.text_muted)
                                     .child(footer_label.to_uppercase()),
@@ -562,11 +525,11 @@ impl SettingsPanel {
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(gpui::px(5.0))
+                                    .gap(t.scale.pixels(5.0))
                                     .child(
                                         svg()
                                             .path("icons/folder.svg")
-                                            .size(gpui::px(12.0))
+                                            .size(t.scale.pixels(12.0))
                                             .text_color(t.colors.text_muted),
                                     )
                                     .child(
@@ -614,7 +577,7 @@ impl SettingsPanel {
         let mut btn_wrap = div().relative().child(
             div()
                 .id(SharedString::from(button_id))
-                .size(gpui::px(28.0))
+                .size(t.scale.pixels(28.0))
                 .rounded(t.radius.sm)
                 .flex()
                 .items_center()
@@ -623,10 +586,10 @@ impl SettingsPanel {
                 .bg(if is_open {
                     t.colors.bg_surface_elevated
                 } else {
-                    hsla(0.0, 0.0, 0.0, 0.0)
+                    t.colors.transparent
                 })
                 .hover(|s| s.bg(t.colors.bg_surface_elevated))
-                .text_size(gpui::px(16.0))
+                .text_size(t.scale.pixels(16.0))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(t.colors.text_secondary)
                 .child("⋯")
@@ -645,9 +608,9 @@ impl SettingsPanel {
             let mut popup = div()
                 .absolute()
                 .right_0()
-                .top(gpui::px(32.0))
-                .w(gpui::px(196.0))
-                .p(gpui::px(4.0))
+                .top(t.scale.pixels(32.0))
+                .w(t.scale.pixels(196.0))
+                .p(t.scale.pixels(4.0))
                 .rounded(t.radius.md)
                 .bg(t.colors.bg_surface_elevated)
                 .border_1()
@@ -655,7 +618,7 @@ impl SettingsPanel {
                 .shadow_lg()
                 .flex()
                 .flex_col()
-                .gap(gpui::px(2.0));
+                .gap(t.scale.pixels(2.0));
 
             for (idx, (icon_path, label, is_danger, action)) in items.into_iter().enumerate() {
                 let text_col = if is_danger {
@@ -668,7 +631,7 @@ impl SettingsPanel {
                         .id(SharedString::from(format!("gp_st_mi_{menu_key}_{idx}")))
                         .w_full()
                         .px(t.scale.space_sm())
-                        .py(gpui::px(7.0))
+                        .py(t.scale.pixels(7.0))
                         .rounded(t.radius.sm)
                         .flex()
                         .flex_row()
@@ -691,7 +654,7 @@ impl SettingsPanel {
                         .child(
                             svg()
                                 .path(icon_path)
-                                .size(gpui::px(14.0))
+                                .size(t.scale.pixels(14.0))
                                 .text_color(text_col),
                         )
                         .child(
@@ -734,11 +697,11 @@ impl SettingsPanel {
             )
             .child(
                 div()
-                    .px(gpui::px(8.0))
-                    .py(gpui::px(2.0))
+                    .px(t.scale.pixels(8.0))
+                    .py(t.scale.pixels(2.0))
                     .rounded_full()
                     .bg(t.colors.bg_surface_elevated)
-                    .text_size(gpui::px(11.0))
+                    .text_size(t.scale.pixels(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.colors.text_secondary)
                     .child(format!(
@@ -848,9 +811,9 @@ impl SettingsPanel {
                             .gap(t.scale.space_sm())
                             .child(crate::render_game_icon_badge(
                                 icon_path.as_deref(),
-                                gpui::px(36.0),
+                                t.scale.pixels(36.0),
                                 t.radius.sm,
-                                gpui::px(18.0),
+                                t.scale.pixels(18.0),
                                 t.colors.bg_surface_elevated,
                                 t,
                             ))
@@ -860,7 +823,7 @@ impl SettingsPanel {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap(gpui::px(2.0))
+                                    .gap(t.scale.pixels(2.0))
                                     .child(
                                         div()
                                             .text_size(t.typography.sm())
@@ -1018,11 +981,11 @@ impl SettingsPanel {
             )
             .child(
                 div()
-                    .px(gpui::px(8.0))
-                    .py(gpui::px(2.0))
+                    .px(t.scale.pixels(8.0))
+                    .py(t.scale.pixels(2.0))
                     .rounded_full()
                     .bg(t.colors.bg_surface_elevated)
-                    .text_size(gpui::px(11.0))
+                    .text_size(t.scale.pixels(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.colors.text_secondary)
                     .child(format!(
@@ -1097,7 +1060,7 @@ impl SettingsPanel {
 
                 let leading_icon: AnyElement = if is_legacy_group {
                     div()
-                        .size(gpui::px(36.0))
+                        .size(t.scale.pixels(36.0))
                         .rounded(t.radius.sm)
                         .bg(t.colors.warning.opacity(0.14))
                         .border_1()
@@ -1108,16 +1071,16 @@ impl SettingsPanel {
                         .child(
                             svg()
                                 .path("icons/folder.svg")
-                                .size(gpui::px(18.0))
+                                .size(t.scale.pixels(18.0))
                                 .text_color(t.colors.warning),
                         )
                         .into_any_element()
                 } else {
                     crate::render_game_icon_badge(
                         icon_path.as_deref(),
-                        gpui::px(36.0),
+                        t.scale.pixels(36.0),
                         t.radius.sm,
-                        gpui::px(18.0),
+                        t.scale.pixels(18.0),
                         t.colors.bg_surface_elevated,
                         t,
                     )
@@ -1153,7 +1116,7 @@ impl SettingsPanel {
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
-                                        .gap(gpui::px(2.0))
+                                        .gap(t.scale.pixels(2.0))
                                         .child(
                                             div()
                                                 .text_size(t.typography.sm())
@@ -1234,11 +1197,11 @@ impl SettingsPanel {
                     )
                     .child(
                         div()
-                            .px(gpui::px(8.0))
-                            .py(gpui::px(2.0))
+                            .px(t.scale.pixels(8.0))
+                            .py(t.scale.pixels(2.0))
                             .rounded_full()
                             .bg(t.colors.warning.opacity(0.16))
-                            .text_size(gpui::px(11.0))
+                            .text_size(t.scale.pixels(11.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.colors.warning)
                             .child(legacy_prefixes.len().to_string()),
@@ -1342,7 +1305,7 @@ impl SettingsPanel {
             "gp_st_change_install_dir",
             StorageActiveTab::Games,
             "icons/gamepad.svg",
-            0x3B82F6,
+            StoragePalette::GAME_BLUE,
             cx.tr("settings.storage_games_card_title"),
             games_subtitle,
             games_total,
@@ -1361,7 +1324,7 @@ impl SettingsPanel {
             "gp_st_change_prefix_dir",
             StorageActiveTab::Prefixes,
             "icons/layers.svg",
-            0xD946EF,
+            StoragePalette::PREFIX_MAGENTA,
             cx.tr("settings.storage_prefixes_card_title"),
             prefixes_subtitle,
             prefixes_total,

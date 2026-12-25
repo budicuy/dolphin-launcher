@@ -1113,7 +1113,7 @@ impl LocalRuntimeRequiredModal {
                 let bar_el = if *total_bytes > 0 {
                     div()
                         .w_full()
-                        .h(gpui::px(6.0))
+                        .h(t.scale.pixels(6.0))
                         .rounded_full()
                         .bg(t.colors.bg_surface_hover)
                         .overflow_hidden()

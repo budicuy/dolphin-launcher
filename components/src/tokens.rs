@@ -78,6 +78,41 @@ impl RootPalette {
     pub const OPACITY_RING_PULSE_RANGE: f32 = 0.85;
 }
 
+/// Semantic chart/accent colors for the unified Storage breakdown cards.
+pub struct StoragePalette;
+
+impl StoragePalette {
+    pub const GAME_BLUE: Hsla = gpui::hsla(217.2 / 360.0, 0.91, 0.60, 1.0);
+    pub const GAME_CYAN: Hsla = gpui::hsla(188.7 / 360.0, 0.94, 0.43, 1.0);
+    pub const GAME_PURPLE: Hsla = gpui::hsla(270.7 / 360.0, 0.91, 0.65, 1.0);
+    pub const GAME_AMBER: Hsla = gpui::hsla(37.7 / 360.0, 0.92, 0.50, 1.0);
+    pub const GAME_EMERALD: Hsla = gpui::hsla(160.1 / 360.0, 0.84, 0.39, 1.0);
+    pub const LOCAL_SLATE: Hsla = gpui::hsla(215.4 / 360.0, 0.16, 0.47, 1.0);
+
+    pub const PREFIX_MAGENTA: Hsla = gpui::hsla(292.2 / 360.0, 0.84, 0.61, 1.0);
+    pub const PREFIX_PURPLE: Hsla = gpui::hsla(270.7 / 360.0, 0.91, 0.65, 1.0);
+    pub const PREFIX_PINK: Hsla = gpui::hsla(330.4 / 360.0, 0.81, 0.60, 1.0);
+    pub const PREFIX_INDIGO: Hsla = gpui::hsla(238.7 / 360.0, 0.84, 0.67, 1.0);
+    pub const PREFIX_CYAN: Hsla = gpui::hsla(188.7 / 360.0, 0.94, 0.43, 1.0);
+    pub const LEGACY_AMBER: Hsla = gpui::hsla(37.7 / 360.0, 0.92, 0.50, 1.0);
+
+    pub const GAME_SEGMENTS: [Hsla; 5] = [
+        Self::GAME_BLUE,
+        Self::GAME_CYAN,
+        Self::GAME_PURPLE,
+        Self::GAME_AMBER,
+        Self::GAME_EMERALD,
+    ];
+
+    pub const PREFIX_SEGMENTS: [Hsla; 5] = [
+        Self::PREFIX_MAGENTA,
+        Self::PREFIX_PURPLE,
+        Self::PREFIX_PINK,
+        Self::PREFIX_INDIGO,
+        Self::PREFIX_CYAN,
+    ];
+}
+
 const fn shift_lightness(mut color: Hsla, delta: f32) -> Hsla {
     color.color.lightness = (color.color.lightness + delta).clamp(0.0, 1.0);
     color
