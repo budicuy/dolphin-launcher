@@ -37,6 +37,7 @@ pub struct PathInput {
     browse_label_key: &'static str,
     browse_tone: ButtonTone,
     browse_focus_handle: FocusHandle,
+    browse_focus_id: Option<crate::focus::FocusNodeId>,
     focus_rings: PathFocusRings,
     on_text_bounds: Option<BoundsCallback>,
     on_browse_bounds: Option<BoundsCallback>,
@@ -53,13 +54,28 @@ impl PathInput {
             browse_label_key: "common.browse",
             browse_tone: ButtonTone::Secondary,
             browse_focus_handle,
+            browse_focus_id: None,
             focus_rings: PathFocusRings::default(),
             on_text_bounds: None,
             on_browse_bounds: None,
         }
     }
 
-    /// Overrides the i18n label key and tone of the action button (defaults to `"common.browse"` / `Secondary`).
+    /// Sets explicit [`crate::focus::FocusNodeId`]s for the text field and `Browse`/`Change` button.
+    pub fn set_focus_ids(
+        &mut self,
+        text_id: impl Into<crate::focus::FocusNodeId>,
+        browse_id: impl Into<crate::focus::FocusNodeId>,
+        cx: &mut Context<Self>,
+    ) {
+        let tid = text_id.into();
+        self.input.update(cx, |ti, _| {
+            ti.set_focus_id(tid);
+        });
+        self.browse_focus_id = Some(browse_id.into());
+    }
+
+    /// Sets the i18n label key and tone of the action button (defaults to `"common.browse"` / `Secondary`).
     pub fn set_browse_button(&mut self, label_key: &'static str, tone: ButtonTone) {
         self.browse_label_key = label_key;
         self.browse_tone = tone;
@@ -283,12 +299,24 @@ impl Render for PathInput {
                         }
                     }))
                     .child(
-                        Button::new(cx.tr(self.browse_label_key))
-                            .tone(self.browse_tone)
-                            .size(crate::button::ButtonSize::Md)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.browse(cx);
-                            })),
+                        {
+                            let browse_fid = self.browse_focus_id.clone().unwrap_or_else(|| {
+                                crate::focus::FocusNodeId::new(format!(
+                                    "path_browse_{}",
+                                    cx.entity_id().as_u64()
+                                ))
+                            });
+                            let weak_browse = cx.entity().downgrade();
+                            Button::new(cx.tr(self.browse_label_key))
+                                .focus_id(browse_fid)
+                                .tone(self.browse_tone)
+                                .size(crate::button::ButtonSize::Md)
+                                .on_activate(move |_, cx| {
+                                    let _ = weak_browse.update(cx, |this, cx| {
+                                        this.browse(cx);
+                                    });
+                                })
+                        },
                     ),
             )
     }

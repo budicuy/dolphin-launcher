@@ -505,6 +505,19 @@ impl FocusEngine {
         }
     }
 
+    /// Immediately removes a closing scope (e.g. a popup dismissing) and restores its
+    /// `return_target` on the underlying scope without waiting for the next deferred prune.
+    pub fn unmount_scope(&mut self, scope_id: &FocusScopeId) {
+        self.seen_scopes_this_frame.remove(scope_id);
+        if let Some(removed) = self.scopes.remove(scope_id)
+            && let Some((ret_scope_id, ret_node_id)) = removed.return_target
+            && let Some(scope) = self.scopes.get_mut(&ret_scope_id)
+            && let Some(node) = scope.find_node(&ret_node_id).cloned()
+        {
+            scope.set_active(&node);
+        }
+    }
+
     /// Prunes scopes that did not render in the latest frame and restores `return_focus`
     /// onto the underlying scope when a higher-layer scope unmounts.
     pub fn prune_unmounted_scopes(&mut self) {

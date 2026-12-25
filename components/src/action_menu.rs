@@ -8,6 +8,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, svg,
 };
 
+use crate::focus::{
+    FocusCallback, FocusCommand, FocusDirection, FocusHandlerOutcome, FocusNeighbors, FocusNode,
+    FocusNodeId, FocusRole, FocusScope, FocusScopeId, ScopeLayer,
+};
 use crate::tokens::ThemeExt;
 
 /// Action callback invoked when an [`ActionMenuItem`] is selected.
@@ -224,8 +228,11 @@ impl RenderOnce for ActionMenuPanel {
         let width = self.width.unwrap_or_else(|| t.scale.context_menu_width());
         let on_dismiss = self.on_dismiss;
         let on_dismiss_key = on_dismiss.clone();
+        let panel_on_dismiss = on_dismiss.clone();
         let on_navigate = self.on_navigate;
+        let panel_on_navigate = on_navigate.clone();
         let on_confirm = self.on_confirm;
+        let panel_on_confirm = on_confirm.clone();
         let trigger_bounds = self.trigger_bounds;
         let highlighted_index = self.highlighted_index;
         let show_highlight = self.show_highlight;
@@ -233,6 +240,7 @@ impl RenderOnce for ActionMenuPanel {
 
         let item_callbacks: Vec<ActionMenuCallback> =
             self.items.iter().map(|it| Rc::clone(&it.on_select)).collect();
+        let panel_item_callbacks = item_callbacks.clone();
 
         let mut panel = div()
             .id(self.id)
@@ -420,12 +428,69 @@ impl RenderOnce for ActionMenuPanel {
             );
         }
 
+        let panel_highlighted = highlighted_index;
+        let popup_scope_id = FocusScopeId::new(format!("action_menu_{menu_id_prefix}"));
+        let popup_scope_close = popup_scope_id.clone();
+
+        let wrapped = FocusScope::new(popup_scope_id, ScopeLayer::Popup, panel).popup_handler(
+            Rc::new(move |cmd, window, cx| match cmd {
+                FocusCommand::Navigate(FocusDirection::Up) => {
+                    if let Some(ref nav) = panel_on_navigate
+                        && nav(-1, window, cx)
+                    {
+                        FocusHandlerOutcome::Consumed(crate::ComponentSfxEvent::Focus)
+                    } else {
+                        FocusHandlerOutcome::ConsumedSilent
+                    }
+                }
+                FocusCommand::Navigate(FocusDirection::Down) => {
+                    if let Some(ref nav) = panel_on_navigate
+                        && nav(1, window, cx)
+                    {
+                        FocusHandlerOutcome::Consumed(crate::ComponentSfxEvent::Focus)
+                    } else {
+                        FocusHandlerOutcome::ConsumedSilent
+                    }
+                }
+                FocusCommand::Navigate(FocusDirection::Left | FocusDirection::Right)
+                | FocusCommand::CycleTab(_) => FocusHandlerOutcome::ConsumedSilent,
+                FocusCommand::Activate => {
+                    let result = if let Some(ref confirm) = panel_on_confirm {
+                        confirm(window, cx);
+                        FocusHandlerOutcome::Consumed(crate::ComponentSfxEvent::Confirm)
+                    } else if let Some(idx) = panel_highlighted
+                        && let Some(cb) = panel_item_callbacks.get(idx)
+                    {
+                        cb(window, cx);
+                        FocusHandlerOutcome::Consumed(crate::ComponentSfxEvent::Confirm)
+                    } else {
+                        FocusHandlerOutcome::ConsumedSilent
+                    };
+                    if let Some(_engine) = cx.try_global::<crate::focus::FocusEngine>() {
+                        cx.global_mut::<crate::focus::FocusEngine>()
+                            .unmount_scope(&popup_scope_close);
+                    }
+                    result
+                }
+                FocusCommand::Back => {
+                    if let Some(ref dismiss) = panel_on_dismiss {
+                        dismiss(window, cx);
+                    }
+                    if let Some(_engine) = cx.try_global::<crate::focus::FocusEngine>() {
+                        cx.global_mut::<crate::focus::FocusEngine>()
+                            .unmount_scope(&popup_scope_close);
+                    }
+                    FocusHandlerOutcome::Consumed(crate::ComponentSfxEvent::Back)
+                }
+            }),
+        );
+
         let mut anchor = anchored().snap_to_window();
         if let Some(pos) = self.position {
             anchor = anchor.anchor(self.anchor).position(pos);
         }
 
-        deferred(anchor.child(panel)).priority(20)
+        deferred(anchor.child(wrapped)).priority(20)
     }
 }
 
@@ -436,6 +501,8 @@ impl RenderOnce for ActionMenuPanel {
 #[derive(IntoElement)]
 pub struct ActionMenu {
     id: ElementId,
+    focus_id: Option<FocusNodeId>,
+    neighbors: FocusNeighbors,
     trigger: gpui::AnyElement,
     trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     open: bool,
@@ -447,6 +514,7 @@ pub struct ActionMenu {
     highlighted_index: Option<usize>,
     show_highlight: bool,
     focus_handle: Option<FocusHandle>,
+    on_open: Option<FocusCallback>,
     on_dismiss: Option<ActionMenuDismissHandler>,
     on_navigate: Option<ActionMenuNavigateHandler>,
     on_confirm: Option<ActionMenuCallback>,
@@ -462,6 +530,8 @@ impl ActionMenu {
     ) -> Self {
         Self {
             id: id.into(),
+            focus_id: None,
+            neighbors: FocusNeighbors::default(),
             trigger: trigger.into_any_element(),
             trigger_bounds,
             open: false,
@@ -473,10 +543,29 @@ impl ActionMenu {
             highlighted_index: None,
             show_highlight: false,
             focus_handle: None,
+            on_open: None,
             on_dismiss: None,
             on_navigate: None,
             on_confirm: None,
         }
+    }
+
+    /// Sets an explicit [`FocusNodeId`] for the menu trigger focus stop.
+    pub fn focus_id(mut self, focus_id: impl Into<FocusNodeId>) -> Self {
+        self.focus_id = Some(focus_id.into());
+        self
+    }
+
+    /// Sets explicit directional neighbor overrides for the trigger stop.
+    pub fn neighbors(mut self, neighbors: FocusNeighbors) -> Self {
+        self.neighbors = neighbors;
+        self
+    }
+
+    /// Attaches a silent callback invoked when keyboard/gamepad activates the trigger to open.
+    pub fn on_open(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(handler));
+        self
     }
 
     /// Controls whether the floating menu panel is currently open.
@@ -551,13 +640,33 @@ impl RenderOnce for ActionMenu {
         let bounds_cell = Rc::clone(&self.trigger_bounds);
 
         let wrap_id = ElementId::Name(format!("{}_wrap", self.id).into());
+        let trigger_el = if let Some(focus_id) = self.focus_id {
+            let sfx = if self.open {
+                Some(crate::ComponentSfxEvent::Back)
+            } else {
+                Some(crate::ComponentSfxEvent::MenuOpen)
+            };
+            let activate_cb = if self.open {
+                self.on_dismiss.clone()
+            } else {
+                self.on_open.clone()
+            };
+            FocusNode::new(focus_id, FocusRole::MenuTrigger, self.trigger)
+                .activate_sfx(sfx)
+                .neighbors(self.neighbors)
+                .on_activate_rc(activate_cb)
+                .into_any_element()
+        } else {
+            self.trigger
+        };
+
         let mut wrap = div()
             .id(wrap_id)
             .relative()
             .on_prepaint(move |info, _, _| {
                 bounds_cell.set(Some(info.bounds));
             })
-            .child(self.trigger);
+            .child(trigger_el);
 
         if self.open {
             let mut panel = ActionMenuPanel::new(self.id, self.items)

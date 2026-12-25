@@ -15,8 +15,12 @@ use gpui::{
     Render, ShapedText, SharedString, Styled, Task, TextRun, UTF16Selection, Window, canvas, div,
 };
 
+use crate::focus::{
+    FocusEngine, FocusNeighbors, FocusNode, FocusNodeId, FocusRole, is_node_editing,
+    is_node_visually_focused,
+};
 use crate::text_buffer::TextBuffer;
-use crate::tokens::ThemeExt;
+use crate::tokens::{ThemeExt, focus_glow_shadow};
 
 #[derive(Clone)]
 struct InputLayoutSnapshot {
@@ -32,6 +36,8 @@ pub type TextInputChangeHandler = Box<dyn Fn(&str, &mut Window, &mut Context<Tex
 /// Single-line interactive text input primitive.
 pub struct TextInput {
     pub focus_handle: FocusHandle,
+    focus_id: Option<FocusNodeId>,
+    neighbors: FocusNeighbors,
     pub buffer: TextBuffer,
     pub placeholder: SharedString,
     pub disabled: bool,
@@ -50,6 +56,8 @@ impl TextInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
+            focus_id: None,
+            neighbors: FocusNeighbors::default(),
             buffer: TextBuffer::new(true),
             placeholder: SharedString::default(),
             disabled: false,
@@ -62,6 +70,23 @@ impl TextInput {
             last_layout: Rc::new(RefCell::new(None)),
             cached_shaped_text: None,
         }
+    }
+
+    /// Sets an explicit [`FocusNodeId`] used for spatial focus registration.
+    pub fn focus_id(mut self, focus_id: impl Into<FocusNodeId>) -> Self {
+        self.focus_id = Some(focus_id.into());
+        self
+    }
+
+    /// Updates the explicit [`FocusNodeId`] in place.
+    pub fn set_focus_id(&mut self, focus_id: impl Into<FocusNodeId>) {
+        self.focus_id = Some(focus_id.into());
+    }
+
+    /// Sets explicit directional neighbor overrides.
+    pub fn neighbors(mut self, neighbors: FocusNeighbors) -> Self {
+        self.neighbors = neighbors;
+        self
     }
 
     /// Sets placeholder string.
@@ -231,6 +256,32 @@ impl TextInput {
                 cx.stop_propagation();
                 cx.notify();
             }
+            "escape" => {
+                let fid = self.focus_id.clone().unwrap_or_else(|| {
+                    FocusNodeId::new(format!("text_input_{}", cx.entity_id().as_u64()))
+                });
+                if let Some(engine) = cx.try_global::<FocusEngine>()
+                    && engine.is_editing(&fid)
+                {
+                    cx.global_mut::<FocusEngine>().exit_text_edit(Some(&fid));
+                    crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }
+            "enter" => {
+                let fid = self.focus_id.clone().unwrap_or_else(|| {
+                    FocusNodeId::new(format!("text_input_{}", cx.entity_id().as_u64()))
+                });
+                if let Some(engine) = cx.try_global::<FocusEngine>()
+                    && engine.is_editing(&fid)
+                {
+                    cx.global_mut::<FocusEngine>().exit_text_edit(Some(&fid));
+                    crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }
             // Printable character input is delivered via `EntityInputHandler::replace_text_in_range`
             // registered through `window.handle_input(...)`. Inserting `key_char` here as well
             // causes double characters on desktop/IME backends.
@@ -356,7 +407,13 @@ impl EntityInputHandler for TextInput {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
-        let is_focused = self.focus_handle.is_focused(window);
+        let focus_id = self
+            .focus_id
+            .clone()
+            .unwrap_or_else(|| FocusNodeId::new(format!("text_input_{}", cx.entity_id().as_u64())));
+        let visually_focused = !self.disabled && is_node_visually_focused(cx, &focus_id);
+        let is_editing = !self.disabled && is_node_editing(cx, &focus_id);
+        let is_focused = self.focus_handle.is_focused(window) || is_editing;
 
         // Zero CPU cursor blink: task runs only while focused
         if is_focused {
@@ -391,7 +448,9 @@ impl Render for TextInput {
             t.colors.bg_input
         };
 
-        let border_color = if is_focused {
+        let border_color = if is_editing {
+            t.colors.accent_primary
+        } else if is_focused || visually_focused {
             t.colors.border_focus
         } else {
             t.colors.border_subtle
@@ -481,21 +540,33 @@ impl Render for TextInput {
             .h(t.scale.control_height_md())
             .px(t.scale.space_md())
             .rounded(t.radius.md)
-            .border_1()
+            .border(if visually_focused || is_editing {
+                t.scale.border_focus()
+            } else {
+                t.scale.border_thin()
+            })
             .border_color(border_color)
             .bg(bg)
             .font_family(t.typography.font_sans)
             .text_size(t.typography.body())
             .track_focus(&self.focus_handle);
 
+        if visually_focused {
+            container = container.shadow(focus_glow_shadow(t));
+        }
+
         if self.disabled {
             container = container.cursor_not_allowed();
         } else {
+            let click_focus_id = focus_id.clone();
             container = container
                 .cursor_text()
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        if let Some(_engine) = cx.try_global::<FocusEngine>() {
+                            cx.global_mut::<FocusEngine>().enter_text_edit(&click_focus_id);
+                        }
                         window.focus(&this.focus_handle, cx);
                         this.cursor_visible = true;
                         this.is_mouse_selecting = true;
@@ -690,7 +761,26 @@ impl Render for TextInput {
             content_row
         };
 
-        container.child(input_canvas).child(display)
+        let el = container.child(input_canvas).child(display);
+        if self.disabled {
+            return el.into_any_element();
+        }
+
+        let enter_weak = cx.entity().downgrade();
+        let fh_enter = self.focus_handle.clone();
+        FocusNode::new(focus_id, FocusRole::TextInput, el)
+            .neighbors(self.neighbors.clone())
+            .on_enter_edit(Rc::new(move |window, cx| {
+                window.focus(&fh_enter, cx);
+                let _ = enter_weak.update(cx, |this, cx| {
+                    this.cursor_visible = true;
+                    cx.notify();
+                });
+            }))
+            .on_exit_edit(Rc::new(|window, cx| {
+                window.blur(cx);
+            }))
+            .into_any_element()
     }
 }
 

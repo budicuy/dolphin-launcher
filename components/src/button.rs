@@ -1,9 +1,15 @@
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
-use crate::tokens::ThemeExt;
+use crate::focus::{
+    FocusCallback, FocusEngine, FocusNeighbors, FocusNode, FocusNodeId, FocusRole,
+    is_node_visually_focused, sync_pointer_focus,
+};
+use crate::tokens::{ThemeExt, focus_glow_shadow};
 
 pub use dolphin_domain::ButtonTone;
 
@@ -23,14 +29,18 @@ pub type ButtonClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + '
 #[derive(IntoElement)]
 pub struct Button {
     id: Option<ElementId>,
+    focus_id: Option<FocusNodeId>,
     label: SharedString,
     tone: ButtonTone,
     size: ButtonSize,
     disabled: bool,
+    navigable: bool,
     full_width: bool,
     icon: Option<AnyElement>,
     sfx: Option<crate::ComponentSfxEvent>,
+    neighbors: FocusNeighbors,
     on_click: Option<ButtonClickHandler>,
+    on_activate: Option<FocusCallback>,
 }
 
 impl Button {
@@ -38,14 +48,18 @@ impl Button {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             id: None,
+            focus_id: None,
             label: label.into(),
             tone: ButtonTone::Primary,
             size: ButtonSize::Md,
             disabled: false,
+            navigable: true,
             full_width: false,
             icon: None,
             sfx: Some(crate::ComponentSfxEvent::Confirm),
+            neighbors: FocusNeighbors::default(),
             on_click: None,
+            on_activate: None,
         }
     }
 
@@ -62,6 +76,30 @@ impl Button {
     /// Sets explicit element id.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = Some(id.into());
+        self
+    }
+
+    /// Sets explicit [`FocusNodeId`] used for spatial focus registration.
+    pub fn focus_id(mut self, focus_id: impl Into<FocusNodeId>) -> Self {
+        self.focus_id = Some(focus_id.into());
+        self
+    }
+
+    /// Controls whether this button registers as a spatial focus stop (defaults to `true`).
+    pub fn navigable(mut self, navigable: bool) -> Self {
+        self.navigable = navigable;
+        self
+    }
+
+    /// Sets explicit directional neighbor overrides for spatial navigation.
+    pub fn neighbors(mut self, neighbors: FocusNeighbors) -> Self {
+        self.neighbors = neighbors;
+        self
+    }
+
+    /// Attaches a unified silent activation callback shared by mouse, keyboard, and gamepad.
+    pub fn on_activate(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_activate = Some(Rc::new(handler));
         self
     }
 
@@ -146,6 +184,11 @@ impl RenderOnce for Button {
         };
 
         let btn_id = self.id.unwrap_or_else(|| ElementId::Name(self.label.clone()));
+        let focus_id = self
+            .focus_id
+            .unwrap_or_else(|| FocusNodeId::new(format!("{btn_id}")));
+        let visually_focused =
+            !self.disabled && self.navigable && is_node_visually_focused(cx, &focus_id);
 
         let mut el = div()
             .id(btn_id)
@@ -162,6 +205,9 @@ impl RenderOnce for Button {
         if self.full_width {
             el = el.w_full();
         }
+
+        let mut register_focus_node = false;
+        let on_activate = self.on_activate.clone();
 
         if self.disabled {
             el = el
@@ -227,7 +273,12 @@ impl RenderOnce for Button {
                     None,
                 ),
                 ButtonTone::Ghost => (
-                    t.colors.transparent,
+                    // Provide solid backing when focused so focus_glow_shadow never bleeds inside.
+                    if visually_focused {
+                        t.colors.bg_surface
+                    } else {
+                        t.colors.transparent
+                    },
                     t.colors.bg_surface_hover,
                     t.colors.bg_surface_elevated,
                     t.colors.text_primary,
@@ -242,25 +293,53 @@ impl RenderOnce for Button {
                 .text_color(text_color)
                 .cursor_pointer();
 
-            if let Some((b_width, b_color)) = border {
+            if visually_focused {
+                el = el
+                    .border(t.scale.border_focus())
+                    .border_color(t.colors.border_focus)
+                    .shadow(focus_glow_shadow(t));
+            } else if let Some((b_width, b_color)) = border {
                 el = el.border(b_width).border_color(b_color);
             }
 
-            if let Some(on_click) = self.on_click {
-                let sfx = self.sfx;
+            let sfx = self.sfx;
+            if let Some(activate_cb) = self.on_activate {
+                let click_id = focus_id.clone();
+                el = el.on_click(move |_ev, window, cx| {
+                    if !FocusEngine::activate_from_pointer(click_id.clone(), window, cx) {
+                        if let Some(event) = sfx {
+                            crate::emit_component_sfx(cx, event);
+                        }
+                        activate_cb(window, cx);
+                    }
+                });
+            } else if let Some(on_click) = self.on_click {
+                let click_id = focus_id.clone();
                 el = el.on_click(move |ev, window, cx| {
+                    let _ = sync_pointer_focus(cx, &click_id);
                     if let Some(event) = sfx {
                         crate::emit_component_sfx(cx, event);
                     }
                     on_click(ev, window, cx);
                 });
             }
+
+            register_focus_node = self.navigable;
         }
 
         if let Some(icon) = self.icon {
             el = el.child(icon);
         }
 
-        el.child(self.label)
+        let el = el.child(self.label);
+        if register_focus_node {
+            FocusNode::new(focus_id, FocusRole::Action, el)
+                .activate_sfx(self.sfx)
+                .neighbors(self.neighbors)
+                .on_activate_rc(on_activate)
+                .into_any_element()
+        } else {
+            el.into_any_element()
+        }
     }
 }

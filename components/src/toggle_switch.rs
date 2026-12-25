@@ -6,7 +6,11 @@ use gpui::{
     ParentElement, Render, Styled, Window, div,
 };
 
-use crate::tokens::ThemeExt;
+use crate::focus::{
+    FocusNeighbors, FocusNode, FocusNodeId, FocusRole, is_node_visually_focused,
+    sync_pointer_focus,
+};
+use crate::tokens::{ThemeExt, focus_glow_shadow};
 
 /// Toggle callback handler type for `ToggleSwitch`.
 pub type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut Context<ToggleSwitch>)>;
@@ -15,6 +19,8 @@ pub type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut Context<ToggleSwitch>
 pub struct ToggleSwitch {
     pub checked: bool,
     pub disabled: bool,
+    focus_id: Option<FocusNodeId>,
+    neighbors: FocusNeighbors,
     pub on_toggle: Option<ToggleHandler>,
 }
 
@@ -24,8 +30,22 @@ impl ToggleSwitch {
         Self {
             checked,
             disabled: false,
+            focus_id: None,
+            neighbors: FocusNeighbors::default(),
             on_toggle: None,
         }
+    }
+
+    /// Sets an explicit [`FocusNodeId`] used for spatial focus registration.
+    pub fn focus_id(mut self, focus_id: impl Into<FocusNodeId>) -> Self {
+        self.focus_id = Some(focus_id.into());
+        self
+    }
+
+    /// Sets explicit directional neighbor overrides.
+    pub fn neighbors(mut self, neighbors: FocusNeighbors) -> Self {
+        self.neighbors = neighbors;
+        self
     }
 
     /// Sets disabled state.
@@ -126,6 +146,12 @@ impl Render for ToggleSwitch {
                 },
             );
 
+        let focus_id = self
+            .focus_id
+            .clone()
+            .unwrap_or_else(|| FocusNodeId::new(format!("toggle_{}", cx.entity_id().as_u64())));
+        let visually_focused = !self.disabled && is_node_visually_focused(cx, &focus_id);
+
         let mut track = div()
             .relative()
             .flex()
@@ -133,23 +159,47 @@ impl Render for ToggleSwitch {
             .w(t.scale.toggle_track_width())
             .h(t.scale.toggle_track_height())
             .rounded(t.radius.full)
-            .border_1()
-            .border_color(t.colors.border_subtle)
+            .border(if visually_focused {
+                t.scale.border_focus()
+            } else {
+                t.scale.border_thin()
+            })
+            .border_color(if visually_focused {
+                t.colors.border_focus
+            } else {
+                t.colors.border_subtle
+            })
             .bg(track_bg);
+
+        if visually_focused {
+            track = track.shadow(focus_glow_shadow(t));
+        }
 
         if self.disabled {
             track = track.cursor_not_allowed();
-        } else {
-            track = track
-                .cursor_pointer()
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _event: &MouseDownEvent, window, cx| {
-                        this.toggle(window, cx);
-                    }),
-                );
+            return track.child(knob).into_any_element();
         }
 
-        track.child(knob)
+        let click_id = focus_id.clone();
+        track = track
+            .cursor_pointer()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                    let _ = sync_pointer_focus(cx, &click_id);
+                    this.toggle(window, cx);
+                }),
+            )
+            .child(knob);
+
+        let weak = cx.entity().downgrade();
+        FocusNode::new(focus_id, FocusRole::Toggle, track)
+            // `ToggleSwitch::toggle` emits ToggleOn/ToggleOff dynamically from the new state.
+            .activate_sfx(None)
+            .neighbors(self.neighbors.clone())
+            .on_activate(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| this.toggle(window, cx));
+            })
+            .into_any_element()
     }
 }

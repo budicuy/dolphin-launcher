@@ -1,3 +1,4 @@
+pub mod action_card;
 pub mod action_menu;
 pub mod button;
 pub mod card;
@@ -8,12 +9,14 @@ pub mod modal;
 pub mod radio;
 pub mod select_dropdown;
 pub mod slider;
+pub mod tab_item;
 pub mod text_buffer;
 pub mod text_input;
 pub mod toggle_switch;
 pub mod tokens;
 pub mod tooltip;
 
+pub use action_card::ActionCard;
 pub use action_menu::{ActionMenu, ActionMenuItem, ActionMenuPanel, compute_menu_anchor};
 pub use button::{Button, ButtonSize, ButtonTone};
 pub use card::{
@@ -23,11 +26,13 @@ pub use charts::{
     ChartGeometry, CircularProgressRing, SpeedChartCanvas, clamp_ring_fraction,
     dispatch_chart_hover, hover_sample_index, MAX_CHART_SAMPLES,
 };
+pub use focus::TabActivationMode;
 pub use gamepad_hint_bar::{GamepadGlyph, GamepadHint, GamepadHintBar};
 pub use modal::{ModalBackdrop, PopupFrame};
 pub use radio::RadioItem;
 pub use select_dropdown::SelectDropdown;
 pub use slider::SteppedSlider;
+pub use tab_item::TabItem;
 pub use text_buffer::TextBuffer;
 pub use text_input::{NumberInput, PathInput, TextInput};
 pub use toggle_switch::ToggleSwitch;
@@ -361,13 +366,13 @@ mod tests {
                         assert_eq!(
                             take_events(),
                             vec![
-                                ComponentSfxEvent::Confirm,
+                                ComponentSfxEvent::MenuOpen,
                                 ComponentSfxEvent::Focus,
                                 ComponentSfxEvent::Confirm,
-                                ComponentSfxEvent::Confirm,
+                                ComponentSfxEvent::MenuOpen,
                                 ComponentSfxEvent::Back,
-                                ComponentSfxEvent::Confirm,
-                                ComponentSfxEvent::Confirm,
+                                ComponentSfxEvent::MenuOpen,
+                                ComponentSfxEvent::MenuOpen,
                                 ComponentSfxEvent::Back,
                             ]
                         );

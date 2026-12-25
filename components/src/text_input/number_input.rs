@@ -178,6 +178,7 @@ impl Render for NumberInput {
                         Button::new("+")
                             .tone(ButtonTone::Secondary)
                             .size(crate::button::ButtonSize::Sm)
+                            .navigable(false)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.step_up(cx);
                             })),
@@ -186,6 +187,7 @@ impl Render for NumberInput {
                         Button::new("-")
                             .tone(ButtonTone::Secondary)
                             .size(crate::button::ButtonSize::Sm)
+                            .navigable(false)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.step_down(cx);
                             })),

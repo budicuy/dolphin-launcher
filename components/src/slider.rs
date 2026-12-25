@@ -9,6 +9,11 @@ use gpui::{
     div, relative,
 };
 
+use crate::focus::{
+    FocusEngine, FocusNeighbors, FocusNode, FocusNodeId, FocusRole, is_node_grabbed,
+    is_node_visually_focused, sync_pointer_focus,
+};
+use crate::tokens::focus_glow_shadow;
 use crate::{Button, ButtonSize, ButtonTone, ComponentSfxEvent, LocaleExt, ThemeExt};
 
 const SLIDER_STEP_SFX_COOLDOWN: Duration = Duration::from_millis(65);
@@ -19,6 +24,8 @@ type SliderChangeHandler = Rc<dyn Fn(u16, &mut Context<SteppedSlider>)>;
 /// default tick indicator, percentage readout, and optional reset button.
 pub struct SteppedSlider {
     id_prefix: SharedString,
+    focus_id: Option<FocusNodeId>,
+    neighbors: FocusNeighbors,
     min: u16,
     max: u16,
     step: u16,
@@ -47,6 +54,8 @@ impl SteppedSlider {
         let snapped_initial = Self::snap_for(min, max, step, initial_value);
         Self {
             id_prefix: id_prefix.into(),
+            focus_id: None,
+            neighbors: FocusNeighbors::default(),
             min,
             max,
             step,
@@ -58,6 +67,18 @@ impl SteppedSlider {
             track_bounds: Rc::new(Cell::new(None)),
             on_change: None,
         }
+    }
+
+    /// Sets an explicit [`FocusNodeId`] for the slider track focus stop.
+    pub fn focus_id(mut self, focus_id: impl Into<FocusNodeId>) -> Self {
+        self.focus_id = Some(focus_id.into());
+        self
+    }
+
+    /// Sets explicit directional neighbor overrides.
+    pub fn neighbors(mut self, neighbors: FocusNeighbors) -> Self {
+        self.neighbors = neighbors;
+        self
     }
 
     /// Returns `true` and records `now` if at least `65ms` passed since the last slider step SFX.
@@ -268,6 +289,12 @@ impl Render for SteppedSlider {
         let half_tick_w = tick_w * 0.5;
 
         let track_id = SharedString::from(format!("{}_track", self.id_prefix));
+        let focus_id = self
+            .focus_id
+            .clone()
+            .unwrap_or_else(|| FocusNodeId::new(track_id.clone()));
+        let visually_focused = is_node_visually_focused(cx, &focus_id);
+        let grabbed = is_node_grabbed(cx, &focus_id);
         let dec_id = SharedString::from(format!("{}_dec", self.id_prefix));
         let inc_id = SharedString::from(format!("{}_inc", self.id_prefix));
         let reset_id = SharedString::from(format!("{}_reset", self.id_prefix));
@@ -291,11 +318,14 @@ impl Render for SteppedSlider {
         .inset_0()
         .size_full();
 
-        let track = div()
+        let track_click_id = focus_id.clone();
+        let mut track = div()
             .id(track_id)
             .flex_1()
             .min_w_0()
             .h(t.scale.slider_hit_height())
+            .px(t.scale.space_xs())
+            .rounded(t.radius.md)
             .flex()
             .items_center()
             .relative()
@@ -305,7 +335,8 @@ impl Render for SteppedSlider {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    let _ = sync_pointer_focus(cx, &track_click_id);
                     this.dragging = true;
                     if let Some(v) = this.value_at_position(event.position.x) {
                         let changed = this.display_value() != v;
@@ -386,7 +417,7 @@ impl Render for SteppedSlider {
                     .ml(-half_thumb)
                     .size(thumb_size)
                     .rounded(t.radius.full)
-                    .bg(if self.dragging {
+                    .bg(if self.dragging || grabbed {
                         t.colors.accent_hover
                     } else {
                         t.colors.accent_primary
@@ -395,6 +426,34 @@ impl Render for SteppedSlider {
                     .border_color(t.colors.text_on_accent),
             );
 
+        if grabbed {
+            track = track
+                .bg(t.colors.bg_surface_elevated)
+                .border(t.scale.border_focus())
+                .border_color(t.colors.accent_primary)
+                .shadow(focus_glow_shadow(&t));
+        } else if visually_focused {
+            track = track
+                .bg(t.colors.bg_surface)
+                .border(t.scale.border_focus())
+                .border_color(t.colors.border_focus)
+                .shadow(focus_glow_shadow(&t));
+        }
+
+        let slider_weak_adjust = cx.entity().downgrade();
+        let track_node = FocusNode::new(focus_id, FocusRole::Slider, track)
+            .neighbors(self.neighbors.clone())
+            .on_adjust(Rc::new(move |delta, _window, cx| {
+                slider_weak_adjust
+                    .update(cx, |this, cx| {
+                        let prev = this.value();
+                        this.step_by(i16::from(delta), cx);
+                        this.value() != prev
+                    })
+                    .unwrap_or(false)
+            }));
+
+        let _ = FocusEngine::new;
         let mut row = div()
             .w_full()
             .flex()
@@ -405,18 +464,20 @@ impl Render for SteppedSlider {
                     .id(dec_id)
                     .tone(ButtonTone::Secondary)
                     .size(ButtonSize::Sm)
+                    .navigable(false)
                     .disabled(!can_dec)
                     .sfx(Some(ComponentSfxEvent::Focus))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.step_by(-1, cx);
                     })),
             )
-            .child(track)
+            .child(track_node)
             .child(
                 Button::new("+")
                     .id(inc_id)
                     .tone(ButtonTone::Secondary)
                     .size(ButtonSize::Sm)
+                    .navigable(false)
                     .disabled(!can_inc)
                     .sfx(Some(ComponentSfxEvent::Focus))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -429,7 +490,7 @@ impl Render for SteppedSlider {
                     .flex_shrink_0()
                     .text_size(t.typography.sm())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if self.dragging {
+                    .text_color(if self.dragging || grabbed {
                         t.colors.accent_primary
                     } else {
                         t.colors.text_primary
@@ -440,14 +501,18 @@ impl Render for SteppedSlider {
             );
 
         if show_reset {
+            let weak_reset = cx.entity().downgrade();
             row = row.child(
                 Button::new(cx.tr("common.reset"))
-                    .id(reset_id)
+                    .id(reset_id.clone())
+                    .focus_id(reset_id)
                     .tone(ButtonTone::Ghost)
                     .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reset_to_default(cx);
-                    })),
+                    .on_activate(move |_, cx| {
+                        let _ = weak_reset.update(cx, |this, cx| {
+                            this.reset_to_default(cx);
+                        });
+                    }),
             );
         }
 

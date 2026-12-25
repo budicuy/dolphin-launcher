@@ -10,7 +10,11 @@ use gpui::{
     Window, anchored, deferred, div, uniform_list,
 };
 
-use crate::tokens::{DesignTokens, ThemeExt};
+use crate::focus::{
+    FocusCommand, FocusDirection, FocusHandlerOutcome, FocusNeighbors, FocusNode, FocusNodeId,
+    FocusRole, FocusScope, FocusScopeId, ScopeLayer, is_node_visually_focused, sync_pointer_focus,
+};
+use crate::tokens::{DesignTokens, ThemeExt, focus_glow_shadow};
 use crate::LocaleExt;
 
 /// Selection callback handler type for `SelectDropdown` (invoked via `window.defer` outside entity borrows).
@@ -25,6 +29,8 @@ pub type DropdownLocalizedLabelFn<T> = Rc<dyn Fn(&T, &App) -> SharedString>;
 /// Generic searchable dropdown selector powered by `anchored().deferred()` and `uniform_list`.
 pub struct SelectDropdown<T: Clone + 'static> {
     pub focus_handle: FocusHandle,
+    focus_id: Option<FocusNodeId>,
+    neighbors: FocusNeighbors,
     pub items: Vec<T>,
     pub label_fn: Rc<dyn Fn(&T) -> SharedString>,
     localized_label_fn: Option<DropdownLocalizedLabelFn<T>>,
@@ -52,6 +58,8 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             .detach();
         Self {
             focus_handle: cx.focus_handle(),
+            focus_id: None,
+            neighbors: FocusNeighbors::default(),
             items,
             label_fn: Rc::new(label_fn),
             localized_label_fn: None,
@@ -67,6 +75,18 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             trigger_bounds: Rc::new(Cell::new(None)),
             menu_bounds: Rc::new(Cell::new(None)),
         }
+    }
+
+    /// Sets an explicit [`FocusNodeId`] used for spatial focus registration.
+    pub fn focus_id(mut self, focus_id: impl Into<FocusNodeId>) -> Self {
+        self.focus_id = Some(focus_id.into());
+        self
+    }
+
+    /// Sets explicit directional neighbor overrides.
+    pub fn neighbors(mut self, neighbors: FocusNeighbors) -> Self {
+        self.neighbors = neighbors;
+        self
     }
 
     /// Sets a locale-aware label formatter that receives `&App` during render and filtering.
@@ -154,7 +174,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
                 .min(self.items.len().saturating_sub(1));
             self.scroll_handle
                 .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
-            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
+            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::MenuOpen);
         } else {
             self.menu_bounds.set(None);
             crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
@@ -174,9 +194,30 @@ impl<T: Clone + 'static> SelectDropdown<T> {
         self.scroll_handle
             .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
         if !was_open {
-            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
+            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::MenuOpen);
         }
         cx.notify();
+    }
+
+    /// Moves highlight silently (for `FocusEngine` popup handlers that emit SFX centrally).
+    fn move_highlight_silent(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        if !self.open {
+            return false;
+        }
+        let count = self.filtered_indices(cx).len();
+        if count == 0 {
+            return false;
+        }
+        let next = (self.highlighted_index as isize + delta).clamp(0, (count - 1) as isize) as usize;
+        if next != self.highlighted_index {
+            self.highlighted_index = next;
+            self.scroll_handle
+                .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+            cx.notify();
+            true
+        } else {
+            false
+        }
     }
 
     /// Moves the highlight cursor by `delta` within the filtered list, clamping at both ends.
@@ -405,7 +446,12 @@ impl<T: Clone + 'static> Focusable for SelectDropdown<T> {
 impl<T: Clone + 'static> Render for SelectDropdown<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
-        let is_focused = self.focus_handle.is_focused(window);
+        let focus_id = self
+            .focus_id
+            .clone()
+            .unwrap_or_else(|| FocusNodeId::new(format!("dropdown_{}", cx.entity_id().as_u64())));
+        let visually_focused = is_node_visually_focused(cx, &focus_id);
+        let is_focused = self.focus_handle.is_focused(window) || visually_focused;
 
         let current_label = if let Some(selected) = self.selected_item() {
             self.format_item(selected, cx)
@@ -429,6 +475,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
         };
 
         let bounds_cell = Rc::clone(&self.trigger_bounds);
+        let trigger_click_id = focus_id.clone();
 
         let mut trigger = div()
             .id("select_dropdown_trigger")
@@ -439,9 +486,14 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
             .h(t.scale.control_height_md())
             .px(t.scale.space_md())
             .rounded(t.radius.md)
-            .border_1()
+            .border(if visually_focused {
+                t.scale.border_focus()
+            } else {
+                t.scale.border_thin()
+            })
             .border_color(border_color)
             .bg(t.colors.bg_input)
+            .when(visually_focused, |d| d.shadow(focus_glow_shadow(t)))
             .font_family(t.typography.font_sans)
             .text_size(t.typography.body())
             .cursor_pointer()
@@ -451,7 +503,8 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
             })
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                    let _ = sync_pointer_focus(cx, &trigger_click_id);
                     window.focus(&this.focus_handle, cx);
                     let was_open = this.open;
                     this.toggle_open(cx);
@@ -640,60 +693,139 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                     .anchor(gpui::Anchor::TopLeft)
                     .position(gpui::point(b.origin.x, b.bottom()));
             }
-            let menu_overlay = deferred(
-                anchor
-                    .child(
-                        div()
-                            .id("select_dropdown_menu")
-                            .on_prepaint(move |info, _, _| {
-                                menu_bounds_capture.set(Some(info.bounds));
-                            })
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_scroll_wheel(cx.listener(|_this, _ev: &ScrollWheelEvent, _window, cx| {
-                                cx.stop_propagation();
+        let popup_entity = cx.entity().downgrade();
+        let popup_scope_id = FocusScopeId::new(format!("dropdown_popup_{}", focus_id.as_str()));
+        let popup_scope_close = popup_scope_id.clone();
+        let popup_panel = FocusScope::new(
+            popup_scope_id,
+            ScopeLayer::Popup,
+                div()
+                    .id("select_dropdown_menu")
+                    .on_prepaint(move |info, _, _| {
+                        menu_bounds_capture.set(Some(info.bounds));
+                    })
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_scroll_wheel(cx.listener(|_this, _ev: &ScrollWheelEvent, _window, cx| {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .w(menu_w)
+                    .when(!has_trigger_bounds, |d| {
+                        d.min_w(t.scale.control_height_lg() * 4.0)
+                    })
+                    .mt(t.scale.space_xs())
+                    .p(t.scale.space_xs())
+                    .bg(t.colors.bg_surface_elevated)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .rounded(t.radius.md)
+                    .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        if this
+                            .trigger_bounds
+                            .get()
+                            .is_some_and(|b| b.contains(&event.position))
+                        {
+                            // Trigger's own on_mouse_down toggles open -> closed cleanly.
+                            return;
+                        }
+                        if this.open {
+                            this.open = false;
+                            this.menu_bounds.set(None);
+                            crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
+                            this.fire_on_close(window, cx);
+                            cx.notify();
+                        }
+                    }))
+                    .children(filter_hint)
+                    .child(menu_body),
+            )
+            .popup_handler(Rc::new(move |cmd, window, cx| {
+                let Some(entity) = popup_entity.upgrade() else {
+                    return FocusHandlerOutcome::Ignored;
+                };
+                match cmd {
+                    FocusCommand::Navigate(FocusDirection::Up) => {
+                        let moved = entity.update(cx, |this, cx| this.move_highlight_silent(-1, cx));
+                        if moved {
+                            FocusHandlerOutcome::Consumed(crate::ComponentSfxEvent::Focus)
+                        } else {
+                            FocusHandlerOutcome::ConsumedSilent
+                        }
+                    }
+                    FocusCommand::Navigate(FocusDirection::Down) => {
+                        let moved = entity.update(cx, |this, cx| this.move_highlight_silent(1, cx));
+                        if moved {
+                            FocusHandlerOutcome::Consumed(crate::ComponentSfxEvent::Focus)
+                        } else {
+                            FocusHandlerOutcome::ConsumedSilent
+                        }
+                    }
+                    FocusCommand::Navigate(FocusDirection::Left | FocusDirection::Right)
+                    | FocusCommand::CycleTab(_) => FocusHandlerOutcome::ConsumedSilent,
+                    FocusCommand::Activate => {
+                        let sfx = entity.update(cx, |this, cx| {
+                            let indices = this.filtered_indices(cx);
+                            if let Some(&orig_idx) = indices.get(this.highlighted_index) {
+                                this.selected_index = Some(orig_idx);
+                                this.open = false;
+                                this.menu_bounds.set(None);
+                                let item = this.items[orig_idx].clone();
+                                if let Some(handler) = this.on_select.clone() {
+                                    window.defer(cx, move |window, cx| handler(&item, window, cx));
+                                }
+                                this.fire_on_close(window, cx);
                                 cx.notify();
-                            }))
-                            .w(menu_w)
-                            .when(!has_trigger_bounds, |d| {
-                                d.min_w(t.scale.control_height_lg() * 4.0)
-                            })
-                            .mt(t.scale.space_xs())
-                            .p(t.scale.space_xs())
-                            .bg(t.colors.bg_surface_elevated)
-                            .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .rounded(t.radius.md)
-                            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                if this
-                                    .trigger_bounds
-                                    .get()
-                                    .is_some_and(|b| b.contains(&event.position))
-                                {
-                                    // Trigger's own on_mouse_down toggles open -> closed cleanly.
-                                    return;
-                                }
-                                if this.open {
-                                    this.open = false;
-                                    this.menu_bounds.set(None);
-                                    crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
-                                    this.fire_on_close(window, cx);
-                                    cx.notify();
-                                }
-                            }))
-                            .children(filter_hint)
-                            .child(menu_body),
-                    ),
-            );
+                                crate::ComponentSfxEvent::Confirm
+                            } else {
+                                this.close(cx);
+                                this.fire_on_close(window, cx);
+                                crate::ComponentSfxEvent::Back
+                            }
+                        });
+                        if let Some(_engine) = cx.try_global::<crate::focus::FocusEngine>() {
+                            cx.global_mut::<crate::focus::FocusEngine>()
+                                .unmount_scope(&popup_scope_close);
+                        }
+                        FocusHandlerOutcome::Consumed(sfx)
+                    }
+                    FocusCommand::Back => {
+                        entity.update(cx, |this, cx| {
+                            this.close(cx);
+                            this.fire_on_close(window, cx);
+                        });
+                        if let Some(_engine) = cx.try_global::<crate::focus::FocusEngine>() {
+                            cx.global_mut::<crate::focus::FocusEngine>()
+                                .unmount_scope(&popup_scope_close);
+                        }
+                        FocusHandlerOutcome::Consumed(crate::ComponentSfxEvent::Back)
+                    }
+                }
+            }));
+
+            let menu_overlay = deferred(anchor.child(popup_panel));
 
             trigger = trigger.child(menu_overlay);
         }
 
-        trigger
+        let activate_weak = cx.entity().downgrade();
+        FocusNode::new(focus_id, FocusRole::Dropdown, trigger)
+            // `toggle_open` / `popup_handler` emits MenuOpen/Back/Confirm once centrally.
+            .activate_sfx(None)
+            .neighbors(self.neighbors.clone())
+            .on_activate(move |window, cx| {
+                let _ = activate_weak.update(cx, |this, cx| {
+                    let was_open = this.open;
+                    this.toggle_open(cx);
+                    if was_open && !this.open {
+                        this.fire_on_close(window, cx);
+                    }
+                });
+            })
     }
 }
 
