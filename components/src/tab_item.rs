@@ -18,11 +18,23 @@ use crate::focus::{
 };
 use crate::tokens::{ThemeExt, focus_glow_shadow};
 
+/// Visual treatment for [`TabItem`].
+///
+/// `Pill` is the default rounded segmented/rail style; `Underline` renders a
+/// calm flat tab with an active bottom indicator for lightweight tab bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabItemVariant {
+    #[default]
+    Pill,
+    Underline,
+}
+
 /// Reusable tab, filter pill, or sidebar category row with built-in [`FocusNode`] registration.
 #[derive(IntoElement)]
 pub struct TabItem {
     id: FocusNodeId,
     label: SharedString,
+    variant: TabItemVariant,
     active: bool,
     disabled: bool,
     full_width: bool,
@@ -41,6 +53,7 @@ impl TabItem {
         Self {
             id: id.into(),
             label: label.into(),
+            variant: TabItemVariant::Pill,
             active: false,
             disabled: false,
             full_width: false,
@@ -52,6 +65,12 @@ impl TabItem {
             badge: None,
             on_select: None,
         }
+    }
+
+    /// Selects the visual treatment (`Pill` default or flat `Underline`).
+    pub fn variant(mut self, variant: TabItemVariant) -> Self {
+        self.variant = variant;
+        self
     }
 
     /// Marks whether this tab/category/pill is currently active.
@@ -124,7 +143,14 @@ impl RenderOnce for TabItem {
         let visually_focused = !self.disabled && is_node_visually_focused(cx, &focus_id);
 
         // Keep opaque surfaces under focus_glow_shadow to prevent magenta interior bleed.
-        let bg = if self.active {
+        let is_underline = self.variant == TabItemVariant::Underline;
+        let bg = if is_underline {
+            if visually_focused {
+                t.colors.bg_surface
+            } else {
+                t.colors.transparent
+            }
+        } else if self.active {
             t.colors.bg_surface_elevated
         } else if visually_focused {
             t.colors.bg_surface
@@ -154,17 +180,37 @@ impl RenderOnce for TabItem {
             .justify_center()
             .when(self.full_width, |d| d.w_full().justify_start())
             .h(t.scale.control_height_md())
-            .px(t.scale.space_md())
-            .gap(t.scale.space_sm())
-            .rounded(t.radius.md)
-            .bg(bg)
-            .border(if visually_focused {
-                t.scale.border_focus()
-            } else {
-                t.scale.border_thin()
+            .when(is_underline, |d| {
+                d.px(t.scale.space_sm())
+                    .gap(t.scale.space_xs())
+                    .bg(bg)
+                    .when(visually_focused, |d| {
+                        d.rounded(t.radius.sm)
+                            .border(t.scale.border_focus())
+                            .border_color(t.colors.border_focus)
+                            .shadow(focus_glow_shadow(t))
+                    })
+                    .when(!visually_focused, |d| {
+                        d.border_b_2().border_color(if self.active {
+                            t.colors.accent_primary
+                        } else {
+                            t.colors.transparent
+                        })
+                    })
             })
-            .border_color(border_color)
-            .when(visually_focused, |d| d.shadow(focus_glow_shadow(t)))
+            .when(!is_underline, |d| {
+                d.px(t.scale.space_md())
+                    .gap(t.scale.space_sm())
+                    .rounded(t.radius.md)
+                    .bg(bg)
+                    .border(if visually_focused {
+                        t.scale.border_focus()
+                    } else {
+                        t.scale.border_thin()
+                    })
+                    .border_color(border_color)
+                    .when(visually_focused, |d| d.shadow(focus_glow_shadow(t)))
+            })
             .font_family(t.typography.font_sans)
             .text_size(t.typography.sm())
             .font_weight(if self.active {
@@ -176,7 +222,9 @@ impl RenderOnce for TabItem {
             .when(self.disabled, |d| d.cursor_not_allowed().opacity(0.5))
             .when(!self.disabled, |d| {
                 d.cursor_pointer().hover(|s| {
-                    if self.active {
+                    if is_underline {
+                        s.text_color(t.colors.text_primary)
+                    } else if self.active {
                         s.bg(t.colors.bg_surface_elevated)
                     } else {
                         s.bg(t.colors.bg_surface_hover)

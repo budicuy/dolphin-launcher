@@ -11,8 +11,8 @@ use dolphin_components::focus::{
 };
 use dolphin_components::{
     ActionCard, ActionMenu, ActionMenuItem, Button, ComponentSfxEvent, DesignTokens,
-    SelectDropdown, SteppedSlider, TabActivationMode, TabItem, TextInput, ToggleSwitch,
-    init_design_system, register_component_sfx,
+    SelectDropdown, SteppedSlider, TabActivationMode, TabItem, TabItemVariant, TextInput,
+    ToggleSwitch, init_design_system, register_component_sfx,
 };
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement, MouseButton,
@@ -917,6 +917,118 @@ fn text_input_enters_edit_captures_keys_and_exits_on_back() {
                     assert_eq!(
                         take_events(&events),
                         vec![ComponentSfxEvent::Confirm, ComponentSfxEvent::Back]
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn tab_item_underline_registers_tab_node_and_preserves_pill_default() {
+    assert_eq!(TabItemVariant::default(), TabItemVariant::Pill);
+
+    struct Host {
+        selected: Arc<Mutex<String>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let s = DesignTokens::default().scale;
+            let sel_b = Arc::clone(&self.selected);
+            let body = div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .gap(s.space_md())
+                .child(
+                    TabItem::new("underline_tab_a", "General")
+                        .variant(TabItemVariant::Underline)
+                        .active(true),
+                )
+                .child(
+                    TabItem::new("underline_tab_b", "Proton")
+                        .variant(TabItemVariant::Underline)
+                        .active(false)
+                        .activation_mode(TabActivationMode::ImmediateOnFocus)
+                        .on_select(move |_, _| {
+                            *sel_b.lock().unwrap() = "proton".to_string();
+                        }),
+                );
+            FocusScope::new(
+                "underline_scope",
+                ScopeLayer::Base,
+                FocusGroup::new("underline_tabs", body),
+            )
+            .default_node("underline_tab_a")
+        }
+    }
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            let selected = Arc::new(Mutex::new(String::new()));
+            let events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+            cx.spawn(async move |cx| {
+                let win = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let sink = Arc::clone(&events);
+                    register_component_sfx(cx, Arc::new(move |ev| sink.lock().unwrap().push(ev)));
+                    let sel = Arc::clone(&selected);
+                    let win: AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(gpui::Pixels::from(600.0), gpui::Pixels::from(160.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| cx.new(|_| Host { selected: sel }),
+                        )
+                        .expect("open window")
+                        .into();
+                    let _ = cx.update_window(win, |_, window, cx| window.draw(cx));
+                    win
+                });
+
+                cx.update(|cx| {
+                    let nodes = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&FocusScopeId::from("underline_scope"));
+                    let a = nodes
+                        .iter()
+                        .find(|n| n.id.as_str() == "underline_tab_a")
+                        .expect("underline_tab_a registered");
+                    assert_eq!(a.role, dolphin_components::focus::FocusRole::Tab);
+                    assert!(a.is_active_item);
+
+                    let b = nodes
+                        .iter()
+                        .find(|n| n.id.as_str() == "underline_tab_b")
+                        .expect("underline_tab_b registered");
+                    assert_eq!(b.role, dolphin_components::focus::FocusRole::Tab);
+                    assert!(!b.is_active_item);
+
+                    win.update(cx, |_, window, cx| {
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Right),
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                    })
+                    .expect("move right");
+                });
+                cx.update(|cx| {
+                    assert_eq!(selected.lock().unwrap().as_str(), "proton");
+                    assert_eq!(
+                        cx.global::<FocusEngine>()
+                            .active_node(&FocusScopeId::from("underline_scope")),
+                        Some(&FocusNodeId::from("underline_tab_b"))
                     );
                     cx.quit();
                 });

@@ -32,7 +32,7 @@ pub use modal::{ModalBackdrop, PopupFrame};
 pub use radio::RadioItem;
 pub use select_dropdown::SelectDropdown;
 pub use slider::SteppedSlider;
-pub use tab_item::TabItem;
+pub use tab_item::{TabItem, TabItemVariant};
 pub use text_buffer::TextBuffer;
 pub use text_input::{NumberInput, PathInput, TextInput};
 pub use toggle_switch::ToggleSwitch;
