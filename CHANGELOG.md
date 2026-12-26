@@ -4,6 +4,14 @@ All notable changes to Dolphin Launcher are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Lower memory usage while idle & gaming:** Reduced cached background artwork in memory, released unused wallpaper frames and memory automatically when a game starts or the window loses focus, and tightened background worker usage — cutting launcher memory usage by roughly half in **Keep Open** mode without affecting the visible game artwork.
+- **On-demand UI sound effects:** UI audio now opens only when a sound plays and suspends automatically after 5 seconds of inactivity, while a game is running, or when the window loses focus, eliminating idle PipeWire/audio streams during gameplay.
+- **Zero-wakeup gamepad & System Tray standby:** Disabled the unused background force-feedback polling loop, parked controller polling while a game is active or unfocused (discarding buffered in-game inputs on return), and switched **System Tray** standby to event-driven process monitoring so the supervisor uses 0% CPU and zero periodic wakeups while still reopening the launcher immediately when your game exits.
+- **Deferred background checks during gameplay:** Background update checks, game rules refreshes, runtime metadata lookups, and cache housekeeping now pause or defer while a game is running and resume automatically once you finish playing, while cached update badges remain visible immediately on reopen.
+
 ## [0.18.0] - 2026-12-26
 
 ### Added
