@@ -214,6 +214,10 @@ impl LinuxBackend {
                         .lock_unpoisoned();
                     lv.insert(inst.game_id.clone(), live_ver.clone());
                 }
+                let now_s = fast_startup::StartupSyncCache::now_epoch_secs();
+                inner.update_sync_cache(|c| {
+                    c.mark_game_version_synced(&inst.game_id, &live_ver, now_s);
+                });
                 let (cards, selected_details, target_details_opt) = {
                     let guard = inner
                         .schema

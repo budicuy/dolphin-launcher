@@ -21,6 +21,9 @@ pub const UPDATE_CHECK_CACHE_TTL_SECS: u64 = 30 * 60;
 /// Time-to-live for re-checking background image URLs when the image file already exists on disk (24 hours).
 pub const MEDIA_SYNC_TTL_SECS: u64 = 24 * 3600;
 
+/// Time-to-live for per-game latest version checks across consecutive startups (15 minutes).
+pub const GAME_VERSION_SYNC_TTL_SECS: u64 = 15 * 60;
+
 /// Brief yield before starting background network/disk sync so first-frame UI render gets
 /// uncontended CPU/I/O priority at launch.
 pub const POST_RENDER_SYNC_DELAY: Duration = Duration::from_millis(120);
@@ -93,6 +96,10 @@ pub struct StartupSyncState {
     pub last_game_rules_check_unix: u64,
     #[serde(default)]
     pub cached_game_rules_etag: Option<String>,
+    #[serde(default)]
+    pub game_version_sync_epoch_s: HashMap<String, u64>,
+    #[serde(default)]
+    pub cached_game_latest_versions: HashMap<String, String>,
 }
 
 /// Manages persistent sync-TTL state under `<cache_dir>/startup-cache-state.json`.
@@ -375,6 +382,39 @@ impl StartupSyncCache {
     /// Marks `latest_version` as notified for Dolphin HUD.
     pub fn mark_hud_notified(&mut self, latest_version: &str) {
         self.state.last_notified_hud_version = Some(latest_version.to_string());
+    }
+
+    /// Returns `true` if `game_id` has no cached latest version or its sync timestamp is older
+    /// than [`GAME_VERSION_SYNC_TTL_SECS`].
+    pub fn should_sync_game_version(&self, game_id: &str, now_s: u64) -> bool {
+        if !self.state.cached_game_latest_versions.contains_key(game_id) {
+            return true;
+        }
+        is_stale(
+            self.state.game_version_sync_epoch_s.get(game_id).copied(),
+            now_s,
+            GAME_VERSION_SYNC_TTL_SECS,
+        )
+    }
+
+    /// Records the latest resolved version and sync timestamp for `game_id`.
+    /// Ignores empty or whitespace-only `latest_version` strings.
+    pub fn mark_game_version_synced(&mut self, game_id: &str, latest_version: &str, now_s: u64) {
+        let trimmed = latest_version.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.state
+            .cached_game_latest_versions
+            .insert(game_id.to_string(), trimmed.to_string());
+        self.state
+            .game_version_sync_epoch_s
+            .insert(game_id.to_string(), now_s);
+    }
+
+    /// Returns the persisted map of `game_id -> latest_version`.
+    pub fn cached_game_latest_versions(&self) -> &HashMap<String, String> {
+        &self.state.cached_game_latest_versions
     }
 
     /// Atomically persists the updated sync timestamps to disk.
@@ -664,5 +704,35 @@ mod tests {
         assert!(reloaded.should_sync_game_rules(false, 1000 + 10));
         assert!(reloaded.should_sync_game_rules(true, 1000 + 1800));
         assert_eq!(reloaded.cached_game_rules_etag(), Some("\"abc\""));
+    }
+
+    #[test]
+    fn startup_sync_cache_tracks_per_game_latest_versions_and_15m_ttl() {
+        assert_eq!(GAME_VERSION_SYNC_TTL_SECS, 15 * 60);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy_json = r#"{"last_proton_check_unix":1700000000}"#;
+        std::fs::write(tmp.path().join("startup-cache-state.json"), legacy_json).unwrap();
+
+        let now = 10_000u64;
+        let mut cache = StartupSyncCache::load(tmp.path());
+        assert!(cache.should_sync_game_version("wuwa", now));
+        assert!(cache.cached_game_latest_versions().is_empty());
+
+        cache.mark_game_version_synced("wuwa", "4.0.0", now);
+        // Empty/whitespace version must be ignored.
+        cache.mark_game_version_synced("ignored", "   ", now);
+        cache.save().unwrap();
+
+        let reloaded = StartupSyncCache::load(tmp.path());
+        assert_eq!(
+            reloaded.cached_game_latest_versions().get("wuwa").map(String::as_str),
+            Some("4.0.0")
+        );
+        assert!(!reloaded.cached_game_latest_versions().contains_key("ignored"));
+        assert!(!reloaded.should_sync_game_version("wuwa", now + 899));
+        assert!(reloaded.should_sync_game_version("wuwa", now + 900));
+        assert!(reloaded.should_sync_game_version("petit_planet", now + 5));
+        assert!(reloaded.should_sync_game_version("ignored", now + 5));
     }
 }

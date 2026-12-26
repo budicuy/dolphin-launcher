@@ -138,8 +138,11 @@ impl LinuxBackend {
             .ensure_base_directories()
             .map_err(|e| BackendError::Io(format!("Failed to create base directories: {e}")))?;
 
-        // 2. Build internal dedicated multi-thread Tokio runtime
+        // 2. Build bounded internal multi-thread Tokio runtime to limit idle worker/blocking threads.
         let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(8)
+            .thread_keep_alive(std::time::Duration::from_secs(5))
             .enable_all()
             .build()
             .map_err(|e| BackendError::Runtime(format!("Failed to build Tokio runtime: {e}")))?;
@@ -258,7 +261,9 @@ impl LinuxBackend {
             queue,
             media_cache,
             manifest_registry,
-            latest_versions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            latest_versions: std::sync::Mutex::new(
+                startup_sync_cache.cached_game_latest_versions().clone(),
+            ),
             preflight_sizes: std::sync::Mutex::new(std::collections::HashMap::new()),
             download_slots: Arc::new(DownloadSlotCoordinator::new()),
             worker_pool: Arc::new(game_downloader::WorkerPool::new(initial_workers)),
@@ -1001,5 +1006,30 @@ mod endfield_state_tests {
                 .and_then(|e| e.latest_version),
             Some("1.1.0".to_string())
         );
+    }
+
+    #[test]
+    fn linux_backend_hydrates_cached_game_latest_versions_on_startup() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        std::fs::create_dir_all(&dirs.cache_dir).expect("create cache dir");
+        std::fs::write(
+            dirs.cache_dir.join("startup-cache-state.json"),
+            r#"{"cached_game_latest_versions":{"wuwa":"9.9.9"}}"#,
+        )
+        .expect("write startup cache");
+
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs })
+            .expect("construct LinuxBackend");
+        let lv = backend
+            .inner
+            .latest_versions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        assert_eq!(lv.get("wuwa").map(String::as_str), Some("9.9.9"));
     }
 }
