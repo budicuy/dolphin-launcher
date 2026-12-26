@@ -490,13 +490,16 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = self.storage_active_tab == target_tab;
+        let card_focused = is_node_visually_focused(cx, &FocusNodeId::from(card_id));
         let (size_num, size_unit) = split_size_value_unit(total_bytes);
         let bg_col = if active {
             t.colors.bg_surface_elevated
         } else {
             t.colors.bg_surface
         };
-        let outer_border = if active {
+        let outer_border = if card_focused {
+            t.colors.border_focus
+        } else if active {
             accent_hex.opacity(0.60)
         } else {
             t.colors.border_subtle
@@ -616,15 +619,12 @@ impl SettingsPanel {
             } else {
                 SurfaceTone::Base
             })
-            .border(if active {
-                SurfaceBorder::Accent
-            } else {
-                SurfaceBorder::None
-            })
+            .border(SurfaceBorder::None)
             .radius(SurfaceRadius::Md)
             .padding(SurfacePadding::None)
             .selected(active)
             .full_width(true)
+            .show_focus_ring(false)
             .sfx(if active {
                 None
             } else {
@@ -701,7 +701,8 @@ impl SettingsPanel {
                 ),
             );
 
-        // Passive outer shell keeps summary ActionCard and footer Change Button non-overlapping.
+        // Outer card renders the focus ring and glow while summary_card keeps its own
+        // non-overlapping hit/focus area above the footer Change button.
         div()
             .flex_1()
             .min_w_0()
@@ -709,8 +710,13 @@ impl SettingsPanel {
             .p(t.scale.pixels(12.0))
             .rounded(t.radius.lg)
             .bg(bg_col)
-            .border_1()
+            .border(if card_focused {
+                t.scale.border_focus()
+            } else {
+                t.scale.border_thin()
+            })
             .border_color(outer_border)
+            .when(card_focused, |d| d.shadow(focus_glow_shadow(t)))
             .flex()
             .flex_col()
             .gap(t.scale.pixels(10.0))

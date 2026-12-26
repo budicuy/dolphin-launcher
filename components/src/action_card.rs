@@ -32,6 +32,7 @@ pub struct ActionCard {
     selected: bool,
     disabled: bool,
     full_width: bool,
+    show_focus_ring: bool,
     sfx: Option<ComponentSfxEvent>,
     neighbors: FocusNeighbors,
     on_activate: Option<FocusCallback>,
@@ -50,6 +51,7 @@ impl ActionCard {
             selected: false,
             disabled: false,
             full_width: false,
+            show_focus_ring: true,
             sfx: Some(ComponentSfxEvent::Confirm),
             neighbors: FocusNeighbors::default(),
             on_activate: None,
@@ -99,6 +101,13 @@ impl ActionCard {
         self
     }
 
+    /// Controls whether this card draws its own focus border and glow when focused.
+    /// Set to `false` when an enclosing outer card renders the focus ring instead.
+    pub fn show_focus_ring(mut self, show_focus_ring: bool) -> Self {
+        self.show_focus_ring = show_focus_ring;
+        self
+    }
+
     /// Overrides the semantic SFX emitted on activation.
     pub fn sfx(mut self, sfx: Option<ComponentSfxEvent>) -> Self {
         self.sfx = sfx;
@@ -129,6 +138,7 @@ impl RenderOnce for ActionCard {
         let t = cx.tokens();
         let focus_id = self.id.clone();
         let visually_focused = !self.disabled && is_node_visually_focused(cx, &focus_id);
+        let draw_focus_ring = self.show_focus_ring && visually_focused;
         let style = SurfaceCard::new()
             .tone(if self.selected && self.tone == SurfaceTone::Base {
                 SurfaceTone::Elevated
@@ -150,17 +160,17 @@ impl RenderOnce for ActionCard {
             .rounded(style.radius)
             .when_some(style.padding, |d, p| d.p(p))
             .when(self.full_width, |d| d.w_full())
-            .border(if visually_focused {
+            .border(if draw_focus_ring {
                 t.scale.border_focus()
             } else {
                 style.border_width
             })
-            .border_color(if visually_focused {
+            .border_color(if draw_focus_ring {
                 t.colors.border_focus
             } else {
                 style.border_color.unwrap_or(t.colors.transparent)
             })
-            .when(visually_focused, |d| d.shadow(focus_glow_shadow(t)))
+            .when(draw_focus_ring, |d| d.shadow(focus_glow_shadow(t)))
             .when(self.disabled, |d| d.opacity(0.5).cursor_not_allowed())
             .when(!self.disabled, |d| {
                 d.cursor_pointer()
