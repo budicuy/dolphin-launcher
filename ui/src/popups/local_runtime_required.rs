@@ -12,7 +12,7 @@ use dolphin_components::focus::{
 };
 use dolphin_components::tab_item::TabItem;
 use dolphin_components::tokens::{DesignTokens, ThemeExt};
-use dolphin_components::{ActiveLocale, ComponentSfxEvent, LocaleExt};
+use dolphin_components::{ActiveLocale, ComponentSfxEvent, FocusScrollArea, LocaleExt};
 use dolphin_domain::{
     ActivePopup, BackendError, LocalRuntimeOpState, LocalRuntimeOverview, LocalRuntimeStatus,
     ProtonVariant, RemoteReleaseInfo, SteamRtVariant,
@@ -20,8 +20,8 @@ use dolphin_domain::{
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, point, relative,
+    IntoElement, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString, Styled,
+    Window, div, point, relative,
 };
 
 use crate::entities::{NavigationEntity, SessionEntity};
@@ -263,6 +263,7 @@ pub struct LocalRuntimeRequiredModal {
     selected_proton_variant: ProtonVariant,
     was_open: bool,
     focus_handle: FocusHandle,
+    body_scroll_handle: ScrollHandle,
     proton_scroll_handle: ScrollHandle,
 }
 
@@ -302,6 +303,7 @@ impl LocalRuntimeRequiredModal {
             selected_proton_variant: ProtonVariant::Ge,
             was_open,
             focus_handle: cx.focus_handle(),
+            body_scroll_handle: ScrollHandle::new(),
             proton_scroll_handle: ScrollHandle::new(),
         }
     }
@@ -1229,13 +1231,13 @@ impl LocalRuntimeRequiredModal {
             .map(|cat| visible_proton_releases(&cat.entries))
             .unwrap_or(&[]);
 
-        let mut list = div()
-            .id("wizard_proton_scroll_list")
-            .w_full()
-            .max_h(t.scale.pixels(280.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.proton_scroll_handle)
-            .flex()
+        let mut list = FocusScrollArea::new(
+            "wizard_proton_scroll_list",
+            self.proton_scroll_handle.clone(),
+        )
+        .w_full()
+        .max_h(t.scale.pixels(280.0))
+        .flex()
             .flex_col()
             .gap(t.scale.space_xs())
             .pr(t.scale.pixels(4.0));
@@ -1817,15 +1819,16 @@ impl Render for LocalRuntimeRequiredModal {
                             .gap(t.scale.space_md())
                             .child(stepper_group.into_any_element())
                             .child(
-                                div()
-                                    .id("wizard_step_scroll_body")
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(t.scale.space_md())
-                                    .child(step_body),
+                                FocusScrollArea::new(
+                                    "wizard_step_scroll_body",
+                                    self.body_scroll_handle.clone(),
+                                )
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .gap(t.scale.space_md())
+                                .child(step_body),
                             )
                             .when_some(op_banner, |el, banner| {
                                 el.child(div().flex_shrink_0().child(banner))

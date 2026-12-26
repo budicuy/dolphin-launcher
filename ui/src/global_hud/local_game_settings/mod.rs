@@ -1237,7 +1237,6 @@ impl SettingsPanel {
         }
         items.push(
             FocusGroup::new("local_game.tabs", main_tabs)
-                .scroll_handle(self.scroll_handle.clone())
                 .spillover(
                     FocusDirection::Down,
                     "local_game.body",
@@ -1282,7 +1281,6 @@ impl SettingsPanel {
         }
         items.push(
             FocusGroup::new("local_game.body", body_col)
-                .scroll_handle(self.scroll_handle.clone())
                 .spillover(
                     FocusDirection::Up,
                     "local_game.tabs",

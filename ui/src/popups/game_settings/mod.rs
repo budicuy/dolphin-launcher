@@ -1139,13 +1139,11 @@ impl Render for GameSettingsModal {
                 "game_settings.body",
                 dolphin_components::focus::SpilloverPolicy::LastFocusedOrNearest,
             );
-            let body_group = FocusGroup::new("game_settings.body", tab_content)
-                .scroll_handle(self.body_scroll.clone())
-                .spillover(
-                    FocusDirection::Up,
-                    "game_settings.tabs",
-                    dolphin_components::focus::SpilloverPolicy::LastFocusedOrNearest,
-                );
+            let body_group = FocusGroup::new("game_settings.body", tab_content).spillover(
+                FocusDirection::Up,
+                "game_settings.tabs",
+                dolphin_components::focus::SpilloverPolicy::LastFocusedOrNearest,
+            );
 
             let body = div()
                 .flex()

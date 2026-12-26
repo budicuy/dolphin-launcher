@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext, ColorExt, Context, ElementId, Entity, Focusable,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, linear_color_stop,
-    linear_gradient, point, svg,
+    InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, ScrollHandle, Styled,
+    StyledImage, Window, div, img, linear_color_stop, linear_gradient, point, svg,
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::action_card::ActionCard;
@@ -21,7 +20,9 @@ use dolphin_components::focus::{
 use dolphin_components::tab_item::TabItem;
 use dolphin_components::text_input::TextInput;
 use dolphin_components::tokens::DesignTokens;
-use dolphin_components::{ActiveLocale, ComponentSfxEvent, LocaleExt, ThemeExt};
+use dolphin_components::{
+    ActiveLocale, ComponentSfxEvent, FocusScrollArea, LocaleExt, ThemeExt,
+};
 use dolphin_domain::{GlobalSettingsPatch, InstallId, LibraryLayoutMode};
 use dolphin_local_game::library_filter::{LibraryFilter, LibraryGridItem, filter_library_items};
 
@@ -964,13 +965,11 @@ impl Render for LibraryView {
                 }
             }
         };
-        let games_group = FocusGroup::new("library.games", content)
-            .scroll_handle(self.scroll_handle.clone())
-            .spillover(
-                FocusDirection::Up,
-                "library.toolbar",
-                SpilloverPolicy::LastFocusedOrNearest,
-            );
+        let games_group = FocusGroup::new("library.games", content).spillover(
+            FocusDirection::Up,
+            "library.toolbar",
+            SpilloverPolicy::LastFocusedOrNearest,
+        );
 
         let on_request_close = self.on_request_close.clone();
         let nav_for_dismiss = self.navigation.clone();
@@ -1010,12 +1009,9 @@ impl Render for LibraryView {
                     .gap(t.scale.space_lg())
                     .child(toolbar_group)
                     .child(
-                        div()
-                            .id("library_view_scroll")
+                        FocusScrollArea::new("library_view_scroll", self.scroll_handle.clone())
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
                             .child(games_group),
                     ),
             );

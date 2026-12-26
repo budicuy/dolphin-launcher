@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render, StatefulInteractiveElement,
-    Styled, StyledImage, Window, div, img,
+    IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render, ScrollHandle, Styled,
+    StyledImage, Window, div, img,
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::action_card::ActionCard;
@@ -22,7 +22,9 @@ use dolphin_components::focus::{
 use dolphin_components::modal::{ModalBackdrop, PopupFrame};
 use dolphin_components::text_input::{PathInput, TextInput};
 use dolphin_components::tokens::DesignTokens;
-use dolphin_components::{ActiveLocale, ComponentSfxEvent, LocaleExt, ThemeExt};
+use dolphin_components::{
+    ActiveLocale, ComponentSfxEvent, FocusScrollArea, LocaleExt, ThemeExt,
+};
 use dolphin_domain::{
     ArtworkCandidate, ArtworkImageOption, ArtworkProviderKind, ArtworkSearchKind, ArtworkSource,
 };
@@ -61,6 +63,8 @@ pub struct AddLocalGameModal {
     submit_error: Option<String>,
     suppress_title_observer: bool,
     suppress_exe_observer: bool,
+    recommendations_scroll: ScrollHandle,
+    artwork_grid_scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
 
@@ -179,6 +183,8 @@ impl AddLocalGameModal {
             submit_error: None,
             suppress_title_observer: false,
             suppress_exe_observer: false,
+            recommendations_scroll: ScrollHandle::new(),
+            artwork_grid_scroll: ScrollHandle::new(),
             focus_handle,
         }
     }
@@ -850,12 +856,13 @@ impl Render for AddLocalGameModal {
             .child(self.title_input.clone());
 
         if self.show_recommendations {
-            let mut dropdown = div()
-                .id("add_local_recommendations_dropdown")
-                .mt(t.scale.space_xxs())
-                .max_h(t.scale.pixels(180.0))
-                .overflow_y_scroll()
-                .bg(t.colors.bg_surface_elevated)
+            let mut dropdown = FocusScrollArea::new(
+                "add_local_recommendations_dropdown",
+                self.recommendations_scroll.clone(),
+            )
+            .mt(t.scale.space_xxs())
+            .max_h(t.scale.pixels(180.0))
+            .bg(t.colors.bg_surface_elevated)
                 .border_1()
                 .border_color(t.colors.border_strong)
                 .rounded(t.radius.md)
@@ -1159,13 +1166,14 @@ impl Render for AddLocalGameModal {
                             .child(cx.tr("add_local.no_artwork_results")),
                     );
                 } else {
-                    let mut grid = div()
-                        .id("add_local_img_grid")
-                        .flex()
-                        .flex_wrap()
-                        .gap(t.scale.space_xs())
-                        .max_h(t.scale.pixels(180.0))
-                        .overflow_y_scroll();
+                    let mut grid = FocusScrollArea::new(
+                        "add_local_img_grid",
+                        self.artwork_grid_scroll.clone(),
+                    )
+                    .flex()
+                    .flex_wrap()
+                    .gap(t.scale.space_xs())
+                    .max_h(t.scale.pixels(180.0));
 
                     for (idx, opt) in self.image_search_results.iter().cloned().enumerate() {
                         let thumb_local = self

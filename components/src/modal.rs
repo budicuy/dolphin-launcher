@@ -6,6 +6,7 @@ use gpui::{
     Styled, Window, div, ease_out_quint, svg,
 };
 
+use crate::focus::FocusScrollArea;
 use crate::tokens::ThemeExt;
 
 /// Close callback handler type for modals.
@@ -256,16 +257,23 @@ impl RenderOnce for PopupFrame {
             header
         };
 
-        let mut body_container = div()
-            .id("popup_frame_body")
-            .p(t.scale.space_lg())
-            .min_h_0()
-            .flex_shrink(1.0)
-            .overflow_y_scroll();
-        if let Some(handle) = self.body_scroll {
-            body_container = body_container.track_scroll(&handle);
-        }
-        let body_container = body_container.child(self.body);
+        let body_container = if let Some(handle) = self.body_scroll {
+            FocusScrollArea::new("popup_frame_body", handle)
+                .p(t.scale.space_lg())
+                .min_h_0()
+                .flex_shrink(1.0)
+                .child(self.body)
+                .into_any_element()
+        } else {
+            div()
+                .id("popup_frame_body")
+                .p(t.scale.space_lg())
+                .min_h_0()
+                .flex_shrink(1.0)
+                .overflow_y_scroll()
+                .child(self.body)
+                .into_any_element()
+        };
 
         let mut frame = div()
             .w(max_w)

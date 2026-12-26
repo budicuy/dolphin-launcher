@@ -30,8 +30,8 @@ use dolphin_components::text_input::TextInput;
 use dolphin_components::tooltip::{TooltipPlacement, TooltipWrapper};
 use dolphin_components::{
     ActionCard, ActiveLocale, AppLocale, Button, ButtonSize, ButtonTone, ComponentSfxEvent,
-    DesignTokens, LocaleExt, SteppedSlider, SurfaceBorder, SurfacePadding, SurfaceRadius,
-    SurfaceTone, TabItem, ThemeExt, ToggleSwitch,
+    DesignTokens, FocusScrollArea, LocaleExt, SteppedSlider, SurfaceBorder, SurfacePadding,
+    SurfaceRadius, SurfaceTone, TabItem, ThemeExt, ToggleSwitch,
 };
 use dolphin_domain::{
     AfterLaunchAction, AppUpdateOperationState, AppUpdateStatus, DolphinHudHealth,
@@ -216,7 +216,7 @@ pub struct SettingsPanel {
     xxmi_game_toggles: std::collections::HashMap<dolphin_domain::XxmiPackageId, Entity<ToggleSwitch>>,
     nrmm_auto_launch_toggle: Entity<ToggleSwitch>,
 
-    pub(super) scroll_handle: ScrollHandle,
+    scroll_handle: ScrollHandle,
     pub(super) editing_text: bool,
     expanded_proton_changelog: Option<String>,
     expanded_hud_changelog: Option<String>,
@@ -2494,21 +2494,21 @@ impl Render for SettingsPanel {
             SettingsCategory::About => self.render_about_category(&t, cx),
         };
 
-        let mut content = div()
-            .id("gamepad-settings-content-scroll")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
-            .p(t.scale.space_lg())
-            .when(self.active_category == SettingsCategory::Storage, |el| {
-                el.pb(t.scale.pixels(120.0))
-            })
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_md())
-            .child(category_header);
+        let mut content = FocusScrollArea::new(
+            "gamepad-settings-content-scroll",
+            self.scroll_handle.clone(),
+        )
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .p(t.scale.space_lg())
+        .when(self.active_category == SettingsCategory::Storage, |el| {
+            el.pb(t.scale.pixels(120.0))
+        })
+        .flex()
+        .flex_col()
+        .gap(t.scale.space_md())
+        .child(category_header);
 
         for el in category_rows {
             content = content.child(el);
@@ -2525,7 +2525,6 @@ impl Render for SettingsPanel {
             SpilloverPolicy::LastFocusedOrNearest,
         );
         let content_group = FocusGroup::new("settings.content", content)
-            .scroll_handle(self.scroll_handle.clone())
             .spillover(
                 FocusDirection::Left,
                 "settings.rail",

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext, ColorExt, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, svg,
+    IntoElement, ObjectFit, ParentElement, Render, ScrollHandle, SharedString, Styled,
+    StyledImage, Window, div, img, svg,
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::focus::{
@@ -13,8 +13,8 @@ use dolphin_components::focus::{
     is_node_editing,
 };
 use dolphin_components::{
-    ActiveLocale, Button, ButtonSize, ButtonTone, ComponentSfxEvent, DesignTokens, LocaleExt,
-    PathInput, ThemeExt, TooltipWrapper,
+    ActiveLocale, Button, ButtonSize, ButtonTone, ComponentSfxEvent, DesignTokens, FocusScrollArea,
+    LocaleExt, PathInput, ThemeExt, TooltipWrapper,
 };
 use dolphin_ui_controllers::setup_wizard::{SetupSubmitInput, validate_and_build_setup_patch};
 
@@ -253,12 +253,9 @@ impl Render for SetupScreen {
         );
 
         let weak_submit = cx.entity().downgrade();
-        let card = div()
-            .id("setup_screen_card")
+        let card = FocusScrollArea::new("setup_screen_card", self.scroll_handle.clone())
             .w(t.scale.modal_max_width())
             .max_w_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
             .p(t.scale.space_xl())
             .rounded(t.radius.xl)
             .bg(t.colors.bg_canvas.opacity(0.88))
@@ -602,6 +599,54 @@ mod tests {
                     cx.update(|cx| {
                         assert_eq!(nav.read(cx).popup, ActivePopup::None);
                         assert_eq!(*sfx_events.lock().unwrap(), vec![ComponentSfxEvent::Back]);
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
+    }
+
+    #[test]
+    fn setup_screen_nodes_inherit_scroll_handle() {
+        use dolphin_components::focus::{FocusEngine, FocusScopeId, init_focus_engine};
+        use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.spawn(async move |cx| {
+                    let win = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        init_focus_engine(cx);
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let session = cx.new(|_| SessionEntity::new());
+                        cx.open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(t.scale.pixels(1024.0), t.scale.pixels(768.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            move |_, cx| cx.new(|cx| SetupScreen::new(backend, session, cx)),
+                        )
+                        .expect("open SetupScreen window")
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+                    cx.update(|cx| {
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = win.draw(cx);
+                        });
+                        let nodes = cx
+                            .global::<FocusEngine>()
+                            .scope_nodes(&FocusScopeId::from(SETUP_SCREEN_SCOPE_ID));
+                        assert!(!nodes.is_empty());
+                        assert!(
+                            nodes.iter().all(|n| n.scroll_handle.is_some()),
+                            "every SetupScreen node must inherit scroll_handle from FocusScrollArea"
+                        );
                         cx.quit();
                     });
                 })

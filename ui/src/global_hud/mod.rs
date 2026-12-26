@@ -466,6 +466,16 @@ impl GlobalHud {
     }
 }
 
+/// Returns the bottom safe inset matching the persistent navigation guide bar height
+/// whenever `show_navigation_guide` is enabled in either Classic or Gamepad mode.
+pub(crate) fn effective_bottom_inset(show_guide: bool, t: &DesignTokens) -> Pixels {
+    if show_guide {
+        t.scale.gamepad_guide_bar_height()
+    } else {
+        Pixels::ZERO
+    }
+}
+
 impl Render for GlobalHud {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
@@ -496,11 +506,7 @@ impl Render for GlobalHud {
         );
         let notification_count = sess.notification_history().len();
 
-        let bottom_inset = if self.is_gamepad_mode {
-            t.scale.gamepad_guide_bar_height()
-        } else {
-            Pixels::ZERO
-        };
+        let bottom_inset = effective_bottom_inset(sess.global_settings.show_navigation_guide, &t);
 
         let hud_dl = cx.entity();
         let hud_set = cx.entity();
@@ -984,5 +990,15 @@ mod tests {
             })
             .detach();
         });
+    }
+
+    #[test]
+    fn effective_bottom_inset_follows_navigation_guide_in_both_modes() {
+        let t = DesignTokens::default();
+        assert_eq!(
+            effective_bottom_inset(true, &t),
+            t.scale.gamepad_guide_bar_height()
+        );
+        assert_eq!(effective_bottom_inset(false, &t), Pixels::ZERO);
     }
 }

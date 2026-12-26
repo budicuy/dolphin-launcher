@@ -10,7 +10,7 @@ use dolphin_components::focus::{
     FocusScope, ScopeLayer, SpilloverPolicy, is_node_visually_focused,
 };
 use dolphin_components::tokens::DesignTokens;
-use dolphin_components::{ComponentSfxEvent, LocaleExt};
+use dolphin_components::{ComponentSfxEvent, FocusScrollArea, LocaleExt};
 use dolphin_domain::{ButtonTone, ButtonType, GameAction};
 use dolphin_ui_controllers::gamepad_ui::{CardMorphPhase, GamepadDetailTab};
 use dolphin_home_stage::PrimaryButtonPresentation;
@@ -866,21 +866,21 @@ pub fn render_detail_view(
     };
 
     if !is_animating {
-        let unified_scroll = div()
-            .id("gamepad-detail-unified-scroll")
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(props.overview_scroll)
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(hero_banner_el)
-                    .child(sheet_el),
-            );
+        let unified_scroll = FocusScrollArea::new(
+            "gamepad-detail-unified-scroll",
+            props.overview_scroll.clone(),
+        )
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(hero_banner_el)
+                .child(sheet_el),
+        );
 
         let shell = div()
             .id("gamepad-detail-morph-shell")

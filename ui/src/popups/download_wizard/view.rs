@@ -1,6 +1,6 @@
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder, relative,
+    Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div,
+    prelude::FluentBuilder, relative,
 };
 use dolphin_components::action_card::ActionCard;
 use dolphin_components::button::{Button, ButtonSize, ButtonTone};
@@ -10,7 +10,7 @@ use dolphin_components::focus::{
 };
 use dolphin_components::modal::{ModalBackdrop, PopupFrame};
 use dolphin_components::tokens::ThemeExt;
-use dolphin_components::{ComponentSfxEvent, LocaleExt};
+use dolphin_components::{ComponentSfxEvent, FocusScrollArea, LocaleExt};
 
 use dolphin_app_state::format_bytes;
 
@@ -715,21 +715,17 @@ impl Render for DownloadGameModal {
         let entity_for_backdrop = cx.entity().clone();
         let entity_for_dismiss = cx.entity().clone();
 
-        let body_group = FocusGroup::new("download_wizard.body", body)
-            .scroll_handle(self.body_scroll.clone())
-            .spillover(
-                FocusDirection::Down,
-                "download_wizard.footer",
-                SpilloverPolicy::LastFocusedOrNearest,
-            );
+        let body_group = FocusGroup::new("download_wizard.body", body).spillover(
+            FocusDirection::Down,
+            "download_wizard.footer",
+            SpilloverPolicy::LastFocusedOrNearest,
+        );
 
-        let scrollable_body = div()
-            .id("download_modal_body_scroll")
-            .overflow_y_scroll()
-            .track_scroll(&self.body_scroll)
-            .max_h(t.scale.modal_scroll_max_height())
-            .w_full()
-            .child(body_group);
+        let scrollable_body =
+            FocusScrollArea::new("download_modal_body_scroll", self.body_scroll.clone())
+                .max_h(t.scale.modal_scroll_max_height())
+                .w_full()
+                .child(body_group);
 
         let frame = PopupFrame::new(game_title, scrollable_body)
             .custom_header(hero_header)

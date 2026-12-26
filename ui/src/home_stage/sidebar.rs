@@ -18,7 +18,7 @@ use dolphin_components::focus::{
 };
 use dolphin_components::tokens::{DesignTokens, csd, focus_glow_shadow};
 use dolphin_components::tooltip::{TooltipPlacement, TooltipWrapper};
-use dolphin_components::{ActiveLocale, ComponentSfxEvent, LocaleExt, ThemeExt};
+use dolphin_components::{ActiveLocale, ComponentSfxEvent, FocusScrollArea, LocaleExt, ThemeExt};
 
 use dolphin_app_state::pick_game_icon_path;
 use dolphin_home_stage::compute_reordered_ids;
@@ -530,16 +530,14 @@ impl Render for Sidebar {
             .flex_shrink_0()
             .bg(t.colors.border_divider);
 
-        let mut cards_container = div()
-            .id("sidebar_game_list")
-            .flex_1()
-            .w_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(t.scale.space_xs());
+        let mut cards_container =
+            FocusScrollArea::new("sidebar_game_list", self.scroll_handle.clone())
+                .flex_1()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(t.scale.space_xs());
 
         for (key, gid, iid, label) in entries {
             if !self.card_tooltips.contains_key(&key) {
@@ -563,15 +561,11 @@ impl Render for Sidebar {
             .child(top_divider)
             .child(cards_container);
 
-        rail.child(
-            FocusGroup::new("classic.sidebar", rail_content)
-                .scroll_handle(self.scroll_handle.clone())
-                .spillover(
-                    FocusDirection::Right,
-                    "classic.actions",
-                    SpilloverPolicy::LastFocusedOrNearest,
-                ),
-        )
+        rail.child(FocusGroup::new("classic.sidebar", rail_content).spillover(
+            FocusDirection::Right,
+            "classic.actions",
+            SpilloverPolicy::LastFocusedOrNearest,
+        ))
     }
 }
 
