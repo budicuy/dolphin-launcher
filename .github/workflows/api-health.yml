@@ -13,6 +13,8 @@ jobs:
     name: Verify Live Game APIs (8 providers / 14 games)
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
 
     steps:
       - name: Checkout repository
@@ -20,9 +22,31 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+
+      # Keep system dev dependencies aligned with `.github/workflows/ci.yml` for `dolphin-backend-linux`.
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            lld \
+            llvm \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libasound2-dev \
+            libudev-dev \
+            libvulkan-dev \
+            pkg-config
 
       - name: Run live API smoke tests
         run: cargo test -p dolphin-game-cdn -- --ignored --test-threads=1 --nocapture
