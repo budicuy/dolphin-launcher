@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
-/// Maximum number of decoded background images retained in memory (active + crossfade + neighbors).
-pub const MAX_BACKGROUND_IMAGE_CACHE: usize = 4;
+/// Maximum number of decoded background images retained in memory while idle
+/// (active + crossfade + nearby neighbors). Evicted to 1 when a game runs via `trim_for_low_power`.
+pub const MAX_BACKGROUND_IMAGE_CACHE: usize = 8;
 
 /// Non-GPUI LRU eviction tracker and value store for cached background images.
 #[derive(Debug, Clone)]
@@ -219,26 +220,27 @@ mod tests {
 
     #[test]
     fn image_lru_cache_evicts_least_recently_used_beyond_max_capacity() {
-        assert_eq!(MAX_BACKGROUND_IMAGE_CACHE, 4);
+        assert_eq!(MAX_BACKGROUND_IMAGE_CACHE, 8);
         let mut cache = ImageLruCache::default();
 
         for idx in 0..MAX_BACKGROUND_IMAGE_CACHE {
             let evicted = cache.insert(format!("image_{idx}.webp"), idx);
             assert_eq!(evicted, None);
         }
-        assert_eq!(cache.len(), 4);
+        assert_eq!(cache.len(), MAX_BACKGROUND_IMAGE_CACHE);
 
         // Touch image_0 so image_1 becomes the least recently used entry
         assert_eq!(cache.get("image_0.webp"), Some(&0));
 
+        let next_key = format!("image_{MAX_BACKGROUND_IMAGE_CACHE}.webp");
         let evicted = cache
-            .insert("image_4.webp".to_string(), 4)
-            .expect("5th insert must evict LRU");
+            .insert(next_key.clone(), MAX_BACKGROUND_IMAGE_CACHE)
+            .expect("insert beyond capacity must evict LRU");
         assert_eq!(evicted, ("image_1.webp".to_string(), 1));
         assert!(!cache.contains_key("image_1.webp"));
         assert!(cache.contains_key("image_0.webp"));
-        assert!(cache.contains_key("image_4.webp"));
-        assert_eq!(cache.len(), 4);
+        assert!(cache.contains_key(&next_key));
+        assert_eq!(cache.len(), MAX_BACKGROUND_IMAGE_CACHE);
 
         // Re-inserting existing key updates value and promotes to MRU without evicting
         let reinsert_evicted = cache.insert("image_2.webp".to_string(), 200);

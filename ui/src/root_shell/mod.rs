@@ -92,8 +92,8 @@ fn resolve_active_background_image(lib: &dolphin_app_state::LibraryState) -> Opt
         .and_then(|e| e.background_image_path.clone())
 }
 
-/// Returns at most two immediate neighbor background paths around the active install so
-/// browsing stays smooth without eagerly decoding the entire library into RAM.
+/// Returns up to four nearest neighbor background paths around the active install ordered
+/// closest-first so rapid browsing stays instant without decoding the entire library into RAM.
 fn collect_prewarm_background_paths(lib: &dolphin_app_state::LibraryState) -> Vec<String> {
     if lib.installs.len() <= 1 {
         return Vec::new();
@@ -110,9 +110,14 @@ fn collect_prewarm_background_paths(lib: &dolphin_app_state::LibraryState) -> Ve
         .filter(|p| !p.is_empty());
 
     let mut paths = Vec::new();
-    for neighbor_idx in [active_idx.checked_sub(1), Some(active_idx + 1)]
-        .into_iter()
-        .flatten()
+    for neighbor_idx in [
+        active_idx.checked_sub(1),
+        Some(active_idx + 1),
+        active_idx.checked_sub(2),
+        Some(active_idx + 2),
+    ]
+    .into_iter()
+    .flatten()
     {
         if let Some(card) = lib.installs.get(neighbor_idx)
             && let Some(path) = card
@@ -615,6 +620,11 @@ impl RootShell {
                 // Debug-only memory snapshot after low-power eviction when entering gameplay.
                 dolphin_debugging::record_snapshot("game_running_after_trim");
             } else if returning_to_idle {
+                // Re-warm nearby neighbor wallpapers once the launcher leaves low-power game mode.
+                let prewarm_paths = collect_prewarm_background_paths(this._library.read(cx));
+                this.background_stage.update(cx, |stage, cx| {
+                    stage.prewarm_background_images(prewarm_paths, cx);
+                });
                 // Debug-only memory snapshot once the launcher returns to Idle after a game exits.
                 dolphin_debugging::record_snapshot("game_returned_to_idle");
             }
@@ -997,7 +1007,9 @@ impl RootShell {
             gate_for_win.set_window_active(active);
             let running = this._session.read(cx).running_state != RunningState::Idle;
             this._sfx.set_suspended(running || !active);
-            let released = if running || lost_focus {
+            // Only evict the warm wallpaper cache while a game is running so casual alt-tabbing
+            // during idle browsing keeps switching between games instant.
+            let released = if running {
                 this.background_stage
                     .update(cx, |stage, cx| stage.trim_for_low_power(cx))
             } else {
@@ -3010,13 +3022,18 @@ mod tests {
 
         assert_eq!(
             collect_prewarm_background_paths(&lib),
-            vec!["/tmp/bg-1.webp".to_string(), "/tmp/bg-3.webp".to_string()]
+            vec![
+                "/tmp/bg-1.webp".to_string(),
+                "/tmp/bg-3.webp".to_string(),
+                "/tmp/bg-0.webp".to_string(),
+                "/tmp/bg-4.webp".to_string(),
+            ]
         );
 
         lib.active_install_id = Some("game-0".into());
         assert_eq!(
             collect_prewarm_background_paths(&lib),
-            vec!["/tmp/bg-1.webp".to_string()]
+            vec!["/tmp/bg-1.webp".to_string(), "/tmp/bg-2.webp".to_string()]
         );
 
         lib.installs.truncate(1);

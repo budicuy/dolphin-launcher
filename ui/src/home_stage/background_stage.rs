@@ -228,9 +228,12 @@ impl BackgroundStage {
 
     /// Sequentially pre-decodes candidate background images on a background thread into the LRU cache
     /// without altering the currently active background image.
+    ///
+    /// When the cache is full, the active image is refreshed as most-recently-used so insertion
+    /// evicts the oldest non-active entry instead of aborting prewarm permanently.
     pub fn prewarm_background_images(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
-        let remaining_slots = MAX_BACKGROUND_IMAGE_CACHE.saturating_sub(self.image_cache.len());
-        if remaining_slots == 0 {
+        let max_wave = MAX_BACKGROUND_IMAGE_CACHE.saturating_sub(1);
+        if max_wave == 0 {
             return;
         }
 
@@ -248,7 +251,7 @@ impl BackgroundStage {
                 continue;
             }
             queue.push(path);
-            if queue.len() >= remaining_slots {
+            if queue.len() >= max_wave {
                 break;
             }
         }
@@ -262,7 +265,7 @@ impl BackgroundStage {
                 let should_skip = entity
                     .update(cx, |this, _| {
                         this.image_cache.contains_key(&path)
-                            || this.image_cache.len() >= MAX_BACKGROUND_IMAGE_CACHE
+                            || this.state.image_path() == Some(path.as_str())
                     })
                     .unwrap_or(true);
                 if should_skip {
@@ -281,22 +284,20 @@ impl BackgroundStage {
                     continue;
                 };
 
-                let keep_going = entity
-                    .update(cx, |this, _| {
-                        if this.image_cache.contains_key(&path)
-                            || this.image_cache.len() >= MAX_BACKGROUND_IMAGE_CACHE
-                        {
-                            return this.image_cache.len() < MAX_BACKGROUND_IMAGE_CACHE;
-                        }
-                        if let Some((_, old_cached)) = this.image_cache.insert(path, frame) {
-                            this.retire_frame_if_uncached(old_cached);
-                        }
-                        this.image_cache.len() < MAX_BACKGROUND_IMAGE_CACHE
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
+                let _ = entity.update(cx, |this, _| {
+                    if this.image_cache.contains_key(&path)
+                        || this.state.image_path() == Some(path.as_str())
+                    {
+                        return;
+                    }
+                    // Keep the active image pinned as MRU so eviction removes the oldest neighbor.
+                    if let Some(active) = this.state.image_path().map(str::to_string) {
+                        let _ = this.image_cache.get(&active);
+                    }
+                    if let Some((_, old_cached)) = this.image_cache.insert(path, frame) {
+                        this.retire_frame_if_uncached(old_cached);
+                    }
+                });
             }
             let _ = entity.update(cx, |this, _| {
                 this.prewarm_task = None;
@@ -643,6 +644,66 @@ mod tests {
 
             cx.spawn(async move |cx| {
                 cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn prewarm_evicts_oldest_entry_instead_of_stopping_when_cache_is_full() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let new_path = tmp.path().join("neighbor_new.png");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]))
+            .save(&new_path)
+            .expect("save temp png");
+        let new_path_str = new_path.to_string_lossy().to_string();
+
+        let app = gpui_platform::headless().with_quit_mode(gpui::QuitMode::Explicit);
+        app.run(|cx| {
+            cx.set_global(DesignTokens::default());
+            let stage = cx.new(BackgroundStage::new);
+            let active = solid_render_image([255, 0, 0, 255]);
+
+            stage.update(cx, |s, cx| {
+                s.state
+                    .begin_image_change(Some("/active.png".to_string()), true, false);
+                s.active_image = Some(Arc::clone(&active));
+                // Insert active first so it would be evicted if prewarm did not touch it as MRU.
+                s.image_cache
+                    .insert("/active.png".to_string(), Arc::clone(&active));
+                for idx in 1..MAX_BACKGROUND_IMAGE_CACHE {
+                    s.image_cache.insert(
+                        format!("/old_{idx}.png"),
+                        solid_render_image([idx as u8, 0, 0, 255]),
+                    );
+                }
+                assert_eq!(s.image_cache.len(), MAX_BACKGROUND_IMAGE_CACHE);
+                s.prewarm_background_images(vec![new_path_str.clone()], cx);
+            });
+
+            cx.spawn(async move |cx| {
+                for _ in 0..50 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(10))
+                        .await;
+                    let done = cx.update(|cx| stage.read(cx).prewarm_task.is_none());
+                    if done {
+                        break;
+                    }
+                }
+                cx.update(|cx| {
+                    let s = stage.read(cx);
+                    assert!(
+                        s.image_cache.contains_key(&new_path_str),
+                        "prewarm must decode and cache new neighbor even when LRU cache is full"
+                    );
+                    assert!(
+                        s.image_cache.contains_key("/active.png"),
+                        "prewarm must preserve the active image by refreshing its LRU recency"
+                    );
+                    assert_eq!(s.image_cache.len(), MAX_BACKGROUND_IMAGE_CACHE);
+                    cx.quit();
+                });
             })
             .detach();
         });
