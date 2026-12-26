@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.18.0] - 2026-12-26
 
 ### Added
-- **Isolated per-game prefixes:** Every game now runs in its own isolated prefix so you can launch multiple games simultaneously and switch Proton runners freely without cross-game conflicts. Old shared prefixes can still be removed safely from **Settings → Prefix Management**.
+- **Isolated per-game prefixes:** Every game now runs in its own isolated prefix so you can launch multiple games simultaneously and switch Proton runners freely without cross-game conflicts. Old shared prefixes can still be removed safely from **Settings → Storage**.
 - **Custom prefix & shader cache location:** Choose a custom folder to store a game's prefix and shader cache together when adding a local game, downloading or importing a catalog game, or changing it later in **Game Settings** (with the choice to **Create New Prefix** or **Move Existing Prefix**).
 - **Automatic game compatibility rules:** Dolphin Launcher now checks for updated per-game compatibility rules and launch defaults in the background (with offline fallback), updating the **Launch** tab automatically while keeping your manual settings intact.
 - **Full support for 20 languages:** Expanded built-in translations across East Asia, Southeast Asia, South Asia, Europe, and Latin America — including English, Indonesian, Malay, Filipino, Vietnamese, Thai, Simplified & Traditional Chinese, Japanese, Korean, Hindi, Bengali, German, French, Spanish, Brazilian Portuguese, Italian, Polish, Russian, and Turkish — with automatic system language detection.
