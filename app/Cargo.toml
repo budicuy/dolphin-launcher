@@ -23,6 +23,7 @@ dolphin-app-state = { workspace = true }
 dolphin-components = { workspace = true }
 dolphin-gamepad = { workspace = true }
 dolphin-self-updater = { workspace = true }
+dolphin-debugging = { workspace = true }
 dolphin-ui = { workspace = true }
 async-channel = { workspace = true }
 gpui = { workspace = true }

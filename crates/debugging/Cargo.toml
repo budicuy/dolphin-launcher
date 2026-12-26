@@ -1,0 +1,18 @@
+[package]
+name = "dolphin-debugging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dolphin_debugging"
+path = "src/lib.rs"
+
+[dependencies]
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

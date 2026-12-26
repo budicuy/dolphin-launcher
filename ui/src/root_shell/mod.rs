@@ -602,6 +602,8 @@ impl RootShell {
             }
             let entering_non_idle =
                 last_running_state == RunningState::Idle && running_state != RunningState::Idle;
+            let returning_to_idle =
+                last_running_state != RunningState::Idle && running_state == RunningState::Idle;
             sfx_for_sess.set_suspended(running_state != RunningState::Idle || !this.window_active);
             if entering_non_idle {
                 let released = this
@@ -610,6 +612,11 @@ impl RootShell {
                 if released {
                     schedule_allocator_trim(cx);
                 }
+                // Debug-only memory snapshot after low-power eviction when entering gameplay.
+                dolphin_debugging::record_snapshot("game_running_after_trim");
+            } else if returning_to_idle {
+                // Debug-only memory snapshot once the launcher returns to Idle after a game exits.
+                dolphin_debugging::record_snapshot("game_returned_to_idle");
             }
             if ui_sfx != last_ui_sfx {
                 last_ui_sfx = ui_sfx;
@@ -1002,6 +1009,10 @@ impl RootShell {
             if released {
                 schedule_allocator_trim(cx);
             }
+            if lost_focus {
+                // Debug-only memory snapshot right after background eviction on focus loss.
+                dolphin_debugging::record_snapshot("window_lost_focus_after_trim");
+            }
         })
         .detach();
 
@@ -1104,6 +1115,8 @@ impl RootShell {
         let still_active = self.video_overlay.is_active();
         if was_active && !still_active {
             schedule_allocator_trim(cx);
+            // Debug-only memory snapshot after startup/mode-switch video overlay finishes.
+            dolphin_debugging::record_snapshot("video_overlay_finished");
         }
         still_active
     }

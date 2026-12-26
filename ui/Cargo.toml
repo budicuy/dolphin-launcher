@@ -22,6 +22,7 @@ dolphin-wine-prefix = { workspace = true }
 dolphin-gamepad = { workspace = true }
 dolphin-ui-sfx = { workspace = true }
 dolphin-video-player = { workspace = true }
+dolphin-debugging = { workspace = true }
 gpui = { workspace = true }
 async-channel = { workspace = true }
 chrono = { workspace = true }

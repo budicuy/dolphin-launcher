@@ -90,6 +90,10 @@ fn main() {
     // Cap glibc arenas before tracing/GPUI spawn worker threads without leaking env vars to games.
     let _ = dolphin_app::configure_ui_child_allocator();
     dolphin_notifications::init_tracing(&resolve_log_dir(), "dolphin");
+    // No-op in release builds; logs `/proc/self/smaps` and thread snapshots in debug builds.
+    dolphin_debugging::init_debug_profiler(
+        &resolve_xdg_base("XDG_CACHE_HOME", ".cache").join("dolphin-launcher"),
+    );
 
     gpui_platform::application()
         .with_assets(DolphinAssetSource)
@@ -123,6 +127,7 @@ fn launch_application(cx: &mut App) {
     let session = cx.new(|_| SessionEntity(configured_session));
 
     hydrate_initial_bootstrap_blocking(&linux, &library, &queue, &session, cx);
+    dolphin_debugging::record_snapshot("after_bootstrap_hydrate");
 
     {
         let (ui_scale, font_size, locale) = {

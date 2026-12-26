@@ -28,6 +28,7 @@ members = [
     "crates/video-player",
     "crates/self-updater",
     "crates/i18n",
+    "crates/debugging",
     "components",
     "ui",
     "app",
@@ -66,6 +67,7 @@ dolphin-ui-sfx = { path = "crates/ui-sfx" }
 dolphin-video-player = { path = "crates/video-player" }
 dolphin-self-updater = { path = "crates/self-updater" }
 dolphin-i18n = { path = "crates/i18n" }
+dolphin-debugging = { path = "crates/debugging" }
 dolphin-components = { path = "components" }
 dolphin-ui = { path = "ui" }
 gpui = { package = "gpui-ce", version = "0.3.0" }
@@ -119,6 +121,14 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = 0
+
+# Optimized debug-profiling build: keeps `debug_assertions = true` so `dolphin-debugging`
+# memory/thread snapshots are active while running at near-release speed.
+[profile.debug-mem]
+inherits = "dev"
+opt-level = 2
+debug = "line-tables-only"
+debug-assertions = true
 
 [profile.release]
 opt-level = 3

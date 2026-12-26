@@ -1716,6 +1716,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dolphin-debugging"
+version = "0.18.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "dolphin-domain"
 version = "0.18.0"
 dependencies = [
@@ -1850,6 +1861,7 @@ dependencies = [
  "dolphin-backend-api",
  "dolphin-backend-linux",
  "dolphin-components",
+ "dolphin-debugging",
  "dolphin-domain",
  "dolphin-gamepad",
  "dolphin-i18n",
@@ -1988,6 +2000,7 @@ dependencies = [
  "dolphin-app-state",
  "dolphin-backend-api",
  "dolphin-components",
+ "dolphin-debugging",
  "dolphin-domain",
  "dolphin-gamepad",
  "dolphin-home-stage",
