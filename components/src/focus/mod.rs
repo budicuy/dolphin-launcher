@@ -407,4 +407,4 @@ pub use engine::{
     FocusEngine, init_focus_engine, is_node_editing, is_node_grabbed, is_node_visually_focused,
     note_pointer_move, sync_pointer_focus,
 };
-pub use solver::{SolverNode, SolverResult, resolve_spatial_move};
+pub use solver::{SolverNode, SolverResult, resolve_spatial_move, resolve_spatial_move_with_band};

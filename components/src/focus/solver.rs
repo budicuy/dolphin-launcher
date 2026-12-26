@@ -184,11 +184,12 @@ fn spillover_metrics(cur: FocusRect, cand: FocusRect, dir: FocusDirection) -> (f
     }
 }
 
-/// Resolves the next focus target in `dir` from `current` across `nodes`.
+/// Resolves the next focus target in `dir` from `current` across `nodes` using the default
+/// unscaled row-band threshold (`SPILLOVER_BAND_PX`).
 ///
 /// Order of resolution:
 /// 1. Explicit neighbor override on `current` if still registered.
-/// 2. Best geometric match within `current`'s group (strict same-row exclusion on vertical moves;
+/// 2. Best geometric match within `current`'s group (nearest row band first on vertical moves;
 ///    vertical-band match with 45° cone fallback on horizontal moves).
 /// 3. Declared cross-group spillover rule for `dir` using `group_last_focus` or nearest target.
 pub fn resolve_spatial_move(
@@ -199,6 +200,31 @@ pub fn resolve_spatial_move(
     sticky_x: Option<f32>,
     dir: FocusDirection,
 ) -> SolverResult {
+    resolve_spatial_move_with_band(
+        current,
+        nodes,
+        spillovers,
+        group_last_focus,
+        sticky_x,
+        dir,
+        SPILLOVER_BAND_PX,
+    )
+}
+
+/// Resolves the next focus target in `dir` using a caller-supplied `band_px` scaled by `ui_scale`.
+///
+/// Scaling `band_px` keeps mixed-height rows (for example a `ToggleSwitch` beside a `ButtonSize::Md`)
+/// grouped into the same band at `200%` UI scale while avoiding over-merging rows at `50%`.
+pub fn resolve_spatial_move_with_band(
+    current: &FocusNodeId,
+    nodes: &[SolverNode],
+    spillovers: &HashMap<FocusGroupId, Vec<SpilloverRule>>,
+    group_last_focus: &HashMap<FocusGroupId, FocusNodeId>,
+    sticky_x: Option<f32>,
+    dir: FocusDirection,
+    band_px: f32,
+) -> SolverResult {
+    let band_px = band_px.max(1.0);
     let Some(cur_node) = nodes.iter().find(|n| &n.id == current) else {
         return SolverResult::Boundary(dir);
     };
@@ -215,21 +241,43 @@ pub fn resolve_spatial_move(
     let same_group = |n: &&SolverNode| n.id != cur_node.id && n.group_id == cur_node.group_id;
     let found_same = match dir {
         FocusDirection::Up | FocusDirection::Down => {
-            // Match spillover's nearest-row-band-first policy so sticky_x breaks ties within the
-            // closest row instead of letting ortho penalties skip past intervening rows.
-            let min_primary = nodes
+            // Collect eligible candidates once and exclude sideways staggered siblings (partial
+            // vertical overlap with no horizontal overlap) from defining `min_primary` when true
+            // rows exist below/above, so they cannot lock out a directly aligned row at `gap = band_px`.
+            let eligible: Vec<(&SolverNode, f32, bool)> = nodes
                 .iter()
                 .filter(same_group)
-                .filter_map(|cand| vertical_primary_gap(cur_node.rect, cand.rect, dir))
-                .fold(f32::INFINITY, f32::min);
+                .filter_map(|cand| {
+                    let gap = vertical_primary_gap(cur_node.rect, cand.rect, dir)?;
+                    let v_ov = vertical_overlap(cur_node.rect, cand.rect);
+                    let h_dist = interval_distance(
+                        cur_node.rect.x,
+                        cur_node.rect.right(),
+                        cand.rect.x,
+                        cand.rect.right(),
+                    );
+                    let is_staggered_side = v_ov > AXIS_EPSILON_PX && h_dist > AXIS_EPSILON_PX;
+                    Some((cand, gap, is_staggered_side))
+                })
+                .collect();
+            let has_non_staggered = eligible.iter().any(|(_, _, staggered)| !staggered);
+            let pool: Vec<(&SolverNode, f32)> = eligible
+                .into_iter()
+                .filter(|(_, _, staggered)| !has_non_staggered || !staggered)
+                .map(|(cand, gap, _)| (cand, gap))
+                .collect();
+            let min_primary = pool.iter().map(|(_, gap)| *gap).fold(f32::INFINITY, f32::min);
             if min_primary.is_finite() {
-                pick_best(
-                    nodes.iter().filter(same_group).filter(|cand| {
-                        vertical_primary_gap(cur_node.rect, cand.rect, dir)
-                            .is_some_and(|gap| ((gap - min_primary) / SPILLOVER_BAND_PX).floor() == 0.0)
-                    }),
-                    |cand| score_vertical(cur_node.rect, cand.rect, dir, sticky_x),
-                )
+                let mut best: Option<(f32, &SolverNode)> = None;
+                for (cand, gap) in pool {
+                    if (gap - min_primary) <= band_px
+                        && let Some(score) = score_vertical(cur_node.rect, cand.rect, dir, sticky_x)
+                        && best.is_none_or(|(best_score, _)| score < best_score)
+                    {
+                        best = Some((score, cand));
+                    }
+                }
+                best.map(|(_, node)| node)
             } else {
                 None
             }
@@ -281,8 +329,8 @@ pub fn resolve_spatial_move(
             if let Some(nearest) = target_nodes.into_iter().min_by(|a, b| {
                 let (pa, oa, ca) = spillover_metrics(cur_node.rect, a.rect, dir);
                 let (pb, ob, cb) = spillover_metrics(cur_node.rect, b.rect, dir);
-                let ba = ((pa - min_primary) / SPILLOVER_BAND_PX).floor() as i32;
-                let bb = ((pb - min_primary) / SPILLOVER_BAND_PX).floor() as i32;
+                let ba = ((pa - min_primary) / band_px).floor() as i32;
+                let bb = ((pb - min_primary) / band_px).floor() as i32;
                 ba.cmp(&bb)
                     .then_with(|| oa.total_cmp(&ob))
                     .then_with(|| ca.total_cmp(&cb))
@@ -724,6 +772,79 @@ mod tests {
             ),
             SolverResult::Moved {
                 target: FocusNodeId::from("nav_toggle"),
+                crossed_group: false,
+            }
+        );
+    }
+
+    #[test]
+    fn staggered_half_overlap_sibling_does_not_lock_out_row_below() {
+        let nodes = vec![
+            node("a", Some("g"), FocusRect::new(0.0, 100.0, 200.0, 40.0)),
+            // Exact 50% vertical overlap (y=120..160 vs bottom=140), no horizontal overlap.
+            node("staggered_b", Some("g"), FocusRect::new(220.0, 120.0, 200.0, 40.0)),
+            // Directly below at gap=16.0.
+            node("below_c", Some("g"), FocusRect::new(0.0, 156.0, 200.0, 40.0)),
+        ];
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("a"),
+                &nodes,
+                &HashMap::new(),
+                &HashMap::new(),
+                Some(nodes[0].rect.center_x()),
+                FocusDirection::Down,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("below_c"),
+                crossed_group: false,
+            }
+        );
+
+        // Flush neighbor (y=140, gap=0) must still let directly-aligned below_c (gap=16) compete in band 0.
+        let flush_nodes = vec![
+            node("a", Some("g"), FocusRect::new(0.0, 100.0, 200.0, 40.0)),
+            node("flush_b", Some("g"), FocusRect::new(220.0, 140.0, 200.0, 40.0)),
+            node("below_c", Some("g"), FocusRect::new(0.0, 156.0, 200.0, 40.0)),
+        ];
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("a"),
+                &flush_nodes,
+                &HashMap::new(),
+                &HashMap::new(),
+                Some(flush_nodes[0].rect.center_x()),
+                FocusDirection::Down,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("below_c"),
+                crossed_group: false,
+            }
+        );
+    }
+
+    #[test]
+    fn vertical_band_scales_with_ui_scale_for_mixed_height_rows() {
+        // At 200% UI scale (band_px = 32.0): a ToggleSwitch (h=44) centered next to a
+        // ButtonSize::Md (h=76) has a 16px edge delta; sticky_x on the right column must still
+        // select the toggle inside the same row band instead of the left button.
+        let nodes = vec![
+            node("top_right", Some("g"), FocusRect::new(400.0, 0.0, 120.0, 64.0)),
+            node("row_btn_md", Some("g"), FocusRect::new(0.0, 100.0, 220.0, 76.0)),
+            node("row_toggle", Some("g"), FocusRect::new(420.0, 116.0, 88.0, 44.0)),
+        ];
+        assert_eq!(
+            resolve_spatial_move_with_band(
+                &FocusNodeId::from("top_right"),
+                &nodes,
+                &HashMap::new(),
+                &HashMap::new(),
+                Some(nodes[0].rect.center_x()),
+                FocusDirection::Down,
+                32.0,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("row_toggle"),
                 crossed_group: false,
             }
         );

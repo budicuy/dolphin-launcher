@@ -9,7 +9,7 @@ use gpui::{App, Global, Pixels, Point, ScrollHandle, Window};
 
 use crate::ComponentSfxEvent;
 
-use super::solver::{SolverNode, SolverResult, resolve_spatial_move};
+use super::solver::{SolverNode, SolverResult, resolve_spatial_move_with_band};
 use super::{
     FocusCallback, FocusCommand, FocusCycleTabCallback, FocusDirection, FocusDispatchResult,
     FocusGroupHandler, FocusGroupId, FocusInputMode, FocusNeighbors, FocusNodeCallbacks,
@@ -1143,6 +1143,9 @@ impl FocusEngine {
             }
         }
 
+        let band_px = cx
+            .try_global::<crate::tokens::DesignTokens>()
+            .map_or(16.0, |t| f32::from(t.scale.space_md()));
         let moved = {
             let engine = cx.global_mut::<FocusEngine>();
             let Some(scope) = engine.scopes.get_mut(top_id) else {
@@ -1162,13 +1165,14 @@ impl FocusEngine {
                 FocusDirection::Left | FocusDirection::Right => None,
             };
 
-            match resolve_spatial_move(
+            match resolve_spatial_move_with_band(
                 &cur_id,
                 &solver_nodes,
                 &spillovers,
                 &scope.group_last_focus,
                 sticky_x,
                 dir,
+                band_px,
             ) {
                 SolverResult::Moved {
                     target,
