@@ -244,6 +244,7 @@ impl LinuxBackend {
         let initial_game_rules = Arc::new(std::sync::RwLock::new(
             ops::game_rules_ops::load_initial_game_rules_catalog(&config.dirs.cache_dir),
         ));
+        let initial_xxmi_runtime = ops::xxmi_ops::XxmiRuntimeState::hydrate_from_disk_cache(&config.dirs);
 
         let inner = Arc::new(LinuxBackendInner {
             config,
@@ -276,7 +277,7 @@ impl LinuxBackend {
             nte_runtime_lock: tokio::sync::Mutex::new(()),
             endfield_runtime_lock: tokio::sync::Mutex::new(()),
             endfield_runtime_sources,
-            xxmi_runtime: std::sync::Mutex::new(ops::xxmi_ops::XxmiRuntimeState::default()),
+            xxmi_runtime: std::sync::Mutex::new(initial_xxmi_runtime),
             local_runtime_op_in_progress: std::sync::atomic::AtomicBool::new(false),
             local_runtime_cancel: std::sync::Mutex::new(None),
             local_runtime_state: std::sync::Mutex::new(

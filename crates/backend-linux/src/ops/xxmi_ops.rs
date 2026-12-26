@@ -4,6 +4,7 @@ use dolphin_domain::MutexExt;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dolphin_backend_api::BackendFuture;
@@ -26,14 +27,84 @@ const GITHUB_USER_AGENT: &str = "dolphin-launcher";
 #[derive(Debug, Default)]
 pub struct XxmiRuntimeState {
     pub latest_versions: HashMap<XxmiPackageId, String>,
+    /// Cached release download sizes in bytes hydrated from `xxmi-latest-cache.json`.
+    pub latest_download_sizes: HashMap<XxmiPackageId, u64>,
     pub busy_package: Option<XxmiPackageId>,
+    /// Package currently performing download/extraction (may differ from `busy_package` during chained Libs install).
+    pub active_operation: Option<(XxmiPackageId, dolphin_domain::XxmiOperationState)>,
     pub nrmm_latest_version: Option<String>,
+    /// Cached Linux AppImage download size in bytes hydrated from `xxmi-latest-cache.json`.
+    pub nrmm_latest_download_size: Option<u64>,
     pub nrmm_busy: bool,
+    /// Active download progress for the NRMM AppImage.
+    pub nrmm_operation: dolphin_domain::XxmiOperationState,
     pub nrmm_error: Option<String>,
     pub checking_updates: bool,
     pub deleting: bool,
     pub last_checked_at: Option<u64>,
     pub errors: HashMap<XxmiPackageId, String>,
+}
+
+impl XxmiRuntimeState {
+    /// Hydrates cached latest versions and asset download sizes once from disk without HTTP calls.
+    pub(crate) fn hydrate_from_disk_cache(dirs: &LinuxDirs) -> Self {
+        let disk_cache = load_xxmi_release_cache(&xxmi_release_cache_path(dirs));
+        let mut state = Self::default();
+        for pkg in XxmiPackageId::ALL {
+            if let Some(entry) = disk_cache.entries.get(pkg.repo()) {
+                if !entry.tag.is_empty() {
+                    state
+                        .latest_versions
+                        .insert(pkg, normalize_version_tag(&entry.tag));
+                }
+                if let Some(size) = resolve_release_download_size(entry, false) {
+                    state.latest_download_sizes.insert(pkg, size);
+                }
+            }
+        }
+        if let Some(entry) = disk_cache.entries.get(NRMM_GITHUB_REPO) {
+            if !entry.tag.is_empty() {
+                state.nrmm_latest_version = Some(normalize_version_tag(&entry.tag));
+            }
+            state.nrmm_latest_download_size = resolve_release_download_size(entry, true);
+        }
+        state
+    }
+}
+
+/// Minimum interval between intermediate progress event broadcasts to the UI.
+const XXMI_PROGRESS_EMIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Selects the first `.zip` release asset used for XXMI Core Libs and game importer packages.
+fn select_zip_asset(assets: &[CachedXxmiAsset]) -> Option<&CachedXxmiAsset> {
+    assets
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+}
+
+/// Selects the Linux `.AppImage` asset for NRMM, falling back to any `.AppImage` asset.
+fn select_nrmm_asset(assets: &[CachedXxmiAsset]) -> Option<&CachedXxmiAsset> {
+    assets
+        .iter()
+        .find(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            lower.ends_with(".appimage") && lower.contains("linux")
+        })
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".appimage"))
+        })
+}
+
+/// Returns the non-zero primary asset download size for a cached XXMI or NRMM release entry.
+fn resolve_release_download_size(entry: &CachedXxmiRelease, is_nrmm: bool) -> Option<u64> {
+    let asset = if is_nrmm {
+        select_nrmm_asset(&entry.assets)
+    } else {
+        select_zip_asset(&entry.assets)
+    };
+    asset.map(|a| a.size).filter(|&s| s > 0)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -551,6 +622,37 @@ pub fn build_xxmi_overview_with_errors(
     last_checked_at: Option<u64>,
     errors: &HashMap<XxmiPackageId, String>,
 ) -> XxmiOverview {
+    build_xxmi_overview_with_details(
+        dirs,
+        settings,
+        latest_cache,
+        &HashMap::new(),
+        busy,
+        None,
+        checking,
+        last_checked_at,
+        errors,
+    )
+}
+
+/// Builds an [`XxmiOverview`] snapshot including cached download sizes and active operation progress.
+///
+/// When `active_operation` targets a different package than `busy_package` (for example, auto-installing
+/// `XXMI-Libs` before a game importer), the `busy` flag follows `active_operation` so progress and
+/// status badges appear on the package actively being downloaded or extracted.
+#[allow(clippy::too_many_arguments)]
+fn build_xxmi_overview_with_details(
+    dirs: &LinuxDirs,
+    settings: &XxmiSettings,
+    latest_cache: &HashMap<XxmiPackageId, String>,
+    latest_sizes: &HashMap<XxmiPackageId, u64>,
+    busy_package: Option<XxmiPackageId>,
+    active_operation: Option<(XxmiPackageId, dolphin_domain::XxmiOperationState)>,
+    checking: bool,
+    last_checked_at: Option<u64>,
+    errors: &HashMap<XxmiPackageId, String>,
+) -> XxmiOverview {
+    let active_busy_pkg = active_operation.map(|(id, _)| id).or(busy_package);
     let packages = XxmiPackageId::ALL
         .into_iter()
         .map(|id| {
@@ -569,6 +671,9 @@ pub fn build_xxmi_overview_with_errors(
             let enabled = id
                 .game_id()
                 .is_some_and(|gid| installed && settings.is_game_enabled(gid));
+            let operation = active_operation
+                .and_then(|(op_id, op)| (op_id == id).then_some(op))
+                .unwrap_or(dolphin_domain::XxmiOperationState::Idle);
             XxmiPackageState {
                 id,
                 game_id: id.game_id().map(str::to_string),
@@ -578,11 +683,11 @@ pub fn build_xxmi_overview_with_errors(
                 installed,
                 installed_version,
                 latest_version,
-                latest_download_size_bytes: None,
+                latest_download_size_bytes: latest_sizes.get(&id).copied().filter(|&s| s > 0),
                 update_available,
                 enabled,
-                busy: busy == Some(id),
-                operation: dolphin_domain::XxmiOperationState::Idle,
+                busy: active_busy_pkg == Some(id),
+                operation,
                 error: errors.get(&id).cloned(),
                 has_existing_user_data: id != XxmiPackageId::Libs
                     && has_meaningful_user_data(&xxmi_package_dir(dirs, id)),
@@ -945,6 +1050,7 @@ pub fn extract_xxmi_zip_preserving_user_data(
         preserve_user_paths,
         MAX_XXMI_ZIP_ENTRY_BYTES,
         MAX_XXMI_ZIP_TOTAL_BYTES,
+        |_| {},
     )
 }
 
@@ -963,23 +1069,30 @@ fn extract_xxmi_zip_with_limits(
         preserve_user_paths,
         max_entry_bytes,
         max_total_bytes,
+        |_| {},
     )
 }
 
 /// Extracts an XXMI ZIP archive from any seekable reader with strict entry/total size caps
-/// so untrusted archive headers or zip bombs cannot exhaust RAM or disk.
-fn extract_xxmi_zip_reader_with_limits<R: std::io::Read + std::io::Seek>(
+/// so untrusted archive headers or zip bombs cannot exhaust RAM or disk, reporting throttled
+/// `Extracting` progress across validated non-directory entries.
+fn extract_xxmi_zip_reader_with_limits<R: std::io::Read + std::io::Seek, F>(
     reader: R,
     dest_dir: &Path,
     preserve_user_paths: bool,
     max_entry_bytes: u64,
     max_total_bytes: u64,
-) -> Result<(), BackendError> {
+    mut on_progress: F,
+) -> Result<(), BackendError>
+where
+    F: FnMut(dolphin_domain::XxmiOperationState),
+{
     let mut archive = zip::ZipArchive::new(reader)
         .map_err(|e| BackendError::Validation(format!("Invalid XXMI ZIP archive: {e}")))?;
 
-    // Pass 1: Validate every entry before touching the filesystem.
-    let mut validated: Vec<(usize, PathBuf, bool)> = Vec::with_capacity(archive.len());
+    // Pass 1: Validate every entry before touching the filesystem and estimate total bytes.
+    let mut validated: Vec<(usize, PathBuf, bool, u64)> = Vec::with_capacity(archive.len());
+    let mut estimated_total: u64 = 0;
     for i in 0..archive.len() {
         let entry = archive
             .by_index(i)
@@ -998,7 +1111,14 @@ fn extract_xxmi_zip_reader_with_limits<R: std::io::Read + std::io::Seek>(
         let rel = validate_zip_relative_path(&entry_name)?;
         let is_dir = entry.is_dir() || entry_name.ends_with('/') || entry_name.ends_with('\\');
         if !rel.as_os_str().is_empty() {
-            validated.push((i, rel, is_dir));
+            let entry_size = if is_dir { 0 } else { entry.size() };
+            let target_exists = preserve_user_paths
+                && is_preserved_user_path(&rel)
+                && dest_dir.join(&rel).exists();
+            if !is_dir && !target_exists {
+                estimated_total = estimated_total.saturating_add(entry_size);
+            }
+            validated.push((i, rel, is_dir, entry_size));
         }
     }
 
@@ -1007,7 +1127,12 @@ fn extract_xxmi_zip_reader_with_limits<R: std::io::Read + std::io::Seek>(
 
     // Pass 2: Extract safely with per-entry and cumulative byte caps.
     let mut total_extracted: u64 = 0;
-    for (idx, rel, is_dir) in validated {
+    on_progress(dolphin_domain::XxmiOperationState::Extracting {
+        bytes_done: 0,
+        total_bytes: estimated_total,
+    });
+    let mut last_emit = std::time::Instant::now();
+    for (idx, rel, is_dir, _entry_size) in validated {
         let target = dest_dir.join(&rel);
         if is_dir {
             std::fs::create_dir_all(&target).map_err(|e| {
@@ -1049,7 +1174,18 @@ fn extract_xxmi_zip_reader_with_limits<R: std::io::Read + std::io::Seek>(
         }
         atomic_write_bytes(&target, &buf)
             .map_err(|e| BackendError::Io(format!("Failed writing {}: {e}", target.display())))?;
+        if last_emit.elapsed() >= XXMI_PROGRESS_EMIT_INTERVAL {
+            on_progress(dolphin_domain::XxmiOperationState::Extracting {
+                bytes_done: total_extracted,
+                total_bytes: estimated_total.max(total_extracted),
+            });
+            last_emit = std::time::Instant::now();
+        }
     }
+    on_progress(dolphin_domain::XxmiOperationState::Extracting {
+        bytes_done: total_extracted,
+        total_bytes: estimated_total.max(total_extracted),
+    });
 
     Ok(())
 }
@@ -1384,14 +1520,21 @@ impl Drop for TempDownloadFile {
 }
 
 /// Streams an HTTP download into a temporary file inside `temp_dir` with per-chunk
-/// timeouts and a strict byte cap so large or stalled downloads never exhaust RAM.
-async fn download_to_temp_with_limits(
+/// timeouts and a strict byte cap so large or stalled downloads never exhaust RAM,
+/// emitting throttled `Downloading` progress callbacks (falling back to `fallback_total_bytes`
+/// when `Content-Length` is missing).
+async fn download_to_temp_with_limits<F>(
     http: &reqwest::Client,
     url: &str,
     asset_name: &str,
     temp_dir: &Path,
     max_bytes: u64,
-) -> Result<TempDownloadFile, BackendError> {
+    fallback_total_bytes: u64,
+    mut on_progress: F,
+) -> Result<TempDownloadFile, BackendError>
+where
+    F: FnMut(dolphin_domain::XxmiOperationState),
+{
     use std::io::Write;
 
     let mut resp = tokio::time::timeout(
@@ -1420,9 +1563,20 @@ async fn download_to_temp_with_limits(
         )));
     }
 
+    let total_bytes = resp
+        .content_length()
+        .filter(|&len| len > 0)
+        .unwrap_or(fallback_total_bytes);
     let (temp_guard, mut temp_file) = TempDownloadFile::create_in(temp_dir)?;
 
+    let started = std::time::Instant::now();
     let mut downloaded: u64 = 0;
+    on_progress(dolphin_domain::XxmiOperationState::Downloading {
+        bytes_downloaded: 0,
+        total_bytes,
+        speed_bps: 0,
+    });
+    let mut last_emit = started;
     loop {
         let next = tokio::time::timeout(XXMI_CHUNK_TIMEOUT, resp.chunk())
             .await
@@ -1440,7 +1594,32 @@ async fn download_to_temp_with_limits(
         temp_file
             .write_all(&chunk)
             .map_err(|e| BackendError::Io(format!("Failed writing temp download: {e}")))?;
+        if last_emit.elapsed() >= XXMI_PROGRESS_EMIT_INTERVAL {
+            let elapsed = started.elapsed().as_secs_f64();
+            let speed_bps = if elapsed > 0.0 {
+                (downloaded as f64 / elapsed) as u64
+            } else {
+                0
+            };
+            on_progress(dolphin_domain::XxmiOperationState::Downloading {
+                bytes_downloaded: downloaded,
+                total_bytes,
+                speed_bps,
+            });
+            last_emit = std::time::Instant::now();
+        }
     }
+    let elapsed = started.elapsed().as_secs_f64();
+    let speed_bps = if elapsed > 0.0 {
+        (downloaded as f64 / elapsed) as u64
+    } else {
+        0
+    };
+    on_progress(dolphin_domain::XxmiOperationState::Downloading {
+        bytes_downloaded: downloaded,
+        total_bytes,
+        speed_bps,
+    });
     temp_file
         .flush()
         .map_err(|e| BackendError::Io(format!("Failed flushing temp download: {e}")))?;
@@ -1450,19 +1629,21 @@ async fn download_to_temp_with_limits(
     Ok(temp_guard)
 }
 
-async fn download_and_install_single_package(
+async fn download_and_install_single_package<F>(
     http: &reqwest::Client,
     dirs: &LinuxDirs,
     pkg: XxmiPackageId,
     clean_existing_user_data: bool,
-) -> Result<String, BackendError> {
+    mut on_progress: F,
+) -> Result<(String, Option<u64>), BackendError>
+where
+    F: FnMut(dolphin_domain::XxmiOperationState),
+{
     let api_url = latest_release_api_url(pkg.repo());
     let release = resolve_xxmi_release_for_install(http, dirs, pkg.repo(), &api_url).await?;
     let tag = release.tag;
-    let asset = release
-        .assets
-        .into_iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+    let asset = select_zip_asset(&release.assets)
+        .cloned()
         .ok_or_else(|| {
             BackendError::Network(format!(
                 "No .zip release asset found for {} ({})",
@@ -1470,6 +1651,7 @@ async fn download_and_install_single_package(
                 pkg.repo()
             ))
         })?;
+    let asset_size = (asset.size > 0).then_some(asset.size);
     let (asset_name, asset_url) = (asset.name, asset.browser_download_url);
 
     let temp_zip = download_to_temp_with_limits(
@@ -1478,6 +1660,8 @@ async fn download_and_install_single_package(
         &asset_name,
         &dirs.cache_dir.join("tmp"),
         MAX_XXMI_DOWNLOAD_BYTES,
+        asset.size,
+        &mut on_progress,
     )
     .await?;
 
@@ -1493,6 +1677,7 @@ async fn download_and_install_single_package(
         preserve_user_paths,
         MAX_XXMI_ZIP_ENTRY_BYTES,
         MAX_XXMI_ZIP_TOTAL_BYTES,
+        &mut on_progress,
     )?;
 
     let libs_dir = xxmi_libs_dir(dirs);
@@ -1520,35 +1705,28 @@ async fn download_and_install_single_package(
     if pkg != XxmiPackageId::Libs && is_nrmm_installed(dirs) {
         let _ = sync_nrmm_mods_paths(dirs);
     }
-    Ok(normalized_tag)
+    Ok((normalized_tag, asset_size))
 }
 
-async fn download_and_install_nrmm(
+async fn download_and_install_nrmm<F>(
     http: &reqwest::Client,
     dirs: &LinuxDirs,
-) -> Result<String, BackendError> {
+    mut on_progress: F,
+) -> Result<(String, Option<u64>), BackendError>
+where
+    F: FnMut(dolphin_domain::XxmiOperationState),
+{
     let api_url = latest_release_api_url(NRMM_GITHUB_REPO);
     let release = resolve_xxmi_release_for_install(http, dirs, NRMM_GITHUB_REPO, &api_url).await?;
     let tag = release.tag;
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| {
-            let lower = a.name.to_ascii_lowercase();
-            lower.ends_with(".appimage") && lower.contains("linux")
-        })
-        .or_else(|| {
-            release
-                .assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".appimage"))
-        })
+    let asset = select_nrmm_asset(&release.assets)
         .cloned()
         .ok_or_else(|| {
             BackendError::Runtime(format!(
                 "No Linux .AppImage asset found in {NRMM_GITHUB_REPO} release {tag}"
             ))
         })?;
+    let asset_size = (asset.size > 0).then_some(asset.size);
     let (asset_name, asset_url) = (asset.name, asset.browser_download_url);
 
     let dest_dir = nrmm_dir(dirs);
@@ -1564,6 +1742,8 @@ async fn download_and_install_nrmm(
         &asset_name,
         &dest_dir,
         MAX_XXMI_DOWNLOAD_BYTES,
+        asset.size,
+        &mut on_progress,
     )
     .await?;
     let appimage_path = nrmm_appimage_path(dirs);
@@ -1577,7 +1757,7 @@ async fn download_and_install_nrmm(
     let normalized_tag = normalize_version_tag(&tag);
     write_version_marker(&dest_dir, &normalized_tag, NRMM_GITHUB_REPO)?;
     let _ = sync_nrmm_mods_paths(dirs);
-    Ok(normalized_tag)
+    Ok((normalized_tag, asset_size))
 }
 
 impl LinuxBackendInner {
@@ -1588,27 +1768,58 @@ impl LinuxBackendInner {
                 .lock_unpoisoned();
             guard.global.xxmi.to_domain()
         };
-        let rt = self
-            .xxmi_runtime
-            .lock_unpoisoned();
-        let mut overview = build_xxmi_overview_with_errors(
+        let (
+            latest_versions,
+            latest_download_sizes,
+            busy_package,
+            active_operation,
+            checking_updates,
+            last_checked_at,
+            errors,
+            nrmm_latest_version,
+            nrmm_latest_download_size,
+            nrmm_busy,
+            nrmm_operation,
+            nrmm_error,
+        ) = {
+            let rt = self.xxmi_runtime.lock_unpoisoned();
+            (
+                rt.latest_versions.clone(),
+                rt.latest_download_sizes.clone(),
+                rt.busy_package,
+                rt.active_operation,
+                rt.checking_updates,
+                rt.last_checked_at,
+                rt.errors.clone(),
+                rt.nrmm_latest_version.clone(),
+                rt.nrmm_latest_download_size,
+                rt.nrmm_busy,
+                rt.nrmm_operation,
+                rt.nrmm_error.clone(),
+            )
+        };
+        let mut overview = build_xxmi_overview_with_details(
             &self.config.dirs,
             &settings,
-            &rt.latest_versions,
-            rt.busy_package,
-            rt.checking_updates,
-            rt.last_checked_at,
-            &rt.errors,
+            &latest_versions,
+            &latest_download_sizes,
+            busy_package,
+            active_operation,
+            checking_updates,
+            last_checked_at,
+            &errors,
         );
-        let nrmm_latest = rt.nrmm_latest_version.as_deref().map(normalize_version_tag);
+        let nrmm_latest = nrmm_latest_version.as_deref().map(normalize_version_tag);
         let nrmm_update = match (&overview.nrmm.installed_version, &nrmm_latest) {
             (Some(inst), Some(lat)) => is_newer_version(inst, lat),
             _ => false,
         };
         overview.nrmm.latest_version = nrmm_latest;
+        overview.nrmm.latest_download_size_bytes = nrmm_latest_download_size.filter(|&s| s > 0);
         overview.nrmm.update_available = nrmm_update;
-        overview.nrmm.busy = rt.nrmm_busy;
-        overview.nrmm.error = rt.nrmm_error.clone();
+        overview.nrmm.busy = nrmm_busy;
+        overview.nrmm.operation = nrmm_operation;
+        overview.nrmm.error = nrmm_error;
         overview
     }
 }
@@ -1662,7 +1873,9 @@ impl<'a> BusyPackageGuard<'a> {
 
 impl Drop for BusyPackageGuard<'_> {
     fn drop(&mut self) {
-        self.0.lock_unpoisoned().busy_package = None;
+        let mut rt = self.0.lock_unpoisoned();
+        rt.busy_package = None;
+        rt.active_operation = None;
     }
 }
 
@@ -1690,7 +1903,9 @@ impl<'a> NrmmBusyGuard<'a> {
 
 impl Drop for NrmmBusyGuard<'_> {
     fn drop(&mut self) {
-        self.0.lock_unpoisoned().nrmm_busy = false;
+        let mut rt = self.0.lock_unpoisoned();
+        rt.nrmm_busy = false;
+        rt.nrmm_operation = dolphin_domain::XxmiOperationState::Idle;
     }
 }
 
@@ -1786,23 +2001,29 @@ impl LinuxBackend {
             let disk_cache = load_xxmi_release_cache(&cache_path);
             let now = unix_now_secs();
 
-            // Hydrate in-memory versions from non-empty disk cache entries before refreshing.
+            // Hydrate in-memory versions and download sizes from non-empty disk cache entries before refreshing.
             {
                 let mut rt = inner.xxmi_runtime.lock_unpoisoned();
                 for pkg in XxmiPackageId::ALL {
-                    if !rt.latest_versions.contains_key(&pkg)
-                        && let Some(entry) = disk_cache.entries.get(pkg.repo())
-                        && !entry.tag.is_empty()
-                    {
-                        rt.latest_versions
-                            .insert(pkg, normalize_version_tag(&entry.tag));
+                    if let Some(entry) = disk_cache.entries.get(pkg.repo()) {
+                        if !rt.latest_versions.contains_key(&pkg) && !entry.tag.is_empty() {
+                            rt.latest_versions
+                                .insert(pkg, normalize_version_tag(&entry.tag));
+                        }
+                        if !rt.latest_download_sizes.contains_key(&pkg)
+                            && let Some(size) = resolve_release_download_size(entry, false)
+                        {
+                            rt.latest_download_sizes.insert(pkg, size);
+                        }
                     }
                 }
-                if rt.nrmm_latest_version.is_none()
-                    && let Some(entry) = disk_cache.entries.get(NRMM_GITHUB_REPO)
-                    && !entry.tag.is_empty()
-                {
-                    rt.nrmm_latest_version = Some(normalize_version_tag(&entry.tag));
+                if let Some(entry) = disk_cache.entries.get(NRMM_GITHUB_REPO) {
+                    if rt.nrmm_latest_version.is_none() && !entry.tag.is_empty() {
+                        rt.nrmm_latest_version = Some(normalize_version_tag(&entry.tag));
+                    }
+                    if rt.nrmm_latest_download_size.is_none() {
+                        rt.nrmm_latest_download_size = resolve_release_download_size(entry, true);
+                    }
                 }
             }
 
@@ -1908,26 +2129,43 @@ impl LinuxBackend {
                     match outcome {
                         XxmiTaskOutcome::Cached(tag) => {
                             let normalized = normalize_version_tag(&tag);
+                            let size = disk_cache
+                                .entries
+                                .get(repo)
+                                .and_then(|e| resolve_release_download_size(e, pkg_opt.is_none()));
                             match pkg_opt {
                                 Some(pkg) => {
                                     rt.latest_versions.insert(pkg, normalized);
+                                    if let Some(sz) = size {
+                                        rt.latest_download_sizes.insert(pkg, sz);
+                                    }
                                     rt.errors.remove(&pkg);
                                 }
                                 None => {
                                     rt.nrmm_latest_version = Some(normalized);
+                                    if size.is_some() {
+                                        rt.nrmm_latest_download_size = size;
+                                    }
                                     rt.nrmm_error = None;
                                 }
                             }
                         }
                         XxmiTaskOutcome::Live(XxmiFetchResult::Fetched(fresh)) => {
                             let normalized = normalize_version_tag(&fresh.tag);
+                            let size = resolve_release_download_size(&fresh, pkg_opt.is_none());
                             match pkg_opt {
                                 Some(pkg) => {
                                     rt.latest_versions.insert(pkg, normalized);
+                                    if let Some(sz) = size {
+                                        rt.latest_download_sizes.insert(pkg, sz);
+                                    }
                                     rt.errors.remove(&pkg);
                                 }
                                 None => {
                                     rt.nrmm_latest_version = Some(normalized);
+                                    if size.is_some() {
+                                        rt.nrmm_latest_download_size = size;
+                                    }
                                     rt.nrmm_error = None;
                                 }
                             }
@@ -1943,13 +2181,20 @@ impl LinuxBackend {
                                 .filter(|e| e.has_usable_assets())
                             {
                                 let normalized = normalize_version_tag(&prev.tag);
+                                let size = resolve_release_download_size(prev, pkg_opt.is_none());
                                 match pkg_opt {
                                     Some(pkg) => {
                                         rt.latest_versions.insert(pkg, normalized);
+                                        if let Some(sz) = size {
+                                            rt.latest_download_sizes.insert(pkg, sz);
+                                        }
                                         rt.errors.remove(&pkg);
                                     }
                                     None => {
                                         rt.nrmm_latest_version = Some(normalized);
+                                        if size.is_some() {
+                                            rt.nrmm_latest_download_size = size;
+                                        }
                                         rt.nrmm_error = None;
                                     }
                                 }
@@ -2081,29 +2326,48 @@ impl LinuxBackend {
 
             let result: Result<String, BackendError> = async {
                 if pkg != XxmiPackageId::Libs && !is_libs_installed(&inner.config.dirs) {
-                    let libs_ver = download_and_install_single_package(
+                    let inner_cb = Arc::clone(&inner);
+                    let (libs_ver, libs_size) = download_and_install_single_package(
                         &inner.http,
                         &inner.config.dirs,
                         XxmiPackageId::Libs,
                         false,
+                        move |op| {
+                            inner_cb.xxmi_runtime.lock_unpoisoned().active_operation =
+                                Some((XxmiPackageId::Libs, op));
+                            inner_cb.emit(BackendEvent::XxmiUpdated(
+                                inner_cb.snapshot_xxmi_overview(),
+                            ));
+                        },
                     )
                     .await?;
-                    let mut rt = inner
-                        .xxmi_runtime
-                        .lock_unpoisoned();
+                    let mut rt = inner.xxmi_runtime.lock_unpoisoned();
                     rt.latest_versions.insert(XxmiPackageId::Libs, libs_ver);
+                    if let Some(sz) = libs_size {
+                        rt.latest_download_sizes.insert(XxmiPackageId::Libs, sz);
+                    }
+                    rt.active_operation = None;
                 }
-                let ver = download_and_install_single_package(
+                let inner_cb = Arc::clone(&inner);
+                let (ver, pkg_size) = download_and_install_single_package(
                     &inner.http,
                     &inner.config.dirs,
                     pkg,
                     clean_existing_user_data,
+                    move |op| {
+                        inner_cb.xxmi_runtime.lock_unpoisoned().active_operation = Some((pkg, op));
+                        inner_cb.emit(BackendEvent::XxmiUpdated(
+                            inner_cb.snapshot_xxmi_overview(),
+                        ));
+                    },
                 )
                 .await?;
-                let mut rt = inner
-                    .xxmi_runtime
-                    .lock_unpoisoned();
+                let mut rt = inner.xxmi_runtime.lock_unpoisoned();
                 rt.latest_versions.insert(pkg, ver.clone());
+                if let Some(sz) = pkg_size {
+                    rt.latest_download_sizes.insert(pkg, sz);
+                }
+                rt.active_operation = None;
                 Ok(ver)
             }
             .await;
@@ -2329,28 +2593,37 @@ impl LinuxBackend {
             let nrmm_guard = NrmmBusyGuard::try_acquire(&inner.xxmi_runtime)?;
             inner.emit(BackendEvent::XxmiUpdated(inner.snapshot_xxmi_overview()));
 
-            let result = download_and_install_nrmm(&inner.http, &inner.config.dirs).await;
+            let inner_cb = Arc::clone(&inner);
+            let result = download_and_install_nrmm(&inner.http, &inner.config.dirs, move |op| {
+                inner_cb.xxmi_runtime.lock_unpoisoned().nrmm_operation = op;
+                inner_cb.emit(BackendEvent::XxmiUpdated(
+                    inner_cb.snapshot_xxmi_overview(),
+                ));
+            })
+            .await;
 
             {
-                let mut rt = inner
-                    .xxmi_runtime
-                    .lock_unpoisoned();
+                let mut rt = inner.xxmi_runtime.lock_unpoisoned();
                 match &result {
-                    Ok(ver) => {
+                    Ok((ver, size)) => {
                         rt.nrmm_latest_version = Some(ver.clone());
+                        if size.is_some() {
+                            rt.nrmm_latest_download_size = *size;
+                        }
                         rt.nrmm_error = None;
                     }
                     Err(err) => {
                         rt.nrmm_error = Some(err.to_string());
                     }
                 }
+                rt.nrmm_operation = dolphin_domain::XxmiOperationState::Idle;
             }
             drop(nrmm_guard);
 
             let overview = inner.snapshot_xxmi_overview();
             inner.emit(BackendEvent::XxmiUpdated(overview.clone()));
             match result {
-                Ok(ver) => {
+                Ok((ver, _)) => {
                     inner.emit(BackendEvent::info_toast(format!(
                         "No Reload Mod Manager v{ver} is ready (Mods paths auto-synced)."
                     )));
@@ -3754,5 +4027,322 @@ mod tests {
         assert_eq!(cur2.etag.as_deref(), Some("\"e2-r\""));
         assert_eq!(cur2.rate_limited_until_unix, now + 900);
         assert_eq!(cur2.failure_backoff_until_unix, 0);
+    }
+
+    #[test]
+    fn xxmi_download_size_selection_picks_zip_or_linux_appimage_and_ignores_zero() {
+        let zip_release = CachedXxmiRelease {
+            tag: "v1.4.6".into(),
+            assets: vec![
+                CachedXxmiAsset {
+                    name: "checksums.txt".into(),
+                    browser_download_url: "https://example.com/checksums.txt".into(),
+                    size: 128,
+                },
+                CachedXxmiAsset {
+                    name: "XXMI-Libs-Package-v1.4.6.zip".into(),
+                    browser_download_url: "https://example.com/libs.zip".into(),
+                    size: 2_450_000,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            select_zip_asset(&zip_release.assets).map(|a| a.name.as_str()),
+            Some("XXMI-Libs-Package-v1.4.6.zip")
+        );
+        assert_eq!(resolve_release_download_size(&zip_release, false), Some(2_450_000));
+
+        let zero_zip = CachedXxmiRelease {
+            tag: "v1.4.6".into(),
+            assets: vec![CachedXxmiAsset {
+                name: "empty.zip".into(),
+                browser_download_url: "https://example.com/empty.zip".into(),
+                size: 0,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(resolve_release_download_size(&zero_zip, false), None);
+
+        let nrmm_release = CachedXxmiRelease {
+            tag: "v3.3.2".into(),
+            assets: vec![
+                CachedXxmiAsset {
+                    name: "NRMM-windows.zip".into(),
+                    browser_download_url: "https://example.com/win.zip".into(),
+                    size: 9_000_000,
+                },
+                CachedXxmiAsset {
+                    name: "NRMM-generic.AppImage".into(),
+                    browser_download_url: "https://example.com/gen.AppImage".into(),
+                    size: 11_000_000,
+                },
+                CachedXxmiAsset {
+                    name: "NRMM-linux-x86_64.AppImage".into(),
+                    browser_download_url: "https://example.com/linux.AppImage".into(),
+                    size: 12_345_678,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            select_nrmm_asset(&nrmm_release.assets).map(|a| a.name.as_str()),
+            Some("NRMM-linux-x86_64.AppImage")
+        );
+        assert_eq!(resolve_release_download_size(&nrmm_release, true), Some(12_345_678));
+
+        let nrmm_fallback = CachedXxmiRelease {
+            tag: "v3.3.2".into(),
+            assets: vec![CachedXxmiAsset {
+                name: "NRMM-x86_64.AppImage".into(),
+                browser_download_url: "https://example.com/fallback.AppImage".into(),
+                size: 7_654_321,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(resolve_release_download_size(&nrmm_fallback, true), Some(7_654_321));
+    }
+
+    #[test]
+    fn xxmi_runtime_hydrates_versions_and_sizes_from_disk_cache() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let mut cache = XxmiReleaseCacheFile::default();
+        cache.entries.insert(
+            XxmiPackageId::Libs.repo().to_string(),
+            CachedXxmiRelease {
+                tag: "v1.4.6".into(),
+                assets: vec![CachedXxmiAsset {
+                    name: "libs.zip".into(),
+                    browser_download_url: "https://example.com/libs.zip".into(),
+                    size: 3_141_592,
+                }],
+                ..Default::default()
+            },
+        );
+        cache.entries.insert(
+            NRMM_GITHUB_REPO.to_string(),
+            CachedXxmiRelease {
+                tag: "v3.3.2".into(),
+                assets: vec![CachedXxmiAsset {
+                    name: "nrmm-linux.AppImage".into(),
+                    browser_download_url: "https://example.com/nrmm-linux.AppImage".into(),
+                    size: 24_000_000,
+                }],
+                ..Default::default()
+            },
+        );
+        save_xxmi_release_cache(&xxmi_release_cache_path(&dirs), &cache);
+
+        let rt = XxmiRuntimeState::hydrate_from_disk_cache(&dirs);
+        assert_eq!(
+            rt.latest_versions.get(&XxmiPackageId::Libs).map(String::as_str),
+            Some("1.4.6")
+        );
+        assert_eq!(
+            rt.latest_download_sizes.get(&XxmiPackageId::Libs).copied(),
+            Some(3_141_592)
+        );
+        assert_eq!(rt.nrmm_latest_version.as_deref(), Some("3.3.2"));
+        assert_eq!(rt.nrmm_latest_download_size, Some(24_000_000));
+    }
+
+    #[test]
+    fn xxmi_extract_reports_monotonic_progress_reaching_total() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let zip_bytes = build_zip(&[("a.bin", &[1u8; 4096]), ("sub/b.bin", &[2u8; 8192])]);
+        let mut events = Vec::new();
+        extract_xxmi_zip_reader_with_limits(
+            std::io::Cursor::new(&zip_bytes),
+            tmp.path(),
+            false,
+            MAX_XXMI_ZIP_ENTRY_BYTES,
+            MAX_XXMI_ZIP_TOTAL_BYTES,
+            |op| events.push(op),
+        )
+        .expect("extract");
+
+        assert!(!events.is_empty());
+        let mut last_done = 0u64;
+        for ev in &events {
+            match *ev {
+                dolphin_domain::XxmiOperationState::Extracting {
+                    bytes_done,
+                    total_bytes,
+                } => {
+                    assert!(bytes_done >= last_done);
+                    assert_eq!(total_bytes, 12_288);
+                    last_done = bytes_done;
+                }
+                other => panic!("unexpected op: {other:?}"),
+            }
+        }
+        assert_eq!(last_done, 12_288);
+    }
+
+    #[test]
+    fn xxmi_busy_guards_reset_operation_state_on_drop() {
+        let state = std::sync::Mutex::new(XxmiRuntimeState::default());
+        {
+            let _pkg_guard = BusyPackageGuard::try_acquire(&state, XxmiPackageId::Gimi).unwrap();
+            let mut rt = state.lock_unpoisoned();
+            rt.active_operation = Some((
+                XxmiPackageId::Libs,
+                dolphin_domain::XxmiOperationState::Downloading {
+                    bytes_downloaded: 50,
+                    total_bytes: 100,
+                    speed_bps: 10,
+                },
+            ));
+        }
+        {
+            let rt = state.lock_unpoisoned();
+            assert_eq!(rt.busy_package, None);
+            assert_eq!(rt.active_operation, None);
+        }
+
+        {
+            let _nrmm_guard = NrmmBusyGuard::try_acquire(&state).unwrap();
+            state.lock_unpoisoned().nrmm_operation =
+                dolphin_domain::XxmiOperationState::Downloading {
+                    bytes_downloaded: 25,
+                    total_bytes: 100,
+                    speed_bps: 5,
+                };
+        }
+        let rt = state.lock_unpoisoned();
+        assert!(!rt.nrmm_busy);
+        assert_eq!(rt.nrmm_operation, dolphin_domain::XxmiOperationState::Idle);
+    }
+
+    #[test]
+    fn xxmi_snapshot_routes_active_operation_and_busy_to_chained_libs_row() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let settings = XxmiSettings::default();
+        let mut sizes = HashMap::new();
+        sizes.insert(XxmiPackageId::Libs, 1_500_000);
+        let op = dolphin_domain::XxmiOperationState::Downloading {
+            bytes_downloaded: 500_000,
+            total_bytes: 1_500_000,
+            speed_bps: 250_000,
+        };
+        let overview = build_xxmi_overview_with_details(
+            &dirs,
+            &settings,
+            &HashMap::new(),
+            &sizes,
+            Some(XxmiPackageId::Gimi),
+            Some((XxmiPackageId::Libs, op)),
+            false,
+            None,
+            &HashMap::new(),
+        );
+        let libs = overview.package(XxmiPackageId::Libs).unwrap();
+        let gimi = overview.package(XxmiPackageId::Gimi).unwrap();
+        assert!(libs.busy);
+        assert_eq!(libs.operation, op);
+        assert_eq!(libs.latest_download_size_bytes, Some(1_500_000));
+        assert!(!gimi.busy);
+        assert_eq!(gimi.operation, dolphin_domain::XxmiOperationState::Idle);
+
+        let overview_after = build_xxmi_overview_with_details(
+            &dirs,
+            &settings,
+            &HashMap::new(),
+            &sizes,
+            Some(XxmiPackageId::Gimi),
+            Some((XxmiPackageId::Gimi, op)),
+            false,
+            None,
+            &HashMap::new(),
+        );
+        let gimi_after = overview_after.package(XxmiPackageId::Gimi).unwrap();
+        assert!(gimi_after.busy);
+        assert_eq!(gimi_after.operation, op);
+    }
+
+    #[tokio::test]
+    async fn xxmi_download_uses_fallback_total_bytes_when_content_length_missing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let payload = vec![0x5Au8; 4096];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_c = payload.clone();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(&payload_c).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let http = reqwest::Client::new();
+        let url = format!("http://{addr}/pkg.zip");
+
+        let mut events_fallback = Vec::new();
+        let _f1 = download_to_temp_with_limits(
+            &http,
+            &url,
+            "pkg.zip",
+            tmp.path(),
+            1024 * 1024,
+            9999,
+            |op| events_fallback.push(op),
+        )
+        .await
+        .expect("download with fallback");
+        match events_fallback.last().copied().unwrap() {
+            dolphin_domain::XxmiOperationState::Downloading {
+                bytes_downloaded,
+                total_bytes,
+                ..
+            } => {
+                assert_eq!(bytes_downloaded, 4096);
+                assert_eq!(total_bytes, 9999);
+            }
+            other => panic!("unexpected op: {other:?}"),
+        }
+
+        let mut events_zero = Vec::new();
+        let _f2 = download_to_temp_with_limits(
+            &http,
+            &url,
+            "pkg.zip",
+            tmp.path(),
+            1024 * 1024,
+            0,
+            |op| events_zero.push(op),
+        )
+        .await
+        .expect("download without fallback");
+        match events_zero.last().copied().unwrap() {
+            dolphin_domain::XxmiOperationState::Downloading {
+                bytes_downloaded,
+                total_bytes,
+                ..
+            } => {
+                assert_eq!(bytes_downloaded, 4096);
+                assert_eq!(total_bytes, 0);
+            }
+            other => panic!("unexpected op: {other:?}"),
+        }
     }
 }
