@@ -11,8 +11,8 @@ use dolphin_components::focus::{
 };
 use dolphin_components::{
     ActionCard, ActionMenu, ActionMenuItem, Button, ComponentSfxEvent, DesignTokens,
-    SelectDropdown, SteppedSlider, TabActivationMode, TabItem, TabItemVariant, TextInput,
-    ToggleSwitch, init_design_system, register_component_sfx,
+    FocusScrollArea, SelectDropdown, SteppedSlider, TabActivationMode, TabItem, TabItemVariant,
+    TextInput, ToggleSwitch, init_design_system, register_component_sfx,
 };
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement, MouseButton,
@@ -1030,6 +1030,166 @@ fn tab_item_underline_registers_tab_node_and_preserves_pill_default() {
                             .active_node(&FocusScopeId::from("underline_scope")),
                         Some(&FocusNodeId::from("underline_tab_b"))
                     );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn focus_scroll_area_scrolls_immediately_on_navigate_and_isolates_nested_scope() {
+    struct Host {
+        scroll_handle: gpui::ScrollHandle,
+        show_dialog: bool,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let mut list = FocusScrollArea::new("test_scroll", self.scroll_handle.clone())
+                .w_full()
+                .h(gpui::Pixels::from(160.0))
+                .flex()
+                .flex_col()
+                .gap(gpui::Pixels::from(8.0));
+
+            for i in 0..12 {
+                let id = format!("scroll_btn_{i}");
+                list = list.child(
+                    Button::new(format!("Item {i}"))
+                        .id(gpui::SharedString::from(id.clone()))
+                        .focus_id(id),
+                );
+            }
+
+            if self.show_dialog {
+                let nested_dialog = FocusScope::new(
+                    "nested_dialog",
+                    ScopeLayer::Dialog,
+                    Button::new("Dialog OK")
+                        .id("nested_dialog_ok")
+                        .focus_id("nested_dialog_ok"),
+                );
+                list = list.child(nested_dialog);
+            }
+
+            FocusScope::new(
+                "scroll_scope",
+                ScopeLayer::Drawer,
+                FocusGroup::new("scroll_group", list),
+            )
+            .default_node("scroll_btn_0")
+        }
+    }
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            let scroll_handle = gpui::ScrollHandle::new();
+            let handle_for_host = scroll_handle.clone();
+            cx.spawn(async move |cx| {
+                let (win, host) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let host_slot = Rc::new(std::cell::RefCell::new(None));
+                    let host_w = Rc::clone(&host_slot);
+                    let win: AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(gpui::Pixels::from(400.0), gpui::Pixels::from(240.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                let h = cx.new(|_| Host {
+                                    scroll_handle: handle_for_host,
+                                    show_dialog: true,
+                                });
+                                *host_w.borrow_mut() = Some(h.clone());
+                                h
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    let _ = cx.update_window(win, |_, window, cx| window.draw(cx));
+                    (win, host_slot.borrow().clone().unwrap())
+                });
+
+                cx.update(|cx| {
+                    // Nested dialog node must NOT inherit the enclosing FocusScrollArea's handle.
+                    let dialog_nodes = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&FocusScopeId::from("nested_dialog"));
+                    let ok_node = dialog_nodes
+                        .iter()
+                        .find(|n| n.id.as_str() == "nested_dialog_ok")
+                        .expect("nested_dialog_ok registered");
+                    assert!(
+                        ok_node.scroll_handle.is_none(),
+                        "nested Dialog FocusScope must not inherit outer FocusScrollArea handle"
+                    );
+
+                    // Outer nodes must inherit the scroll handle.
+                    let outer_nodes = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&FocusScopeId::from("scroll_scope"));
+                    assert!(outer_nodes.len() >= 12);
+                    assert!(outer_nodes.iter().all(|n| n.scroll_handle.is_some()));
+
+                    // Hide nested dialog so scroll_scope is topmost, then step Down repeatedly.
+                    host.update(cx, |this, cx| {
+                        this.show_dialog = false;
+                        cx.notify();
+                    });
+                    let _ = cx.update_window(win, |_, window, cx| window.draw(cx));
+                    cx.global_mut::<FocusEngine>().prune_unmounted_scopes();
+                    let prev_y = f32::from(scroll_handle.offset().y);
+                    assert_eq!(prev_y, 0.0);
+
+                    let mut saw_scroll_before_draw = false;
+                    for step in 0..8 {
+                        let offset_before = f32::from(scroll_handle.offset().y);
+                        win.update(cx, |_, window, cx| {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("navigate down");
+                        let offset_after = f32::from(scroll_handle.offset().y);
+                        if step >= 4 {
+                            // By item 5+ inside a 160px viewport, offset MUST decrease immediately
+                            // before window.draw(cx) runs (zero 1-frame lag).
+                            assert!(
+                                offset_after < offset_before,
+                                "expected immediate scroll before draw at step {step}: before={offset_before}, after={offset_after}"
+                            );
+                            saw_scroll_before_draw = true;
+                        }
+                        let _ = cx.update_window(win, |_, window, cx| window.draw(cx));
+                        let active_id = cx
+                            .global::<FocusEngine>()
+                            .active_node(&FocusScopeId::from("scroll_scope"))
+                            .expect("active node")
+                            .clone();
+                        let active_rect = find_rect(cx, "scroll_scope", active_id.as_str())
+                            .expect("active rect");
+                        let vp = scroll_handle.bounds();
+                        let vp_top = f32::from(vp.origin.y);
+                        let vp_bottom = vp_top + f32::from(vp.size.height);
+                        assert!(
+                            active_rect.y >= vp_top - 1.0 && active_rect.bottom() <= vp_bottom + 1.0,
+                            "active node {} ({:?}) must stay inside viewport [{vp_top}, {vp_bottom}]",
+                            active_id.as_str(),
+                            active_rect
+                        );
+                    }
+                    assert!(saw_scroll_before_draw);
                     cx.quit();
                 });
             })

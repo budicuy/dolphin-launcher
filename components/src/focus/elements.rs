@@ -5,8 +5,9 @@ use std::panic::Location;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, ScrollHandle, Window,
+    AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, ScrollHandle, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 
 use crate::ComponentSfxEvent;
@@ -150,8 +151,12 @@ impl Element for FocusScope {
             });
         }
         self.child.prepaint(window, cx);
-        cx.global_mut::<FocusEngine>()
+        let scrolled = cx
+            .global_mut::<FocusEngine>()
             .end_scope_prepaint(&self.id);
+        if scrolled {
+            window.defer(cx, |window, _| window.refresh());
+        }
     }
 
     fn paint(
@@ -462,6 +467,111 @@ impl Element for FocusNode {
         cx: &mut App,
     ) {
         self.child.paint(window, cx);
+    }
+}
+
+/// Vertically scrollable container that fuses `.overflow_y_scroll().track_scroll(&handle)`
+/// with scoped [`FocusEngine`] registration so every descendant [`FocusNode`] automatically
+/// tracks focus without separate `FocusGroup::scroll_handle(...)` wiring.
+pub struct FocusScrollArea {
+    inner: Stateful<Div>,
+    handle: ScrollHandle,
+}
+
+impl FocusScrollArea {
+    /// Creates a new vertically scrollable [`FocusScrollArea`] bound to `handle`.
+    pub fn new(id: impl Into<ElementId>, handle: ScrollHandle) -> Self {
+        let inner = div().id(id).overflow_y_scroll().track_scroll(&handle);
+        Self { inner, handle }
+    }
+}
+
+impl Styled for FocusScrollArea {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.inner.style()
+    }
+}
+
+impl ParentElement for FocusScrollArea {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.inner.extend(elements);
+    }
+}
+
+impl IntoElement for FocusScrollArea {
+    type Element = FocusScrollContext;
+
+    fn into_element(self) -> Self::Element {
+        FocusScrollContext {
+            inner: self.inner.into_any_element(),
+            handle: self.handle,
+        }
+    }
+}
+
+/// Transparent prepaint element backing [`FocusScrollArea`].
+pub struct FocusScrollContext {
+    inner: AnyElement,
+    handle: ScrollHandle,
+}
+
+impl IntoElement for FocusScrollContext {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for FocusScrollContext {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.inner.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        init_focus_engine(cx);
+        cx.global_mut::<FocusEngine>()
+            .push_scroll_prepaint(self.handle.clone());
+        self.inner.prepaint(window, cx);
+        cx.global_mut::<FocusEngine>().pop_scroll_prepaint();
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(window, cx);
     }
 }
 

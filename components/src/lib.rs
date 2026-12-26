@@ -26,7 +26,7 @@ pub use charts::{
     ChartGeometry, CircularProgressRing, SpeedChartCanvas, clamp_ring_fraction,
     dispatch_chart_hover, hover_sample_index, MAX_CHART_SAMPLES,
 };
-pub use focus::TabActivationMode;
+pub use focus::{FocusScrollArea, TabActivationMode};
 pub use gamepad_hint_bar::{GamepadGlyph, GamepadHint, GamepadHintBar};
 pub use modal::{ModalBackdrop, PopupFrame};
 pub use radio::RadioItem;

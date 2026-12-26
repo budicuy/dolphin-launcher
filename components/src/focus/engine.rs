@@ -237,6 +237,7 @@ pub struct FocusEngine {
     suppress_depth: usize,
     prepaint_scope_stack: Vec<FocusScopeId>,
     prepaint_group_stack: Vec<(FocusScopeId, GroupConfig)>,
+    prepaint_scroll_stack: Vec<(FocusScopeId, ScrollHandle)>,
     current_frame_nodes: HashMap<FocusScopeId, Vec<RegisteredNode>>,
     current_frame_groups: HashMap<FocusScopeId, HashMap<FocusGroupId, GroupConfig>>,
     pending_scroll: Option<(FocusScopeId, FocusNodeId)>,
@@ -490,8 +491,34 @@ impl FocusEngine {
         }
     }
 
+    /// Pushes a [`ScrollHandle`] from [`super::FocusScrollArea`] onto the transient prepaint stack,
+    /// scoped strictly to the innermost active [`super::FocusScope`].
+    pub fn push_scroll_prepaint(&mut self, handle: ScrollHandle) {
+        if self.suppress_depth > 0 {
+            return;
+        }
+        if let Some(scope_id) = self.prepaint_scope_stack.last().cloned() {
+            self.prepaint_scroll_stack.push((scope_id, handle));
+        }
+    }
+
+    /// Pops the current [`super::FocusScrollArea`] [`ScrollHandle`] from the transient prepaint stack.
+    pub fn pop_scroll_prepaint(&mut self) {
+        if self.suppress_depth > 0 {
+            return;
+        }
+        if let Some(scope_id) = self.prepaint_scope_stack.last()
+            && self
+                .prepaint_scroll_stack
+                .last()
+                .is_some_and(|(owner, _)| owner == scope_id)
+        {
+            self.prepaint_scroll_stack.pop();
+        }
+    }
+
     /// Returns the ambient scope, group ID, and scroll handle at the top of the prepaint stack.
-    /// Only groups owned by the innermost active scope are visible so nested dialog scopes never
+    /// Only entries owned by the innermost active scope are visible so nested dialog scopes never
     /// inherit an enclosing pane's group or scroll handle.
     pub fn ambient_prepaint_context(
         &self,
@@ -506,7 +533,13 @@ impl FocusEngine {
             .rev()
             .take_while(|(owner, _)| owner == &scope_id);
         let mut group_id = None;
-        let mut scroll_handle = None;
+        let mut scroll_handle = self
+            .prepaint_scroll_stack
+            .iter()
+            .rev()
+            .take_while(|(owner, _)| owner == &scope_id)
+            .next()
+            .map(|(_, handle)| handle.clone());
         for (_, g) in scoped_groups {
             if group_id.is_none() {
                 group_id = Some(g.id.clone());
@@ -534,7 +567,10 @@ impl FocusEngine {
 
     /// Completes prepaint registration for `scope_id`, pruning unmounted nodes, clearing stale
     /// grab/edit states, repairing focus, and scrolling the active node into view if requested.
-    pub fn end_scope_prepaint(&mut self, scope_id: &FocusScopeId) {
+    ///
+    /// Returns `true` iff a deferred `pending_scroll` actually modified a `ScrollHandle` offset,
+    /// signaling [`super::FocusScope::prepaint`] to schedule a post-prepaint `window.refresh()`.
+    pub fn end_scope_prepaint(&mut self, scope_id: &FocusScopeId) -> bool {
         if self.prepaint_scope_stack.last() == Some(scope_id) {
             self.prepaint_scope_stack.pop();
         }
@@ -544,6 +580,7 @@ impl FocusEngine {
             .remove(scope_id)
             .unwrap_or_default();
 
+        let mut scrolled = false;
         if let Some(scope) = self.scopes.get_mut(scope_id) {
             scope.nodes = nodes;
             scope.groups = groups;
@@ -566,14 +603,26 @@ impl FocusEngine {
 
             if let Some((ref target_scope, ref target_node)) = self.pending_scroll
                 && target_scope == scope_id
-                && let Some(node) = scope.find_node(target_node)
-                && let Some(ref handle) = node.scroll_handle
             {
-                let (is_first, is_last) = vertical_row_extremes(&scope.nodes, node);
-                scroll_rect_into_view(handle, node.rect, is_first, is_last, DEFAULT_SCROLL_MARGIN_PX);
+                if let Some(node) = scope.find_node(target_node)
+                    && let Some(ref handle) = node.scroll_handle
+                {
+                    let (is_first, is_last) = vertical_row_extremes(&scope.nodes, node);
+                    scrolled = scroll_rect_into_view(
+                        handle,
+                        node.rect,
+                        is_first,
+                        is_last,
+                        DEFAULT_SCROLL_MARGIN_PX,
+                    );
+                }
+                // Always clear pending_scroll once the target scope completes prepaint so
+                // deferred refreshes cannot loop even when the node sits inside margins or
+                // has no scroll handle.
                 self.pending_scroll = None;
             }
         }
+        scrolled
     }
 
     /// Immediately removes a closing scope (e.g. a popup dismissing) and restores its
@@ -594,6 +643,9 @@ impl FocusEngine {
     /// onto the underlying scope when a higher-layer scope unmounts.
     pub fn prune_unmounted_scopes(&mut self) {
         self.frame_finalize_scheduled = false;
+        if self.prepaint_scope_stack.is_empty() {
+            self.prepaint_scroll_stack.clear();
+        }
         let stale_ids: Vec<FocusScopeId> = self
             .scopes
             .keys()
@@ -947,7 +999,12 @@ impl FocusEngine {
             {
                 scope.set_active(&target_node);
                 scope.sticky_x = None;
-                engine.pending_scroll = Some((top_id.clone(), target_node.id));
+                let (had_metrics, _changed) = scroll_node_into_view_now(scope, &target_node);
+                engine.pending_scroll = if had_metrics {
+                    None
+                } else {
+                    Some((top_id.clone(), target_node.id))
+                };
                 BackAction::JumpedToGroup
             } else if let Some(dismiss) = scope.on_dismiss.clone() {
                 BackAction::Dismiss(dismiss)
@@ -1008,9 +1065,25 @@ impl FocusEngine {
             }
             FocusRole::Tab if node.is_active_item && node.enter_content_group.is_some() => {
                 let target_group = node.enter_content_group.expect("checked is_some");
-                let jumped = cx
-                    .global_mut::<FocusEngine>()
-                    .focus_group(top_id, &target_group);
+                let jumped = {
+                    let engine = cx.global_mut::<FocusEngine>();
+                    if let Some(scope) = engine.scopes.get_mut(top_id)
+                        && let Some(target_node) = scope.pick_group_target(&target_group)
+                    {
+                        scope.set_active(&target_node);
+                        scope.sticky_x = None;
+                        let (had_metrics, _changed) =
+                            scroll_node_into_view_now(scope, &target_node);
+                        engine.pending_scroll = if had_metrics {
+                            None
+                        } else {
+                            Some((top_id.clone(), target_node.id))
+                        };
+                        true
+                    } else {
+                        false
+                    }
+                };
                 if jumped {
                     crate::emit_component_sfx(cx, ComponentSfxEvent::Focus);
                     window.refresh();
@@ -1106,7 +1179,12 @@ impl FocusEngine {
                         _ => None,
                     };
                     scope.set_active(&target_node);
-                    engine.pending_scroll = Some((top_id.clone(), target_node.id.clone()));
+                    let (had_metrics, _changed) = scroll_node_into_view_now(scope, &target_node);
+                    engine.pending_scroll = if had_metrics {
+                        None
+                    } else {
+                        Some((top_id.clone(), target_node.id.clone()))
+                    };
                     Some(target_node)
                 }
                 SolverResult::Boundary(_) => None,
@@ -1148,6 +1226,28 @@ fn vertical_row_extremes(nodes: &[RegisteredNode], target: &RegisteredNode) -> (
     (is_first, is_last)
 }
 
+/// Attempts an immediate scroll-into-view using the viewport metrics captured on the last frame.
+/// Returns `(had_viewport_metrics, offset_changed)`.
+fn scroll_node_into_view_now(scope: &ScopeState, target: &RegisteredNode) -> (bool, bool) {
+    let Some(ref handle) = target.scroll_handle else {
+        return (false, false);
+    };
+    let vp_h = f32::from(handle.bounds().size.height);
+    let max_y = f32::from(handle.max_offset().y);
+    if vp_h <= 0.0 || max_y <= 0.0 {
+        return (false, false);
+    }
+    let (is_first, is_last) = vertical_row_extremes(&scope.nodes, target);
+    let changed = scroll_rect_into_view(
+        handle,
+        target.rect,
+        is_first,
+        is_last,
+        DEFAULT_SCROLL_MARGIN_PX,
+    );
+    (true, changed)
+}
+
 fn scroll_rect_into_view(
     handle: &ScrollHandle,
     rect: FocusRect,
@@ -1171,15 +1271,13 @@ fn scroll_rect_into_view(
         is_last_row,
         margin_px,
     ) {
-        Some(next_y) => {
-            if (next_y - cur_y).abs() > 0.5 {
-                let mut offset = handle.offset();
-                offset.y = Pixels::from(next_y);
-                handle.set_offset(offset);
-            }
+        Some(next_y) if (next_y - cur_y).abs() > 0.5 => {
+            let mut offset = handle.offset();
+            offset.y = Pixels::from(next_y);
+            handle.set_offset(offset);
             true
         }
-        None => false,
+        _ => false,
     }
 }
 
@@ -1237,19 +1335,24 @@ pub fn compute_scroll_offset_for_rect(
         return None;
     }
 
-    let target = if is_first_row {
+    let effective_margin = margin_px.min((vp_h - rect.h).max(0.0) * 0.45);
+    let top_snap_keeps_visible =
+        rect.bottom() + (0.0 - cur_y) <= vp_top + vp_h - effective_margin;
+    let bottom_snap_keeps_visible = rect.y + (-max_y - cur_y) >= vp_top + effective_margin;
+
+    let target = if is_first_row && top_snap_keeps_visible {
         0.0
-    } else if is_last_row && rect.bottom() > vp_top + vp_h - margin_px {
+    } else if is_last_row
+        && rect.bottom() > vp_top + vp_h - margin_px
+        && bottom_snap_keeps_visible
+    {
         -max_y
+    } else if rect.y < vp_top + effective_margin {
+        (cur_y + (vp_top + effective_margin - rect.y)).clamp(-max_y, 0.0)
+    } else if rect.bottom() > vp_top + vp_h - effective_margin {
+        (cur_y - (rect.bottom() - (vp_top + vp_h - effective_margin))).clamp(-max_y, 0.0)
     } else {
-        let effective_margin = margin_px.min((vp_h - rect.h).max(0.0) * 0.45);
-        if rect.y < vp_top + effective_margin {
-            (cur_y + (vp_top + effective_margin - rect.y)).clamp(-max_y, 0.0)
-        } else if rect.bottom() > vp_top + vp_h - effective_margin {
-            (cur_y - (rect.bottom() - (vp_top + vp_h - effective_margin))).clamp(-max_y, 0.0)
-        } else {
-            cur_y
-        }
+        cur_y
     };
 
     Some(target)
@@ -2172,5 +2275,70 @@ mod tests {
             .map(|n| n.id.as_str())
             .collect();
         assert_eq!(ids, vec!["home_btn"]);
+    }
+
+    #[test]
+    fn compute_scroll_offset_never_snaps_focused_node_offscreen_past_tall_banner_or_footer() {
+        // First row sits below a tall banner: snapping to 0.0 would push rect to y=420 (off-screen below 200).
+        let first_below_banner = compute_scroll_offset_for_rect(
+            -400.0,
+            600.0,
+            0.0,
+            200.0,
+            FocusRect::new(0.0, 20.0, 100.0, 40.0),
+            true,
+            false,
+            24.0,
+        )
+        .expect("valid viewport");
+        assert!(
+            first_below_banner < -350.0,
+            "first row must not snap to 0.0 and scroll off-screen; got {first_below_banner}"
+        );
+
+        // Last row sits above tall expanded changelog text: snapping to -600.0 would push rect to y=-330.
+        let last_above_footer = compute_scroll_offset_for_rect(
+            -100.0,
+            600.0,
+            0.0,
+            200.0,
+            FocusRect::new(0.0, 170.0, 100.0, 40.0),
+            false,
+            true,
+            24.0,
+        )
+        .expect("valid viewport");
+        assert!(
+            last_above_footer > -200.0,
+            "last row must not snap to -600.0 and scroll off-screen; got {last_above_footer}"
+        );
+
+        // Normal top/bottom snaps still work when the row remains visible within margins.
+        assert_eq!(
+            compute_scroll_offset_for_rect(
+                -10.0,
+                600.0,
+                0.0,
+                200.0,
+                FocusRect::new(0.0, 10.0, 100.0, 40.0),
+                true,
+                false,
+                24.0,
+            ),
+            Some(0.0)
+        );
+        assert_eq!(
+            compute_scroll_offset_for_rect(
+                -550.0,
+                600.0,
+                0.0,
+                200.0,
+                FocusRect::new(0.0, 180.0, 100.0, 40.0),
+                false,
+                true,
+                24.0,
+            ),
+            Some(-600.0)
+        );
     }
 }
