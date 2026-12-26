@@ -14,6 +14,26 @@ use dolphin_ui::entities::{
     SessionFileLogger, SessionState,
 };
 
+/// Caps glibc malloc arenas for the UI child process without injecting `MALLOC_ARENA_MAX`
+/// into the process environment (so spawned Proton/Wine/SteamRT games never inherit it).
+///
+/// Must be called early while the UI child process is still single-threaded. Respects any
+/// explicit `MALLOC_ARENA_MAX` override already provided by the user.
+pub fn configure_ui_child_allocator() -> bool {
+    if std::env::var_os("MALLOC_ARENA_MAX").is_some() {
+        return false;
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        // Safe libc call tuning only the current process's glibc arena cap.
+        libc::mallopt(libc::M_ARENA_MAX, 2) != 0
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        false
+    }
+}
+
 /// Initializes runtime session state with a disk file logger.
 pub fn create_configured_session_state(
     log_dir: std::path::PathBuf,

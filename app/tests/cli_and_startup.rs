@@ -825,3 +825,23 @@ fn cli_uninstall_purge_data_removes_launcher_and_preserves_games_and_prefixes() 
     assert!(games_dir.join("keep.txt").exists());
     assert!(prefixes_dir.join("keep.txt").exists());
 }
+
+#[test]
+fn ui_child_allocator_config_does_not_inject_malloc_arena_max_into_child_env() {
+    let had_env = std::env::var_os("MALLOC_ARENA_MAX");
+    let _ = dolphin_app::configure_ui_child_allocator();
+    assert_eq!(
+        std::env::var_os("MALLOC_ARENA_MAX"),
+        had_env,
+        "configure_ui_child_allocator must never mutate MALLOC_ARENA_MAX in process environ"
+    );
+
+    if had_env.is_none() {
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf '%s' \"${MALLOC_ARENA_MAX:-__UNSET__}\""])
+            .output()
+            .expect("spawn child shell");
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "__UNSET__");
+    }
+}

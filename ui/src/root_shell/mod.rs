@@ -92,25 +92,54 @@ fn resolve_active_background_image(lib: &dolphin_app_state::LibraryState) -> Opt
         .and_then(|e| e.background_image_path.clone())
 }
 
+/// Returns at most two immediate neighbor background paths around the active install so
+/// browsing stays smooth without eagerly decoding the entire library into RAM.
 fn collect_prewarm_background_paths(lib: &dolphin_app_state::LibraryState) -> Vec<String> {
-    let mut paths = Vec::new();
-    for card in &lib.installs {
-        if let Some(path) = &card.background_image_path
-            && !path.trim().is_empty()
-            && !paths.contains(path)
-        {
-            paths.push(path.clone());
-        }
+    if lib.installs.len() <= 1 {
+        return Vec::new();
     }
-    for game in &lib.catalog {
-        if let Some(path) = &game.background_image_path
-            && !path.trim().is_empty()
+    let active_idx = lib
+        .active_install_id
+        .as_deref()
+        .and_then(|id| lib.installs.iter().position(|card| card.id == id))
+        .unwrap_or(0);
+    let active_path = lib.installs[active_idx]
+        .background_image_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+
+    let mut paths = Vec::new();
+    for neighbor_idx in [active_idx.checked_sub(1), Some(active_idx + 1)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(card) = lib.installs.get(neighbor_idx)
+            && let Some(path) = card
+                .background_image_path
+                .as_ref()
+                .filter(|p| !p.trim().is_empty())
+            && active_path != Some(path.trim())
             && !paths.contains(path)
         {
             paths.push(path.clone());
         }
     }
     paths
+}
+
+fn schedule_allocator_trim<V: 'static>(cx: &mut Context<V>) {
+    cx.spawn(async move |_, cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+        cx.background_executor()
+            .spawn(async move {
+                crate::allocator::trim_allocator_if_supported();
+            })
+            .detach();
+    })
+    .detach();
 }
 
 type WindowCloseCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -450,7 +479,9 @@ impl RootShell {
         };
         background_stage.update(cx, |stage, cx| {
             stage.set_background_image(initial_image_path, cx);
-            stage.prewarm_background_images(initial_prewarm_paths.clone(), cx);
+            if session.read(cx).running_state == RunningState::Idle {
+                stage.prewarm_background_images(initial_prewarm_paths.clone(), cx);
+            }
         });
 
         if library.read(cx).installs.is_empty() {
@@ -462,6 +493,7 @@ impl RootShell {
 
         let bg_stage_for_lib = background_stage.clone();
         let nav_for_lib = navigation.clone();
+        let sess_for_lib = session.clone();
         let mut prev_had_installs = !library.read(cx).installs.is_empty();
         let mut last_prewarm_paths = initial_prewarm_paths;
         cx.observe(&library, move |_this, lib_entity, cx| {
@@ -487,9 +519,10 @@ impl RootShell {
             if prewarm_changed {
                 last_prewarm_paths = prewarm_paths.clone();
             }
+            let is_idle = sess_for_lib.read(cx).running_state == RunningState::Idle;
             bg_stage_for_lib.update(cx, |stage, cx| {
                 stage.set_background_image(image_path, cx);
-                if prewarm_changed {
+                if prewarm_changed && is_idle {
                     stage.prewarm_background_images(prewarm_paths, cx);
                 }
             });
@@ -565,6 +598,17 @@ impl RootShell {
             }
             if let Some(focus_active) = game_focus.sync_running_state(running_state) {
                 this.gamepad_gate.set_game_focus_active(focus_active);
+            }
+            let entering_non_idle =
+                last_running_state == RunningState::Idle && running_state != RunningState::Idle;
+            sfx_for_sess.set_suspended(running_state != RunningState::Idle || !this.was_window_active);
+            if entering_non_idle {
+                let released = this
+                    .background_stage
+                    .update(cx, |stage, cx| stage.trim_for_low_power(cx));
+                if released {
+                    schedule_allocator_trim(cx);
+                }
             }
             if ui_sfx != last_ui_sfx {
                 last_ui_sfx = ui_sfx;
@@ -925,19 +969,35 @@ impl RootShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        gate.set_game_focus_active(self._session.read(cx).running_state != RunningState::Idle);
+        let initial_running = self._session.read(cx).running_state != RunningState::Idle;
+        let initial_active = window.is_window_active();
+        gate.set_game_focus_active(initial_running);
         gate.set_allow_before_first_activation(dolphin_gamepad::is_gamescope_session());
-        gate.set_window_active(window.is_window_active());
+        gate.set_window_active(initial_active);
+        self._sfx.set_suspended(initial_running || !initial_active);
         self.gamepad_gate = Arc::clone(&gate);
 
         let gate_for_win = Arc::clone(&gate);
+        let mut prev_active = initial_active;
         cx.observe_window_activation(window, move |this, window, cx| {
             let active = window.is_window_active();
+            let lost_focus = prev_active && !active;
+            prev_active = active;
             gate_for_win.set_window_active(active);
             let running = this._session.read(cx).running_state != RunningState::Idle;
+            this._sfx.set_suspended(running || !active);
+            let released = if running || lost_focus {
+                this.background_stage
+                    .update(cx, |stage, cx| stage.trim_for_low_power(cx))
+            } else {
+                false
+            };
             this.background_stage.update(cx, |stage, cx| {
                 stage.set_ambient_paused(running || !active, cx);
             });
+            if released {
+                schedule_allocator_trim(cx);
+            }
         })
         .detach();
 
@@ -1025,6 +1085,7 @@ impl RootShell {
     }
 
     fn step_video_overlay_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_active = self.video_overlay.is_active();
         let step = self.video_overlay.tick_now();
         if let Some(target) = step.swap_ui_to_gamepad {
             self.displayed_gamepad_mode = target;
@@ -1036,7 +1097,11 @@ impl RootShell {
                 .update(cx, |shell, cx| shell.reset_overlays(cx));
         }
         cx.notify();
-        self.video_overlay.is_active()
+        let still_active = self.video_overlay.is_active();
+        if was_active && !still_active {
+            schedule_allocator_trim(cx);
+        }
+        still_active
     }
 
     /// Returns the active surface of `GamepadShell`.
@@ -1069,6 +1134,7 @@ impl RootShell {
             if matches!(cmd, GamepadCommand::Confirm | GamepadCommand::Back)
                 && self.video_overlay.request_skip()
             {
+                schedule_allocator_trim(cx);
                 cx.notify();
                 return true;
             }
@@ -2891,5 +2957,53 @@ mod tests {
                 })
                 .detach();
             });
+    }
+
+    #[test]
+    fn collect_prewarm_background_paths_limits_to_immediate_neighbors_of_active_install() {
+        let mut lib = dolphin_app_state::LibraryState::default();
+        for idx in 0..6 {
+            lib.installs.push(dolphin_domain::InstallCard {
+                id: format!("game-{idx}"),
+                game_id: format!("game-{idx}"),
+                display_name: format!("Game {idx}"),
+                icon_path: None,
+                background_image_path: Some(format!("/tmp/bg-{idx}.webp")),
+                installed_version: "1.0.0".into(),
+                latest_version: "1.0.0".into(),
+                sort_order: idx as u16,
+                is_local_game: false,
+                has_custom_background: false,
+                last_played_at: None,
+            });
+        }
+        lib.catalog.push(dolphin_domain::GameEntry {
+            id: "catalog-only".into(),
+            title: "Catalog Only".into(),
+            description: String::new(),
+            icon_url: None,
+            background_image_path: Some("/tmp/catalog-bg.webp".into()),
+            overview: dolphin_domain::GameOverviewMetadata::default(),
+            latest_version: "1.0.0".into(),
+            installed: false,
+            download_size_bytes: 0,
+            installed_size_bytes: 0,
+        });
+        lib.active_install_id = Some("game-2".into());
+
+        assert_eq!(
+            collect_prewarm_background_paths(&lib),
+            vec!["/tmp/bg-1.webp".to_string(), "/tmp/bg-3.webp".to_string()]
+        );
+
+        lib.active_install_id = Some("game-0".into());
+        assert_eq!(
+            collect_prewarm_background_paths(&lib),
+            vec!["/tmp/bg-1.webp".to_string()]
+        );
+
+        lib.installs.truncate(1);
+        lib.active_install_id = Some("game-0".into());
+        assert!(collect_prewarm_background_paths(&lib).is_empty());
     }
 }

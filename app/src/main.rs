@@ -87,6 +87,8 @@ fn main() {
         std::process::exit(run_tray_supervisor());
     }
 
+    // Cap glibc arenas before tracing/GPUI spawn worker threads without leaking env vars to games.
+    let _ = dolphin_app::configure_ui_child_allocator();
     dolphin_notifications::init_tracing(&resolve_log_dir(), "dolphin");
 
     gpui_platform::application()
