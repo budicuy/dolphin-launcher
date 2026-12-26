@@ -2386,3 +2386,181 @@ fn general_redesign_groups_2x2_toggles_and_inline_sgdb_help() {
             .detach();
         });
 }
+
+#[test]
+fn xxmi_redesign_single_row_per_game_no_duplicate_updates_or_dead_toggles() {
+    use dolphin_components::focus::{FocusEngine, FocusScopeId, init_focus_engine};
+    use dolphin_components::init_design_system;
+    use dolphin_domain::{NrmmState, XxmiOverview, XxmiPackageId, XxmiPackageState};
+    use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    fn pkg_state(
+        id: XxmiPackageId,
+        installed: bool,
+        update_available: bool,
+        enabled: bool,
+        has_existing_user_data: bool,
+    ) -> XxmiPackageState {
+        XxmiPackageState {
+            id,
+            game_id: id.game_id().map(ToString::to_string),
+            display_name: id.display_name().to_string(),
+            short_code: id.short_code().to_string(),
+            repo: id.repo().to_string(),
+            installed,
+            installed_version: installed.then(|| "1.0.0".to_string()),
+            latest_version: update_available.then(|| "1.2.0".to_string()),
+            update_available,
+            enabled,
+            busy: false,
+            error: None,
+            has_existing_user_data,
+        }
+    }
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (window, _panel) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::default();
+                        s.0.xxmi = XxmiOverview {
+                            enabled: true,
+                            packages: vec![
+                                pkg_state(XxmiPackageId::Libs, true, true, true, false),
+                                pkg_state(XxmiPackageId::Gimi, true, true, true, false),
+                                pkg_state(XxmiPackageId::Srmi, false, false, false, false),
+                                pkg_state(XxmiPackageId::Wwmi, false, false, false, true),
+                            ],
+                            nrmm: NrmmState {
+                                installed: true,
+                                installed_version: Some("2.0.0".to_string()),
+                                latest_version: Some("2.0.0".to_string()),
+                                update_available: false,
+                                auto_launch: true,
+                                busy: false,
+                                error: None,
+                            },
+                            checking_updates: false,
+                            last_checked_at: None,
+                        };
+                        s
+                    });
+                    let panel_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let panel_w = std::rc::Rc::clone(&panel_slot);
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1100.0), s.pixels(1200.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                let p = cx.new(|cx| {
+                                    let mut panel =
+                                        SettingsPanel::new(backend, library, session.clone(), cx);
+                                    panel.select_category(SettingsCategory::Xxmi, cx);
+                                    panel
+                                });
+                                *panel_w.borrow_mut() = Some(p.clone());
+                                p
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw");
+                    (window, panel_slot.borrow().clone().unwrap())
+                });
+
+                let _ = window;
+                let scope = FocusScopeId::from("settings_panel");
+                cx.update(|cx| {
+                    let nodes = cx.global::<FocusEngine>().scope_nodes(&scope);
+                    let find = |id: &str| nodes.iter().find(|n| n.id.as_str() == id);
+
+                    // No duplicate Update Now rows.
+                    assert!(
+                        find("gp_set_xxmi_update_libs_row_btn").is_none(),
+                        "duplicate Core Libs update row must be removed"
+                    );
+                    assert!(
+                        find("gp_set_xxmi_upd_row_btn_GIMI").is_none(),
+                        "duplicate GIMI update row must be removed"
+                    );
+
+                    // NRMM installed & up to date: Launch + inline Auto toggle, no Update button.
+                    let nrmm_launch = find("gp_set_nrmm_launch_btn").expect("nrmm launch btn");
+                    let nrmm_auto =
+                        find("gp_set_toggle_nrmm_auto_launch").expect("nrmm auto toggle");
+                    assert!(
+                        find("gp_set_nrmm_update_btn").is_none(),
+                        "NRMM Update button must be hidden when up to date"
+                    );
+                    assert!(
+                        (nrmm_auto.rect.center_y() - nrmm_launch.rect.center_y()).abs() <= 4.0,
+                        "NRMM auto toggle must share the Launch row: auto={:?}, launch={:?}",
+                        nrmm_auto.rect,
+                        nrmm_launch.rect
+                    );
+
+                    // GIMI installed + update available: Folder, Update, icon-only Trash, Toggle on one row.
+                    let gimi_mods = find("gp_set_xxmi_mods_btn_GIMI").expect("GIMI folder btn");
+                    let gimi_upd = find("gp_set_xxmi_upd_btn_GIMI").expect("GIMI update btn");
+                    let gimi_del = find("gp_set_xxmi_del_btn_GIMI").expect("GIMI delete btn");
+                    let gimi_toggle = find("gp_set_toggle_xxmi_GIMI").expect("GIMI toggle");
+                    for (name, rect) in [
+                        ("upd", gimi_upd.rect),
+                        ("del", gimi_del.rect),
+                        ("toggle", gimi_toggle.rect),
+                    ] {
+                        assert!(
+                            (rect.center_y() - gimi_mods.rect.center_y()).abs() <= 4.0,
+                            "GIMI {name} must share the same row as Folder: mods={:?}, {name}={rect:?}",
+                            gimi_mods.rect
+                        );
+                    }
+                    assert!(
+                        (gimi_del.rect.w - gimi_del.rect.h).abs() <= 1.0,
+                        "GIMI trash button must be square icon-only, got {:?}",
+                        gimi_del.rect
+                    );
+
+                    // SRMI uninstalled without old data: Download only, NO toggle.
+                    assert!(find("gp_set_xxmi_dl_btn_SRMI").is_some());
+                    assert!(
+                        find("gp_set_toggle_xxmi_SRMI").is_none(),
+                        "uninstalled SRMI must not mount a dead toggle switch"
+                    );
+
+                    // WWMI uninstalled with old data: icon-only Delete Data + Download, NO toggle.
+                    let wwmi_del = find("gp_set_xxmi_del_data_btn_WWMI").expect("WWMI delete data");
+                    assert!(find("gp_set_xxmi_dl_btn_WWMI").is_some());
+                    assert!(
+                        find("gp_set_toggle_xxmi_WWMI").is_none(),
+                        "uninstalled WWMI must not mount a dead toggle switch"
+                    );
+                    assert!(
+                        (wwmi_del.rect.w - wwmi_del.rect.h).abs() <= 1.0,
+                        "WWMI old-data trash button must be square icon-only, got {:?}",
+                        wwmi_del.rect
+                    );
+
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}

@@ -1,9 +1,40 @@
-//! XXMI / mods settings category rendering.
+//! XXMI / mods settings category rendering using grouped `SettingsSection` cards.
 
 use super::*;
 
 impl SettingsPanel {
-    pub(super) fn render_xxmi_category(&self, t: &DesignTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Renders a compact status badge pill styled with semantic surface tokens.
+    fn xxmi_status_badge(
+        label: impl Into<SharedString>,
+        color: gpui::Hsla,
+        border_color: gpui::Hsla,
+        t: &DesignTokens,
+    ) -> AnyElement {
+        div()
+            .px(t.scale.space_xs())
+            .py(t.scale.space_xxs())
+            .rounded(t.radius.sm)
+            .bg(t.colors.bg_surface_elevated)
+            .border(t.scale.border_thin())
+            .border_color(border_color)
+            .font_family(t.typography.font_sans)
+            .text_size(t.typography.xs())
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(color)
+            .child(label.into())
+            .into_any_element()
+    }
+
+    /// Renders the `XXMI Mods` category as a compact experimental warning strip plus two passive
+    /// `SettingsSection` cards (Core Runtime & Manager, and single-row Game Importers).
+    ///
+    /// Confirmation `FocusScope` banners are always emitted as siblings immediately *after* their
+    /// containing `SettingsSection` so there are no double borders or clipped focus glows.
+    pub(super) fn render_xxmi_category(
+        &self,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let (overview, running_state) = {
             let sess = self.session.read(cx);
             (sess.xxmi.clone(), sess.running_state)
@@ -11,6 +42,7 @@ impl SettingsPanel {
         let any_busy = overview.packages.iter().any(|p| p.busy) || overview.nrmm.busy;
         let (checking, check_disabled) = self.xxmi_check_state(&overview);
         let delete_disabled = checking || any_busy || running_state != RunningState::Idle;
+        let master_enabled = overview.enabled;
 
         let libs = overview.libs().cloned();
         let libs_installed = libs.as_ref().is_some_and(|p| p.installed);
@@ -36,211 +68,99 @@ impl SettingsPanel {
 
         let mut items: Vec<AnyElement> = Vec::new();
 
-        // 0. Experimental Feature Warning Banner
+        // 0. Compact single-strip experimental notice.
         items.push(
             div()
                 .id("gp_set_xxmi_experimental_banner")
                 .w_full()
-                .p(t.scale.space_md())
+                .px(t.scale.space_md())
+                .py(t.scale.space_xs())
                 .bg(t.colors.bg_surface)
                 .border_1()
                 .border_color(t.colors.warning)
                 .rounded(t.radius.md)
                 .flex()
-                .flex_col()
-                .gap(t.scale.space_xxs())
-                .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.warning)
-                        .child(cx.tr("settings.xxmi_experimental_badge")),
-                )
-                .child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_secondary)
-                        .child(cx.tr("settings.xxmi_experimental_warning")),
-                )
-                .into_any_element(),
-        );
-
-        // 1. Master Toggle Row
-        let master_enabled = overview.enabled;
-        items.push(
-            self.passive_card("gp_set_row_xxmi_master", t)
-                .flex()
+                .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(cx.tr("settings.xxmi_enable_master")),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child(cx.tr("settings.xxmi_enable_master_desc")),
-                    ),
-            )
-            .child(self.xxmi_master_toggle.clone())
-            .into_any_element(),
-        );
-
-        // 2. Manual Check Updates Row + Core Libs Status
-        let check_row = self.passive_card(
-            if !checking && !any_busy {
-                "gp_set_row_xxmi_check"
-            } else {
-                "gp_set_row_xxmi_check_busy"
-            },
-            t,
-        );
-        items.push(
-            check_row
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
+                .gap(t.scale.space_xs())
+                .child(Self::xxmi_status_badge(
+                    cx.tr("settings.xxmi_experimental_short"),
+                    t.colors.warning,
+                    t.colors.warning,
+                    t,
+                ))
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_xxs())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t.scale.space_xs())
-                                .child(
-                                    div()
-                                        .text_size(t.typography.sm())
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(t.colors.text_primary)
-                                        .child(cx.tr("settings.xxmi_core_libs_title")),
-                                )
-                                .child(
-                                    div()
-                                        .px(t.scale.space_xs())
-                                        .py(t.scale.space_xxs())
-                                        .rounded(t.radius.sm)
-                                        .bg(t.colors.bg_surface_elevated)
-                                        .text_size(t.typography.xs())
-                                        .text_color(if libs_update_available {
-                                            t.colors.warning
-                                        } else if libs_installed {
-                                            t.colors.success
-                                        } else {
-                                            t.colors.text_muted
-                                        })
-                                        .child(libs_status),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_muted)
-                                .child(cx.tr("settings.xxmi_core_libs_desc")),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(t.scale.space_xs())
-                        .child(
-                            Button::new(cx.tr(check_update_button_label_key(checking)))
-                                .id("gp_set_xxmi_check_btn")
-                                .focus_id("gp_set_xxmi_check_btn")
-                                .tone(ButtonTone::Secondary)
-                                .size(ButtonSize::Sm)
-                                .disabled(check_disabled)
-                                .icon(
-                                    svg()
-                                        .path("icons/refresh.svg")
-                                        .size(t.scale.icon_sm())
-                                        .text_color(if check_disabled {
-                                            t.colors.text_muted
-                                        } else {
-                                            t.colors.text_primary
-                                        }),
-                                )
-                                .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                    this.check_xxmi_updates(cx);
-                                })),
-                        )
-                        .child(
-                            Button::new(if libs_busy {
-                                cx.tr("common.updating_ellipsis")
-                            } else {
-                                cx.tr("settings.xxmi_update_libs")
-                            })
-                            .id("gp_set_xxmi_update_libs_btn")
-                            .focus_id("gp_set_xxmi_update_libs_btn")
-                            .tone(if libs_update_available {
-                                ButtonTone::Primary
-                            } else {
-                                ButtonTone::Secondary
-                            })
-                            .size(ButtonSize::Sm)
-                            .disabled(!libs_update_available || checking || any_busy)
-                            .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                this.download_or_update_xxmi_package(
-                                    dolphin_domain::XxmiPackageId::Libs,
-                                    cx,
-                                );
-                            })),
-                        ),
+                        .min_w(t.scale.pixels(180.0))
+                        .font_family(t.typography.font_sans)
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_secondary)
+                        .child(cx.tr("settings.xxmi_experimental_warning_short")),
                 )
                 .into_any_element(),
         );
 
-        // If libs update is available, expose a dedicated Update Libs row
-        if libs_update_available && !checking && !any_busy {
-            items.push(
-                self.passive_card("gp_set_row_xxmi_update_libs", t)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_md())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.warning)
-                            .child(cx.tr("settings.xxmi_update_libs_title")),
-                    )
-                    .child(
-                        Button::new(cx.tr("settings.xxmi_update_now"))
-                            .id("gp_set_xxmi_update_libs_row_btn")
-                            .focus_id("gp_set_xxmi_update_libs_row_btn")
-                            .tone(ButtonTone::Primary)
-                            .size(ButtonSize::Sm)
-                            .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                this.download_or_update_xxmi_package(
-                                    dolphin_domain::XxmiPackageId::Libs,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
+        // 1. Core Runtime & Manager section.
+        let libs_primary_label = if libs_busy {
+            cx.tr("common.updating_ellipsis")
+        } else if !libs_installed {
+            cx.tr("common.install")
+        } else if libs_update_available {
+            cx.tr("common.update")
+        } else {
+            cx.tr("common.up_to_date")
+        };
+        let libs_primary_enabled = !checking && !any_busy && (!libs_installed || libs_update_available);
 
-        // 2.5 No Reload Mod Manager (Companion AppImage)
+        let libs_controls = div()
+            .flex()
+            .items_center()
+            .gap(t.scale.space_xs())
+            .child(
+                Button::new(if checking {
+                    cx.tr("common.checking_ellipsis")
+                } else {
+                    cx.tr("common.check")
+                })
+                .id("gp_set_xxmi_check_btn")
+                .focus_id("gp_set_xxmi_check_btn")
+                .tone(ButtonTone::Secondary)
+                .size(ButtonSize::Sm)
+                .disabled(check_disabled)
+                .icon(
+                    svg()
+                        .path("icons/refresh.svg")
+                        .size(t.scale.icon_sm())
+                        .text_color(if check_disabled {
+                            t.colors.text_muted
+                        } else {
+                            t.colors.text_primary
+                        }),
+                )
+                .on_activate(Self::bind_action(cx, |this, _, cx| {
+                    this.check_xxmi_updates(cx);
+                })),
+            )
+            .child(
+                Button::new(libs_primary_label)
+                    .id("gp_set_xxmi_update_libs_btn")
+                    .focus_id("gp_set_xxmi_update_libs_btn")
+                    .tone(if libs_primary_enabled {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Secondary
+                    })
+                    .size(ButtonSize::Sm)
+                    .disabled(!libs_primary_enabled)
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.download_or_update_xxmi_package(
+                            dolphin_domain::XxmiPackageId::Libs,
+                            cx,
+                        );
+                    })),
+            );
+
         let nrmm = overview.nrmm.clone();
         let nrmm_status = if nrmm.busy {
             cx.tr("common.downloading_ellipsis").to_string()
@@ -253,68 +173,17 @@ impl SettingsPanel {
         } else {
             cx.tr("settings.xxmi_nrmm_not_downloaded").to_string()
         };
-        let nrmm_card = self.passive_card(
-            if !nrmm.installed && !nrmm.busy {
-                "gp_set_row_nrmm_download"
-            } else if nrmm.installed {
-                "gp_set_row_nrmm_launch"
-            } else {
-                "gp_set_row_nrmm_busy"
-            },
-            t,
-        );
-        let mut nrmm_info = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xxs())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(t.scale.space_xs())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(cx.tr("settings.xxmi_nrmm_title")),
-                    )
-                    .child(
-                        div()
-                            .px(t.scale.space_xs())
-                            .py(t.scale.space_xxs())
-                            .rounded(t.radius.sm)
-                            .bg(t.colors.bg_surface_elevated)
-                            .text_size(t.typography.xs())
-                            .text_color(if nrmm.update_available {
-                                t.colors.warning
-                            } else if nrmm.installed {
-                                t.colors.success
-                            } else {
-                                t.colors.text_muted
-                            })
-                            .child(nrmm_status),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(t.typography.xs())
-                    .text_color(t.colors.text_muted)
-                    .child(cx.tr("settings.xxmi_nrmm_desc")),
-            );
-        if let Some(err) = nrmm.error.as_deref() {
-            nrmm_info = nrmm_info.child(
-                div()
-                    .text_size(t.typography.xs())
-                    .text_color(t.colors.danger)
-                    .child(err.to_string()),
-            );
-        }
-        let mut nrmm_actions = div().flex().items_center().gap(t.scale.space_xs());
+        let nrmm_badge_color = if nrmm.update_available {
+            t.colors.warning
+        } else if nrmm.installed {
+            t.colors.success
+        } else {
+            t.colors.text_muted
+        };
+
+        let mut nrmm_controls = div().flex().items_center().gap(t.scale.space_xs());
         if !nrmm.installed {
-            nrmm_actions = nrmm_actions.child(
+            nrmm_controls = nrmm_controls.child(
                 Button::new(if nrmm.busy {
                     cx.tr("common.downloading_ellipsis")
                 } else {
@@ -330,7 +199,24 @@ impl SettingsPanel {
                 })),
             );
         } else {
-            nrmm_actions = nrmm_actions
+            // Keep Auto toggle inline with Launch to eliminate the separate Auto-launch card.
+            nrmm_controls = nrmm_controls
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_xs())
+                        .pr(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .font_family(t.typography.font_sans)
+                                .text_size(t.typography.xs())
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(t.colors.text_secondary)
+                                .child(cx.tr("common.auto")),
+                        )
+                        .child(self.nrmm_auto_launch_toggle.clone()),
+                )
                 .child(
                     Button::new(cx.tr("common.launch"))
                         .id("gp_set_nrmm_launch_btn")
@@ -341,8 +227,10 @@ impl SettingsPanel {
                         .on_activate(Self::bind_action(cx, |this, _, cx| {
                             this.launch_nrmm(cx);
                         })),
-                )
-                .child(
+                );
+            // Hide NRMM Update button when installed and up to date.
+            if nrmm.update_available || nrmm.busy {
+                nrmm_controls = nrmm_controls.child(
                     Button::new(if nrmm.busy {
                         cx.tr("common.updating_ellipsis")
                     } else {
@@ -350,79 +238,94 @@ impl SettingsPanel {
                     })
                     .id("gp_set_nrmm_update_btn")
                     .focus_id("gp_set_nrmm_update_btn")
-                    .tone(if nrmm.update_available {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Secondary
-                    })
+                    .tone(ButtonTone::Secondary)
                     .size(ButtonSize::Sm)
                     .disabled(!nrmm.update_available || checking || nrmm.busy)
                     .on_activate(Self::bind_action(cx, |this, _, cx| {
                         this.download_or_update_nrmm(cx);
                     })),
                 );
+            }
         }
-        items.push(
-            nrmm_card
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(nrmm_info)
-                .child(nrmm_actions)
-                .into_any_element(),
-        );
 
-        let nrmm_auto_row = self.passive_card(
-            if nrmm.installed {
-                "gp_set_row_nrmm_auto_launch"
+        let mut nrmm_row = SettingsRow::new(cx.tr("settings.xxmi_nrmm_title"))
+            .id(if !nrmm.installed && !nrmm.busy {
+                "gp_set_row_nrmm_download"
+            } else if nrmm.installed {
+                "gp_set_row_nrmm_launch"
             } else {
-                "gp_set_row_nrmm_auto_launch_disabled"
-            },
-            t,
-        );
-        items.push(
-            nrmm_auto_row
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_md())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_xxs())
-                        .child(
-                            div()
-                                .text_size(t.typography.sm())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(if nrmm.installed {
-                                    t.colors.text_primary
-                                } else {
-                                    t.colors.text_muted
-                                })
-                                .child(cx.tr("settings.xxmi_nrmm_auto_launch")),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_muted)
-                                .child(if nrmm.installed {
-                                    cx.tr("settings.xxmi_nrmm_auto_launch_desc")
-                                } else {
-                                    cx.tr("settings.xxmi_nrmm_auto_launch_need_dl")
-                                }),
-                        ),
-                )
-                .child(self.nrmm_auto_launch_toggle.clone())
-                .into_any_element(),
-        );
+                "gp_set_row_nrmm_busy"
+            })
+            .divider(true)
+            .badge(Self::xxmi_status_badge(
+                nrmm_status,
+                nrmm_badge_color,
+                t.colors.border_subtle,
+                t,
+            ))
+            .controls(nrmm_controls);
+        if let Some(err) = nrmm.error.as_deref() {
+            nrmm_row = nrmm_row.subtitle_element(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xxs())
+                    .child(
+                        div()
+                            .font_family(t.typography.font_sans)
+                            .text_size(t.typography.sm())
+                            .text_color(t.colors.text_secondary)
+                            .child(cx.tr("settings.xxmi_nrmm_desc")),
+                    )
+                    .child(
+                        div()
+                            .font_family(t.typography.font_sans)
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.danger)
+                            .child(err.to_string()),
+                    ),
+            );
+        } else {
+            nrmm_row = nrmm_row.subtitle(cx.tr("settings.xxmi_nrmm_desc"));
+        }
 
-        // 2.8 Single Delete XXMI Control (2-step inline flow: ChooseMode -> Confirm)
+        let libs_badge_color = if libs_update_available {
+            t.colors.warning
+        } else if libs_installed {
+            t.colors.success
+        } else {
+            t.colors.text_muted
+        };
+
+        let mut core_section = SettingsSection::new()
+            .id("gp_set_section_xxmi_core")
+            .child(
+                SettingsRow::new(cx.tr("settings.xxmi_enable_master"))
+                    .id("gp_set_row_xxmi_master")
+                    .subtitle(cx.tr("settings.xxmi_enable_master_desc"))
+                    .controls(self.xxmi_master_toggle.clone()),
+            )
+            .child(
+                SettingsRow::new(cx.tr("settings.xxmi_core_libs_title"))
+                    .id(if !checking && !any_busy {
+                        "gp_set_row_xxmi_check"
+                    } else {
+                        "gp_set_row_xxmi_check_busy"
+                    })
+                    .divider(true)
+                    .badge(Self::xxmi_status_badge(
+                        libs_status,
+                        libs_badge_color,
+                        t.colors.border_subtle,
+                        t,
+                    ))
+                    .subtitle(cx.tr("settings.xxmi_core_libs_desc"))
+                    .controls(libs_controls),
+            )
+            .child(nrmm_row);
+
+        let preserved_codes = overview.preserved_user_data_codes();
         if overview.can_delete_anything() {
-            let preserved_codes = overview.preserved_user_data_codes();
             let delete_subtitle = if overview.has_any_installed_runtime() {
                 cx.tr("settings.xxmi_delete_desc").to_string()
             } else {
@@ -431,67 +334,69 @@ impl SettingsPanel {
                     &[("list", &preserved_codes.join(", "))],
                 )
             };
-            let delete_row = self.passive_card(
-                if !delete_disabled {
+            let delete_row = SettingsRow::new(cx.tr("settings.xxmi_delete_title"))
+                .id(if !delete_disabled {
                     "gp_set_row_xxmi_delete"
                 } else {
                     "gp_set_row_xxmi_delete_disabled"
-                },
-                t,
-            );
-            items.push(
-                delete_row
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_md())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
+                })
+                .divider(true)
+                .subtitle_element(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .font_family(t.typography.font_sans)
+                                .text_size(t.typography.sm())
+                                .text_color(if overview.has_any_installed_runtime() {
+                                    t.colors.text_secondary
+                                } else {
+                                    t.colors.warning
+                                })
+                                .child(delete_subtitle),
+                        )
+                        .when(running_state != RunningState::Idle, |el| {
+                            el.child(
                                 div()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .child(cx.tr("settings.xxmi_delete_title")),
-                            )
-                            .child(
-                                div()
+                                    .font_family(t.typography.font_sans)
                                     .text_size(t.typography.xs())
-                                    .text_color(if overview.has_any_installed_runtime() {
-                                        t.colors.text_muted
-                                    } else {
-                                        t.colors.warning
-                                    })
-                                    .child(delete_subtitle),
-                            ),
-                    )
-                    .child(
-                        Button::new(cx.tr("common.delete"))
-                            .id("gp_set_xxmi_delete_btn")
-                            .focus_id("gp_set_xxmi_delete_btn")
-                            .tone(ButtonTone::Danger)
-                            .size(ButtonSize::Sm)
-                            .disabled(delete_disabled)
-                            .icon(
-                                svg()
-                                    .path("icons/trash.svg")
-                                    .size(t.scale.icon_sm())
-                                    .text_color(t.colors.text_on_accent),
+                                    .text_color(t.colors.warning)
+                                    .child(cx.tr("settings.xxmi_close_game_delete")),
                             )
-                            .on_activate(Self::bind_action(cx, |this, _, cx| {
-                                this.state.request_xxmi_delete_menu();
-                                this.inline_prompt_choice = 0;
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            );
+                        }),
+                )
+                .controls(
+                    Button::new(cx.tr("common.delete"))
+                        .id("gp_set_xxmi_delete_btn")
+                        .focus_id("gp_set_xxmi_delete_btn")
+                        .tone(ButtonTone::Danger)
+                        .size(ButtonSize::Sm)
+                        .disabled(delete_disabled)
+                        .icon(
+                            svg()
+                                .path("icons/trash.svg")
+                                .size(t.scale.icon_sm())
+                                .text_color(if delete_disabled {
+                                    t.colors.text_muted
+                                } else {
+                                    t.colors.text_on_accent
+                                }),
+                        )
+                        .on_activate(Self::bind_action(cx, |this, _, cx| {
+                            this.state.request_xxmi_delete_menu();
+                            this.inline_prompt_choice = 0;
+                            cx.notify();
+                        })),
+                );
+            core_section = core_section.child(delete_row);
+        }
 
+        items.push(core_section.into_any_element());
+
+        // Render XXMI core delete confirmation FocusScopes right after the section card.
+        if overview.can_delete_anything() {
             match self.state.xxmi_delete_prompt() {
                 Some(XxmiDeletePrompt::ChooseMode) => {
                     items.push(self.render_xxmi_mode_picker_banner(
@@ -534,329 +439,198 @@ impl SettingsPanel {
                 }
                 None => {}
             }
-
-            if running_state != RunningState::Idle {
-                items.push(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.warning)
-                        .child(cx.tr("settings.xxmi_close_game_delete"))
-                        .into_any_element(),
-                );
-            }
         }
 
-        // 3. Per-Game Official Importer Cards (6 Games)
-        for pkg_id in dolphin_domain::XxmiPackageId::GAME_PACKAGES {
+        // 2. Game Importers section: exactly one row per game package.
+        let count_badge = Self::xxmi_status_badge(
+            format!("{}", dolphin_domain::XxmiPackageId::GAME_PACKAGES.len()),
+            t.colors.text_secondary,
+            t.colors.border_subtle,
+            t,
+        );
+        let mut games_section = SettingsSection::new()
+            .id("gp_set_section_xxmi_games")
+            .header(cx.tr("settings.xxmi_game_importers_title"), Some(count_badge));
+        let mut game_prompt_banners: Vec<AnyElement> = Vec::new();
+
+        for (idx, pkg_id) in dolphin_domain::XxmiPackageId::GAME_PACKAGES
+            .iter()
+            .copied()
+            .enumerate()
+        {
             let state = overview.package(pkg_id);
             let installed = state.is_some_and(|p| p.installed);
             let enabled = state.is_some_and(|p| p.enabled);
             let update_available = state.is_some_and(|p| p.update_available);
             let pkg_busy = state.is_some_and(|p| p.busy);
+            let has_old_data = !installed && state.is_some_and(|p| p.has_existing_user_data);
             let err_msg = state.and_then(|p| p.error.clone());
-
-            let status_text = if pkg_busy {
-                cx.tr("common.downloading_ellipsis").to_string()
-            } else if update_available {
-                let latest = state
-                    .and_then(|p| p.latest_version.as_deref())
-                    .unwrap_or("new");
-                cx.tf("settings.xxmi_update_version", &[("latest", latest)])
-            } else if installed {
-                let ver = state
-                    .and_then(|p| p.installed_version.as_deref())
-                    .unwrap_or("installed");
-                format!("v{ver}")
-            } else {
-                cx.tr("common.not_installed").to_string()
-            };
 
             let code = pkg_id.short_code();
             let game_name = pkg_id.display_name();
             let repo = pkg_id.repo();
             let game_id = pkg_id.game_id().unwrap_or_default().to_string();
 
-            let mut header = div()
-                .w_full()
-                .pt(t.scale.space_xs())
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_xxs())
-                .child(
+            let (status_text, status_color, status_border) = if pkg_busy {
+                (
+                    cx.tr("common.downloading_ellipsis").to_string(),
+                    t.colors.text_secondary,
+                    t.colors.border_subtle,
+                )
+            } else if update_available {
+                let latest = state
+                    .and_then(|p| p.latest_version.as_deref())
+                    .unwrap_or("new");
+                (
+                    cx.tf("settings.xxmi_update_version", &[("latest", latest)]),
+                    t.colors.warning,
+                    t.colors.warning,
+                )
+            } else if installed {
+                let ver = state
+                    .and_then(|p| p.installed_version.as_deref())
+                    .unwrap_or("installed");
+                (format!("v{ver}"), t.colors.success, t.colors.border_subtle)
+            } else if has_old_data {
+                (
+                    cx.tr("settings.xxmi_old_data_found").to_string(),
+                    t.colors.warning,
+                    t.colors.warning,
+                )
+            } else {
+                (
+                    cx.tr("common.not_installed").to_string(),
+                    t.colors.text_muted,
+                    t.colors.border_subtle,
+                )
+            };
+
+            let code_pill = div()
+                .px(t.scale.space_xs())
+                .py(t.scale.space_xxs())
+                .rounded(t.radius.sm)
+                .bg(t.colors.bg_input)
+                .border(t.scale.border_thin())
+                .border_color(t.colors.border_subtle)
+                .font_family(t.typography.font_mono)
+                .text_size(t.typography.xs())
+                .text_color(t.colors.text_secondary)
+                .child(code);
+
+            let mut row = SettingsRow::new(game_name)
+                .id(SharedString::from(format!("gp_set_row_xxmi_{code}")))
+                .divider(idx > 0)
+                .badge(code_pill)
+                .badge(Self::xxmi_status_badge(
+                    status_text,
+                    status_color,
+                    status_border,
+                    t,
+                ));
+
+            row = if let Some(err) = err_msg {
+                row.subtitle_element(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_sm())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t.scale.space_xs())
-                                .child(
-                                    div()
-                                        .text_size(t.typography.sm())
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(t.colors.text_primary)
-                                        .child(format!("{game_name} · {code}")),
-                                )
-                                .child(
-                                    div()
-                                        .px(t.scale.space_xs())
-                                        .py(t.scale.space_xxs())
-                                        .rounded(t.radius.sm)
-                                        .bg(t.colors.bg_surface_elevated)
-                                        .text_size(t.typography.xs())
-                                        .text_color(if update_available {
-                                            t.colors.warning
-                                        } else if installed {
-                                            t.colors.success
-                                        } else {
-                                            t.colors.text_muted
-                                        })
-                                        .child(status_text),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_muted)
-                                .child(repo),
-                        ),
-                );
-            if let Some(err) = err_msg {
-                header = header.child(
-                    div()
+                        .font_family(t.typography.font_sans)
                         .text_size(t.typography.xs())
                         .text_color(t.colors.danger)
                         .child(err),
-                );
-            }
-            items.push(header.into_any_element());
+                )
+            } else if installed && !master_enabled && enabled {
+                row.subtitle_element(
+                    div()
+                        .font_family(t.typography.font_sans)
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.warning)
+                        .child(cx.tr("settings.xxmi_master_off_hint")),
+                )
+            } else if has_old_data {
+                row.subtitle_element(
+                    div()
+                        .font_family(t.typography.font_sans)
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.warning)
+                        .child(cx.tr("settings.xxmi_old_mod_data")),
+                )
+            } else {
+                row.subtitle(repo)
+            };
 
             if !installed {
-                let has_old_data = state.is_some_and(|p| p.has_existing_user_data);
-                let dl_row = self.passive_card(
-                    SharedString::from(format!("gp_set_row_xxmi_dl_{code}")),
-                    t,
-                );
-                let mut dl_info = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child(cx.tr("settings.xxmi_pkg_download_required")),
-                    );
-                if has_old_data {
-                    dl_info = dl_info.child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.warning)
-                            .child(cx.tr("settings.xxmi_old_mod_data")),
-                    );
-                }
                 let dl_btn_id = format!("gp_set_xxmi_dl_btn_{code}");
-                let dl_btn = Button::new(if pkg_busy {
-                    cx.tr("common.downloading_ellipsis")
-                } else {
-                    cx.tr("common.download")
-                })
-                .id(dl_btn_id.clone())
-                .focus_id(dl_btn_id)
-                .tone(ButtonTone::Primary)
-                .size(ButtonSize::Sm)
-                .disabled(any_busy)
-                .on_activate(Self::bind_action(cx, move |this, _, cx| {
-                    this.request_or_download_xxmi_package(pkg_id, cx);
-                }));
-                let mut dl_actions = div()
-                    .flex()
-                    .items_center()
-                    .gap(t.scale.space_sm())
-                    .children(self.xxmi_game_toggles.get(&pkg_id).cloned())
-                    .child(dl_btn);
+                let mut dl_controls = div().flex().items_center().gap(t.scale.space_xs());
                 if has_old_data {
-                    let del_btn_id = format!("gp_set_xxmi_del_data_btn_{code}");
-                    dl_actions = dl_actions.child(
-                        Button::new(cx.tr("settings.prefixes_delete_data"))
-                            .id(del_btn_id.clone())
-                            .focus_id(del_btn_id)
-                            .tone(ButtonTone::Danger)
-                            .size(ButtonSize::Sm)
-                            .disabled(delete_disabled)
-                            .icon(
-                                svg()
-                                    .path("icons/trash.svg")
-                                    .size(t.scale.icon_sm())
-                                    .text_color(t.colors.text_on_accent),
-                            )
-                            .on_activate(Self::bind_action(cx, move |this, _, cx| {
-                                this.state.request_xxmi_package_delete_confirm(
-                                    pkg_id,
-                                    XxmiDeleteMode::CleanRemove,
-                                );
-                                this.inline_prompt_choice = 0;
-                                cx.notify();
-                            })),
-                    );
+                    dl_controls =
+                        dl_controls.children(self.xxmi_del_tooltips.get(&pkg_id).cloned());
                 }
-                items.push(
-                    dl_row
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_md())
-                        .child(dl_info)
-                        .child(dl_actions)
-                        .into_any_element(),
+                dl_controls = dl_controls.child(
+                    Button::new(if pkg_busy {
+                        cx.tr("common.downloading_ellipsis")
+                    } else {
+                        cx.tr("common.download")
+                    })
+                    .id(dl_btn_id.clone())
+                    .focus_id(dl_btn_id)
+                    .tone(ButtonTone::Primary)
+                    .size(ButtonSize::Sm)
+                    .disabled(any_busy)
+                    .on_activate(Self::bind_action(cx, move |this, _, cx| {
+                        this.request_or_download_xxmi_package(pkg_id, cx);
+                    })),
                 );
+                row = row.controls(dl_controls);
 
                 if self.state.xxmi_reinstall_prompt() == Some(pkg_id) {
-                    items.push(self.render_xxmi_reinstall_prompt_banner(pkg_id, t, cx));
+                    game_prompt_banners.push(self.render_xxmi_reinstall_prompt_banner(
+                        pkg_id, t, cx,
+                    ));
                 }
             } else {
-                items.push(
-                    self.passive_card(SharedString::from(format!("gp_set_row_xxmi_toggle_{code}")), t)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_md())
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(t.scale.space_xxs())
-                                .child(
-                                    div()
-                                        .text_size(t.typography.sm())
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(t.colors.text_primary)
-                                        .child(cx.tf("settings.xxmi_enable_code", &[("code", code)])),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(t.typography.xs())
-                                        .text_color(t.colors.text_muted)
-                                        .child(if !master_enabled && enabled {
-                                            cx.tr("settings.xxmi_master_off_hint")
-                                        } else {
-                                            cx.tr("settings.xxmi_inject_desc")
-                                        }),
-                                ),
-                        )
-                        .children(self.xxmi_game_toggles.get(&pkg_id).cloned())
-                        .into_any_element(),
-                );
-
                 let gid_for_mods = game_id.clone();
                 let mods_btn_id = format!("gp_set_xxmi_mods_btn_{code}");
                 let upd_btn_id = format!("gp_set_xxmi_upd_btn_{code}");
-                let del_btn_id = format!("gp_set_xxmi_del_btn_{code}");
-                items.push(
-                    self.passive_card(SharedString::from(format!("gp_set_row_xxmi_mods_{code}")), t)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_md())
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_secondary)
-                                .child(cx.tf("settings.xxmi_pkg_actions_title", &[("code", code)])),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t.scale.space_xs())
-                                .child(
-                                    Button::new(cx.tr("settings.xxmi_open_mods_folder"))
-                                        .id(mods_btn_id.clone())
-                                        .focus_id(mods_btn_id)
-                                        .tone(ButtonTone::Secondary)
-                                        .size(ButtonSize::Sm)
-                                        .on_activate(Self::bind_action(cx, move |this, _, cx| {
-                                            this.open_xxmi_mods_dir(gid_for_mods.clone(), cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new(if pkg_busy {
-                                        cx.tr("common.updating_ellipsis")
-                                    } else {
-                                        cx.tr("common.update")
-                                    })
-                                    .id(upd_btn_id.clone())
-                                    .focus_id(upd_btn_id)
-                                    .tone(if update_available {
-                                        ButtonTone::Primary
-                                    } else {
-                                        ButtonTone::Secondary
-                                    })
-                                    .size(ButtonSize::Sm)
-                                    .disabled(!update_available || checking || any_busy)
-                                    .on_activate(Self::bind_action(cx, move |this, _, cx| {
-                                        this.download_or_update_xxmi_package(pkg_id, cx);
-                                    })),
-                                )
-                                .child(
-                                    Button::new(cx.tr("common.delete"))
-                                        .id(del_btn_id.clone())
-                                        .focus_id(del_btn_id)
-                                        .tone(ButtonTone::Danger)
-                                        .size(ButtonSize::Sm)
-                                        .disabled(delete_disabled)
-                                        .icon(
-                                            svg()
-                                                .path("icons/trash.svg")
-                                                .size(t.scale.icon_sm())
-                                                .text_color(t.colors.text_on_accent),
-                                        )
-                                        .on_activate(Self::bind_action(cx, move |this, _, cx| {
-                                            this.state.request_xxmi_package_delete_menu(pkg_id);
-                                            this.inline_prompt_choice = 0;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .into_any_element(),
-                );
-
-                if update_available && !checking && !any_busy {
-                    let upd_row_btn_id = format!("gp_set_xxmi_upd_row_btn_{code}");
-                    items.push(
-                        self.passive_card(
-                            SharedString::from(format!("gp_set_row_xxmi_upd_{code}")),
-                            t,
-                        )
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_md())
-                        .child(
-                            div()
-                                .text_size(t.typography.sm())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.warning)
-                                .child(cx.tf("settings.xxmi_pkg_update_row", &[("code", code)])),
-                        )
-                        .child(
-                            Button::new(cx.tr("settings.xxmi_update_now"))
-                                .id(upd_row_btn_id.clone())
-                                .focus_id(upd_row_btn_id)
-                                .tone(ButtonTone::Primary)
-                                .size(ButtonSize::Sm)
-                                .on_activate(Self::bind_action(cx, move |this, _, cx| {
-                                    this.download_or_update_xxmi_package(pkg_id, cx);
-                                })),
-                        )
-                        .into_any_element(),
+                let mut controls = div()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_xs())
+                    .child(
+                        Button::new(cx.tr("common.folder"))
+                            .id(mods_btn_id.clone())
+                            .focus_id(mods_btn_id)
+                            .tone(ButtonTone::Secondary)
+                            .size(ButtonSize::Sm)
+                            .icon(
+                                svg()
+                                    .path("icons/folder.svg")
+                                    .size(t.scale.icon_sm())
+                                    .text_color(t.colors.text_primary),
+                            )
+                            .on_activate(Self::bind_action(cx, move |this, _, cx| {
+                                this.open_xxmi_mods_dir(gid_for_mods.clone(), cx);
+                            })),
+                    );
+                // Show Update only when an update exists or the package is actively updating.
+                if update_available || pkg_busy {
+                    controls = controls.child(
+                        Button::new(if pkg_busy {
+                            cx.tr("common.updating_ellipsis")
+                        } else {
+                            cx.tr("common.update")
+                        })
+                        .id(upd_btn_id.clone())
+                        .focus_id(upd_btn_id)
+                        .tone(ButtonTone::Primary)
+                        .size(ButtonSize::Sm)
+                        .disabled(!update_available || checking || any_busy)
+                        .on_activate(Self::bind_action(cx, move |this, _, cx| {
+                            this.download_or_update_xxmi_package(pkg_id, cx);
+                        })),
                     );
                 }
+                controls = controls
+                    .children(self.xxmi_del_tooltips.get(&pkg_id).cloned())
+                    .children(self.xxmi_game_toggles.get(&pkg_id).cloned());
+                row = row.controls(controls);
             }
 
             if let Some((prompt_pkg, prompt_stage)) = self.state.xxmi_package_delete_prompt()
@@ -864,7 +638,9 @@ impl SettingsPanel {
             {
                 match prompt_stage {
                     XxmiDeletePrompt::ChooseMode => {
-                        items.push(self.render_xxmi_package_mode_picker_banner(pkg_id, t, cx));
+                        game_prompt_banners.push(
+                            self.render_xxmi_package_mode_picker_banner(pkg_id, t, cx),
+                        );
                     }
                     XxmiDeletePrompt::Confirm(mode) => {
                         let (label, accent, msg) = match mode {
@@ -885,7 +661,7 @@ impl SettingsPanel {
                                 ),
                             ),
                         };
-                        items.push(self.render_confirm_banner(
+                        game_prompt_banners.push(self.render_confirm_banner(
                             SharedString::from(format!("gp_set_confirm_del_xxmi_pkg_{code}")),
                             msg,
                             label,
@@ -896,11 +672,17 @@ impl SettingsPanel {
                     }
                 }
             }
+
+            games_section = games_section.child(row);
         }
+
+        items.push(games_section.into_any_element());
+        items.extend(game_prompt_banners);
 
         items
     }
 
+    /// Renders the 2-step delete mode picker banner for global XXMI removal.
     pub(super) fn render_xxmi_mode_picker_banner(
         &self,
         has_runtime: bool,
@@ -979,6 +761,7 @@ impl SettingsPanel {
             .into_any_element()
     }
 
+    /// Renders the reinstall confirmation banner shown when old preserved mod data exists on disk.
     pub(super) fn render_xxmi_reinstall_prompt_banner(
         &self,
         pkg: dolphin_domain::XxmiPackageId,
@@ -1050,6 +833,7 @@ impl SettingsPanel {
             .into_any_element()
     }
 
+    /// Renders the 2-step delete mode picker banner for a single game importer package.
     pub(super) fn render_xxmi_package_mode_picker_banner(
         &self,
         pkg: dolphin_domain::XxmiPackageId,
@@ -1127,5 +911,4 @@ impl SettingsPanel {
             })
             .into_any_element()
     }
-
 }

@@ -214,6 +214,7 @@ pub struct SettingsPanel {
     auto_check_updates_toggle: Entity<ToggleSwitch>,
     xxmi_master_toggle: Entity<ToggleSwitch>,
     xxmi_game_toggles: std::collections::HashMap<dolphin_domain::XxmiPackageId, Entity<ToggleSwitch>>,
+    xxmi_del_tooltips: std::collections::HashMap<dolphin_domain::XxmiPackageId, Entity<TooltipWrapper>>,
     nrmm_auto_launch_toggle: Entity<ToggleSwitch>,
 
     scroll_handle: ScrollHandle,
@@ -385,6 +386,85 @@ impl SettingsPanel {
             });
             xxmi_game_toggles.insert(pkg_id, toggle);
         }
+        let mut xxmi_del_tooltips = std::collections::HashMap::new();
+        for pkg_id in dolphin_domain::XxmiPackageId::GAME_PACKAGES {
+            let pkg_state = initial_xxmi.package(pkg_id);
+            let initial_installed = pkg_state.is_some_and(|p| p.installed);
+            let initial_tip = if initial_installed {
+                cx.tr("common.delete")
+            } else {
+                cx.tr("settings.prefixes_delete_data")
+            };
+            let weak_for_read = panel_weak.clone();
+            let weak_for_act = panel_weak.clone();
+            let sess_for_btn = session.clone();
+            let tooltip = cx.new(move |_| {
+                let weak_read = weak_for_read.clone();
+                let weak_act = weak_for_act.clone();
+                let sess = sess_for_btn.clone();
+                TooltipWrapper::new(
+                    move |_window, cx| {
+                        let t = cx.tokens();
+                        let (overview, running_state) = {
+                            let s = sess.read(cx);
+                            (s.xxmi.clone(), s.running_state)
+                        };
+                        let any_busy = overview.packages.iter().any(|p| p.busy) || overview.nrmm.busy;
+                        let checking = weak_read
+                            .read_with(cx, |p, _| p.checking_xxmi_updates || overview.checking_updates)
+                            .unwrap_or(overview.checking_updates);
+                        let delete_disabled =
+                            checking || any_busy || running_state != RunningState::Idle;
+                        let installed = overview.package(pkg_id).is_some_and(|p| p.installed);
+                        let code = pkg_id.short_code();
+                        let (btn_id, label) = if installed {
+                            (format!("gp_set_xxmi_del_btn_{code}"), cx.tr("common.delete"))
+                        } else {
+                            (
+                                format!("gp_set_xxmi_del_data_btn_{code}"),
+                                cx.tr("settings.prefixes_delete_data"),
+                            )
+                        };
+                        let icon_color = if delete_disabled {
+                            t.colors.text_muted
+                        } else {
+                            t.colors.text_on_accent
+                        };
+                        let weak_cb = weak_act.clone();
+                        Button::new(label)
+                            .id(btn_id.clone())
+                            .focus_id(btn_id)
+                            .tone(ButtonTone::Danger)
+                            .size(ButtonSize::Sm)
+                            .icon_only(true)
+                            .disabled(delete_disabled)
+                            .icon(
+                                svg()
+                                    .path("icons/trash.svg")
+                                    .size(t.scale.icon_sm())
+                                    .text_color(icon_color),
+                            )
+                            .on_activate(move |_, cx| {
+                                let _ = weak_cb.update(cx, |this, cx| {
+                                    if installed {
+                                        this.state.request_xxmi_package_delete_menu(pkg_id);
+                                    } else {
+                                        this.state.request_xxmi_package_delete_confirm(
+                                            pkg_id,
+                                            XxmiDeleteMode::CleanRemove,
+                                        );
+                                    }
+                                    this.inline_prompt_choice = 0;
+                                    cx.notify();
+                                });
+                            })
+                    },
+                    initial_tip,
+                )
+                .placement(TooltipPlacement::Top)
+            });
+            xxmi_del_tooltips.insert(pkg_id, tooltip);
+        }
         let nrmm_auto_launch_toggle = cx.new(|_| {
             let weak = panel_weak.clone();
             let mut sw = ToggleSwitch::new(initial_xxmi.nrmm.installed && initial_xxmi.nrmm.auto_launch)
@@ -519,6 +599,7 @@ impl SettingsPanel {
             this.steamgriddb_api_key_input.update(cx, |ti, cx| {
                 ti.set_placeholder(placeholder, cx);
             });
+            this.notify_xxmi_del_tooltips(cx);
             cx.notify();
         })
         .detach();
@@ -553,6 +634,7 @@ impl SettingsPanel {
             auto_check_updates_toggle,
             xxmi_master_toggle,
             xxmi_game_toggles,
+            xxmi_del_tooltips,
             nrmm_auto_launch_toggle,
             scroll_handle: ScrollHandle::new(),
             editing_text: false,
@@ -1413,6 +1495,22 @@ impl SettingsPanel {
                 cx.notify();
             }
         });
+        self.notify_xxmi_del_tooltips(cx);
+    }
+
+    /// Synchronizes localized tooltip labels and triggers re-render for per-game XXMI trash buttons.
+    fn notify_xxmi_del_tooltips(&self, cx: &mut Context<Self>) {
+        let overview = self.session.read(cx).xxmi.clone();
+        let del_label = cx.tr("common.delete");
+        let del_data_label = cx.tr("settings.prefixes_delete_data");
+        for (&pkg_id, tooltip) in &self.xxmi_del_tooltips {
+            let installed = overview.package(pkg_id).is_some_and(|p| p.installed);
+            let next_text = if installed { del_label } else { del_data_label };
+            tooltip.update(cx, |tip, cx| {
+                tip.set_text(next_text, cx);
+                cx.notify();
+            });
+        }
     }
 
     fn set_xxmi_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1487,6 +1585,7 @@ impl SettingsPanel {
             return;
         }
         self.checking_xxmi_updates = true;
+        self.notify_xxmi_del_tooltips(cx);
         cx.notify();
 
         let backend = Arc::clone(&self.backend);
@@ -1496,6 +1595,7 @@ impl SettingsPanel {
             let result = backend.check_xxmi_updates().await;
             let _ = weak_self.update(cx, |this, cx| {
                 this.checking_xxmi_updates = false;
+                this.notify_xxmi_del_tooltips(cx);
                 cx.notify();
             });
             match result {
