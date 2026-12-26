@@ -92,8 +92,9 @@ fn resolve_active_background_image(lib: &dolphin_app_state::LibraryState) -> Opt
         .and_then(|e| e.background_image_path.clone())
 }
 
-/// Returns up to four nearest neighbor background paths around the active install ordered
-/// closest-first so rapid browsing stays instant without decoding the entire library into RAM.
+/// Returns distinct background paths for installed games ordered closest-neighbors first
+/// (`±1`, `±2`, then remaining installs), skipping uninstalled catalog entries so every
+/// installed game switches instantaneously while idle.
 fn collect_prewarm_background_paths(lib: &dolphin_app_state::LibraryState) -> Vec<String> {
     if lib.installs.len() <= 1 {
         return Vec::new();
@@ -110,6 +111,18 @@ fn collect_prewarm_background_paths(lib: &dolphin_app_state::LibraryState) -> Ve
         .filter(|p| !p.is_empty());
 
     let mut paths = Vec::new();
+    let mut push_card = |card: &dolphin_domain::InstallCard| {
+        if let Some(path) = card
+            .background_image_path
+            .as_ref()
+            .filter(|p| !p.trim().is_empty())
+            && active_path != Some(path.trim())
+            && !paths.contains(path)
+        {
+            paths.push(path.clone());
+        }
+    };
+
     for neighbor_idx in [
         active_idx.checked_sub(1),
         Some(active_idx + 1),
@@ -119,16 +132,12 @@ fn collect_prewarm_background_paths(lib: &dolphin_app_state::LibraryState) -> Ve
     .into_iter()
     .flatten()
     {
-        if let Some(card) = lib.installs.get(neighbor_idx)
-            && let Some(path) = card
-                .background_image_path
-                .as_ref()
-                .filter(|p| !p.trim().is_empty())
-            && active_path != Some(path.trim())
-            && !paths.contains(path)
-        {
-            paths.push(path.clone());
+        if let Some(card) = lib.installs.get(neighbor_idx) {
+            push_card(card);
         }
+    }
+    for card in &lib.installs {
+        push_card(card);
     }
     paths
 }
@@ -2989,7 +2998,7 @@ mod tests {
     }
 
     #[test]
-    fn collect_prewarm_background_paths_limits_to_immediate_neighbors_of_active_install() {
+    fn collect_prewarm_background_paths_orders_neighbors_first_and_skips_uninstalled_catalog() {
         let mut lib = dolphin_app_state::LibraryState::default();
         for idx in 0..6 {
             lib.installs.push(dolphin_domain::InstallCard {
@@ -3027,13 +3036,20 @@ mod tests {
                 "/tmp/bg-3.webp".to_string(),
                 "/tmp/bg-0.webp".to_string(),
                 "/tmp/bg-4.webp".to_string(),
+                "/tmp/bg-5.webp".to_string(),
             ]
         );
 
         lib.active_install_id = Some("game-0".into());
         assert_eq!(
             collect_prewarm_background_paths(&lib),
-            vec!["/tmp/bg-1.webp".to_string(), "/tmp/bg-2.webp".to_string()]
+            vec![
+                "/tmp/bg-1.webp".to_string(),
+                "/tmp/bg-2.webp".to_string(),
+                "/tmp/bg-3.webp".to_string(),
+                "/tmp/bg-4.webp".to_string(),
+                "/tmp/bg-5.webp".to_string(),
+            ]
         );
 
         lib.installs.truncate(1);

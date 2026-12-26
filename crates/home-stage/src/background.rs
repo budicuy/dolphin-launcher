@@ -2,9 +2,10 @@
 
 use std::collections::{HashMap, VecDeque};
 
-/// Maximum number of decoded background images retained in memory while idle
-/// (active + crossfade + nearby neighbors). Evicted to 1 when a game runs via `trim_for_low_power`.
-pub const MAX_BACKGROUND_IMAGE_CACHE: usize = 8;
+/// Maximum number of decoded background images retained in memory while idle so switching
+/// across installed games is instant. Evicted down to 1 active image by `trim_for_low_power`
+/// whenever a game starts running.
+pub const MAX_BACKGROUND_IMAGE_CACHE: usize = 24;
 
 /// Non-GPUI LRU eviction tracker and value store for cached background images.
 #[derive(Debug, Clone)]
@@ -220,7 +221,7 @@ mod tests {
 
     #[test]
     fn image_lru_cache_evicts_least_recently_used_beyond_max_capacity() {
-        assert_eq!(MAX_BACKGROUND_IMAGE_CACHE, 8);
+        assert_eq!(MAX_BACKGROUND_IMAGE_CACHE, 24);
         let mut cache = ImageLruCache::default();
 
         for idx in 0..MAX_BACKGROUND_IMAGE_CACHE {
