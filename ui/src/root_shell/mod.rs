@@ -2123,25 +2123,36 @@ impl Render for RootShell {
                     let lib_editing = main_view == MainView::Library
                         && !drawer_open
                         && this.library_view.read(cx).is_capturing_back(window, cx);
+                    let shortcuts_allowed = crate::gamepad::allow_global_shortcuts(cx);
+                    let engine_editing = cx
+                        .try_global::<dolphin_components::focus::FocusEngine>()
+                        .is_some_and(|e| e.is_capturing_text());
+                    let layer_below_modal = cx
+                        .try_global::<dolphin_components::focus::FocusEngine>()
+                        .is_none_or(|e| {
+                            e.top_scope_layer()
+                                .is_none_or(|layer| layer < dolphin_components::focus::ScopeLayer::Modal)
+                        });
                     if !has_modifiers
                         && !has_dialog
                         && active_popup == ActivePopup::None
                         && !context_menu_open
                         && !hud_editing
                         && !lib_editing
-                        && crate::gamepad::allow_global_shortcuts(cx)
+                        && !engine_editing
+                        && layer_below_modal
                     {
                         let cmd = match event.keystroke.key.as_str() {
-                            "tab" if !hud_confirming && !hud_capturing => {
+                            "tab" if shortcuts_allowed && !hud_confirming && !hud_capturing => {
                                 Some(GamepadCommand::Submit)
                             }
-                            "d" if !hud_confirming && !hud_capturing => {
+                            "d" if shortcuts_allowed && !hud_confirming && !hud_capturing => {
                                 Some(GamepadCommand::CheckUpdate)
                             }
-                            "n" if !hud_confirming && !hud_capturing => {
+                            "n" if shortcuts_allowed && !hud_confirming && !hud_capturing => {
                                 Some(GamepadCommand::OpenSettings)
                             }
-                            "l" if !hud_confirming && !hud_capturing => {
+                            "l" if shortcuts_allowed && !hud_confirming && !hud_capturing => {
                                 Some(GamepadCommand::OpenContextMenu)
                             }
                             "up" => Some(GamepadCommand::Navigate(Direction::Up)),
@@ -2788,6 +2799,95 @@ mod tests {
 
                     let _ = shell;
                     cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
+    }
+
+    #[test]
+    fn classic_mode_keyboard_slider_grab_adjusts_left_right_and_blocks_shortcuts() {
+        use dolphin_components::focus::{FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId};
+        use gpui::{Bounds, Keystroke, QuitMode, WindowBounds, WindowOptions, size};
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.spawn(async move |cx| {
+                    let (win, session) = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| LibraryEntity::new());
+                        let navigation = cx.new(|_| NavigationEntity::new());
+                        let queue = cx.new(|_| QueueUiEntity::new());
+                        let session = cx.new(|_| {
+                            let mut sess = SessionEntity::new();
+                            sess.0.global_settings.setup_completed = true;
+                            sess.0.global_settings.gamepad_mode_ui = false;
+                            sess
+                        });
+                        let session_c = session.clone();
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(t.scale.pixels(1280.0), t.scale.pixels(800.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|cx| {
+                                        RootShell::new(backend, navigation, library, queue, session_c, cx)
+                                    })
+                                },
+                            )
+                            .expect("open window");
+                        (win, session)
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+                    let scope = FocusScopeId::from("settings_panel");
+                    let ui_scale_id = FocusNodeId::from("gp_set_ui_scale_track");
+
+                    cx.update(|cx| {
+                        let _ = cx.update_window(any_win, |_, win, app| {
+                            let _ = win.draw(app);
+                            win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
+                        });
+                    });
+                    cx.update(|cx| {
+                        let _ = cx.update_window(any_win, |_, win, app| {
+                            let _ = win.draw(app);
+                            assert!(
+                                app.global_mut::<FocusEngine>()
+                                    .set_active_node(&scope, &ui_scale_id)
+                            );
+                            app.global_mut::<FocusEngine>()
+                                .set_input_mode(FocusInputMode::Keyboard);
+                            win.dispatch_keystroke(Keystroke::parse("enter").unwrap(), app);
+                        });
+                    });
+                    cx.update(|cx| {
+                        assert!(cx.global::<FocusEngine>().is_grabbed(&ui_scale_id));
+                        let before = session.read(cx).global_settings.ui_scale.percent();
+                        let _ = cx.update_window(any_win, |_, win, app| {
+                            win.dispatch_keystroke(Keystroke::parse("right").unwrap(), app);
+                            win.dispatch_keystroke(Keystroke::parse("d").unwrap(), app);
+                        });
+                        let after_right = session.read(cx).global_settings.ui_scale.percent();
+                        assert!(
+                            after_right > before,
+                            "Classic Mode keyboard Right must adjust grabbed UI Scale slider: before={before}, after={after_right}"
+                        );
+                        let _ = cx.update_window(any_win, |_, win, app| {
+                            win.dispatch_keystroke(Keystroke::parse("left").unwrap(), app);
+                            win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                        });
+                        assert_eq!(session.read(cx).global_settings.ui_scale.percent(), before);
+                        assert!(!cx.global::<FocusEngine>().is_grabbed(&ui_scale_id));
+                        cx.quit();
+                    });
                 })
                 .detach();
             });

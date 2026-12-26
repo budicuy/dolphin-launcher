@@ -3173,3 +3173,173 @@ fn gamepad_shell_open_settings_for_install_opens_launch_or_local_runtime_tab() {
         .detach();
     });
 }
+
+#[test]
+fn gamepad_mode_keyboard_slider_grab_adjusts_left_right_and_blocks_shortcuts() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+            let (shell_window, gamepad_shell, session) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                dolphin_components::focus::init_focus_engine(cx);
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+                let session_c = session.clone();
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                library,
+                                queue,
+                                session_c,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+                let shell = shell_window.entity(cx).expect("shell");
+                (shell_window, shell, session)
+            });
+
+            let any_win: AnyWindowHandle = shell_window.into();
+            let scope = FocusScopeId::from("settings_panel");
+            let ui_scale_id = FocusNodeId::from("gp_set_ui_scale_track");
+            let font_size_id = FocusNodeId::from("gp_set_font_size_track");
+
+            cx.update(|cx| {
+                let _ = cx.update_window(any_win, |_, win, app| {
+                    win.focus(&gamepad_shell.read(app).focus_handle(app), app);
+                    let _ = win.draw(app);
+                    // Open Settings drawer via Tab (General & UI category).
+                    win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
+                });
+            });
+            cx.update(|cx| {
+                let _ = cx.update_window(any_win, |_, win, app| {
+                    let _ = win.draw(app);
+                    // Grab UI Scale slider via Enter.
+                    assert!(
+                        app.global_mut::<FocusEngine>()
+                            .set_active_node(&scope, &ui_scale_id),
+                        "expected settings_panel to mount gp_set_ui_scale_track after Tab"
+                    );
+                    app.global_mut::<FocusEngine>()
+                        .set_input_mode(FocusInputMode::Keyboard);
+                    win.dispatch_keystroke(Keystroke::parse("enter").unwrap(), app);
+                });
+            });
+            cx.update(|cx| {
+                assert!(cx.global::<FocusEngine>().is_grabbed(&ui_scale_id));
+                let before = session.read(cx).global_settings.ui_scale.percent();
+                let _ = cx.update_window(any_win, |_, win, app| {
+                    // Right increases, Left decreases, 'd' must NOT close/switch drawer while grabbed.
+                    win.dispatch_keystroke(Keystroke::parse("right").unwrap(), app);
+                    win.dispatch_keystroke(Keystroke::parse("d").unwrap(), app);
+                });
+                let after_right = session.read(cx).global_settings.ui_scale.percent();
+                assert!(
+                    after_right > before,
+                    "expected Right arrow to increase UI Scale while grabbed in keyboard mode: before={before}, after={after_right}"
+                );
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::SettingsDrawer
+                );
+                let _ = cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("left").unwrap(), app);
+                    win.dispatch_keystroke(Keystroke::parse("enter").unwrap(), app);
+                });
+                assert_eq!(session.read(cx).global_settings.ui_scale.percent(), before);
+                assert!(!cx.global::<FocusEngine>().is_grabbed(&ui_scale_id));
+
+                // Same check on Font Size slider.
+                let font_before = session.read(cx).global_settings.font_size.percent();
+                let _ = cx.update_window(any_win, |_, win, app| {
+                    assert!(
+                        app.global_mut::<FocusEngine>()
+                            .set_active_node(&scope, &font_size_id)
+                    );
+                    win.dispatch_keystroke(Keystroke::parse("enter").unwrap(), app);
+                    win.dispatch_keystroke(Keystroke::parse("right").unwrap(), app);
+                    win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                });
+                assert!(
+                    session.read(cx).global_settings.font_size.percent() > font_before,
+                    "expected Right arrow to increase Font Size while grabbed in keyboard mode"
+                );
+                assert!(!cx.global::<FocusEngine>().is_grabbed(&font_size_id));
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn gamepad_mode_carousel_keyboard_arrows_do_not_reentrantly_panic() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+            let (shell_window, gamepad_shell) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                dolphin_components::focus::init_focus_engine(cx);
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                library,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+                let shell = shell_window.entity(cx).expect("shell");
+                (shell_window, shell)
+            });
+
+            let any_win: AnyWindowHandle = shell_window.into();
+            cx.update(|cx| {
+                let _ = cx.update_window(any_win, |_, win, app| {
+                    win.focus(&gamepad_shell.read(app).focus_handle(app), app);
+                    let _ = win.draw(app);
+                    // Previously panicked inside virtual_handler with:
+                    // "cannot update dolphin_ui::gamepad_mode::GamepadShell while it is already being updated"
+                    win.dispatch_keystroke(Keystroke::parse("right").unwrap(), app);
+                    win.dispatch_keystroke(Keystroke::parse("left").unwrap(), app);
+                    win.dispatch_keystroke(Keystroke::parse("down").unwrap(), app);
+                    win.dispatch_keystroke(Keystroke::parse("up").unwrap(), app);
+                });
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}

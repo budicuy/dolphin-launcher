@@ -20,6 +20,8 @@ pub enum SurfaceTone {
     AccentSoft,
     /// Soft destructive/warning tint (`danger_soft`).
     DangerSoft,
+    /// Transparent surface allowing an enclosing container's background/tint to show edge-to-edge.
+    Transparent,
 }
 
 /// Semantic border style for [`SurfaceCard`].
@@ -170,6 +172,7 @@ impl SurfaceCard {
             SurfaceTone::Input => t.colors.bg_input,
             SurfaceTone::AccentSoft => t.colors.accent_soft,
             SurfaceTone::DangerSoft => t.colors.danger_soft,
+            SurfaceTone::Transparent => t.colors.transparent,
         };
 
         let border_color = match self.border {
@@ -276,5 +279,9 @@ mod tests {
         assert_eq!(modal_style.border_color, None);
         assert_eq!(modal_style.radius, tokens.radius.lg);
         assert_eq!(modal_style.padding, Some(tokens.scale.space_md()));
+
+        let transparent = SurfaceCard::new().tone(SurfaceTone::Transparent);
+        let transparent_style = transparent.resolve_style(&tokens);
+        assert_eq!(transparent_style.bg, tokens.colors.transparent);
     }
 }

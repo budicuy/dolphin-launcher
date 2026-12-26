@@ -22,9 +22,9 @@ use gpui::{
 use dolphin_app_state::format_bytes;
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::focus::{
-    FocusDirection, FocusEngine, FocusGroupHandler, FocusHandlerOutcome, FocusInputMode,
-    FocusNodeId, FocusScope, FocusScopeId, ScopeLayer, is_node_visually_focused,
-    sync_pointer_focus,
+    FocusCommand, FocusDirection, FocusEngine, FocusGroupHandler, FocusGroupId,
+    FocusHandlerOutcome, FocusInputMode, FocusNodeId, FocusScope, FocusScopeId, ScopeLayer,
+    is_node_visually_focused, sync_pointer_focus,
 };
 use dolphin_components::select_dropdown::SelectDropdown;
 use dolphin_components::tokens::DesignTokens;
@@ -1997,10 +1997,11 @@ impl GamepadShell {
         }
         let library_capturing = self.controller.surface() == GamepadSurface::LibraryOverlay
             && self.library_view.read(cx).is_capturing_back(window, cx);
-        let engine_capturing = cx
+        let (engine_editing_text, slider_grabbed) = cx
             .try_global::<FocusEngine>()
-            .is_some_and(|e| e.is_capturing_text_or_grab());
-        let is_editing = self.is_editing_any_text(cx) || library_capturing || engine_capturing;
+            .map(|e| (e.is_capturing_text(), e.is_capturing_text_or_grab() && !e.is_capturing_text()))
+            .unwrap_or((false, false));
+        let is_editing = self.is_editing_any_text(cx) || library_capturing || engine_editing_text;
         let dropdown_focused = self.has_focused_open_embedded_dropdown(window, cx);
         if (is_editing || dropdown_focused) && key != "escape" {
             return;
@@ -2011,7 +2012,7 @@ impl GamepadShell {
         let has_modifiers = event.keystroke.modifiers.control
             || event.keystroke.modifiers.alt
             || event.keystroke.modifiers.platform;
-        if !has_modifiers && !self.is_morphing() {
+        if !has_modifiers && !self.is_morphing() && !slider_grabbed {
             let detail_capturing = self.controller.surface() == GamepadSurface::Detail
                 && self.controller.active_detail_tab() != GamepadDetailTab::Overview
                 && self.game_settings_modal.read(cx).is_capturing_back(cx);
@@ -2141,6 +2142,44 @@ impl GamepadShell {
             _ => None,
         };
         if let Some(cmd) = focus_cmd {
+            // Handle `gamepad.carousel` navigation directly on `self` because `FocusEngine`'s
+            // synchronous `virtual_handler` calls `GamepadShell::update`, which panics while
+            // `on_key_down` already holds an exclusive borrow on `self`.
+            let home_scope = FocusScopeId::from("gamepad_home");
+            let carousel_node = FocusNodeId::from("gamepad.carousel.active");
+            let on_carousel = matches!(cmd, FocusCommand::Navigate(_))
+                && cx.try_global::<FocusEngine>().is_some_and(|e| {
+                    e.top_scope_id() == Some(&home_scope)
+                        && e.active_node(&home_scope) == Some(&carousel_node)
+                });
+            if on_carousel {
+                cx.global_mut::<FocusEngine>()
+                    .set_input_mode(FocusInputMode::Keyboard);
+                match self.handle_carousel_virtual_command(cmd, cx) {
+                    FocusHandlerOutcome::Consumed(sfx) => {
+                        dolphin_components::emit_component_sfx(cx, sfx);
+                        window.refresh();
+                        cx.notify();
+                    }
+                    FocusHandlerOutcome::ConsumedSilent => {
+                        window.refresh();
+                    }
+                    FocusHandlerOutcome::Ignored => {
+                        if cmd == FocusCommand::Navigate(FocusDirection::Up)
+                            && cx.global_mut::<FocusEngine>().focus_group(
+                                &home_scope,
+                                &FocusGroupId::from("gamepad.topbar"),
+                            )
+                        {
+                            dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Focus);
+                            window.refresh();
+                            cx.notify();
+                        }
+                    }
+                }
+                cx.stop_propagation();
+                return;
+            }
             let res = FocusEngine::dispatch_command(cmd, FocusInputMode::Keyboard, window, cx);
             self.sync_controller_from_global_hud(cx);
             if res.handled {

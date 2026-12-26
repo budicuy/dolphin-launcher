@@ -505,6 +505,13 @@ impl SettingsPanel {
             t.colors.border_subtle
         };
 
+        let outer_border_width = if card_focused {
+            t.scale.border_focus()
+        } else {
+            t.scale.border_thin()
+        };
+        let inner_radius = crate::inner_corner_radius(t.radius.lg, outer_border_width);
+
         let summary_content = div()
             .relative()
             .overflow_hidden()
@@ -514,9 +521,6 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(t.scale.pixels(10.0))
-            .when(active, |d| {
-                d.child(div().absolute().inset_0().bg(accent_hex.opacity(0.08)))
-            })
             // Faint corner watermark clipped inside the summary area
             .child(
                 div()
@@ -614,11 +618,7 @@ impl SettingsPanel {
             .child(self.render_breakdown_bar(segments, t));
 
         let summary_card = ActionCard::new(card_id)
-            .tone(if active {
-                SurfaceTone::Elevated
-            } else {
-                SurfaceTone::Base
-            })
+            .tone(SurfaceTone::Transparent)
             .border(SurfaceBorder::None)
             .radius(SurfaceRadius::Md)
             .padding(SurfacePadding::None)
@@ -701,25 +701,31 @@ impl SettingsPanel {
                 ),
             );
 
-        // Outer card renders the focus ring and glow while summary_card keeps its own
-        // non-overlapping hit/focus area above the footer Change button.
+        // Outer card renders the full-bleed background/active tint, focus ring, and glow while
+        // summary_card stays transparent with its own non-overlapping hit/focus area above footer.
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .p(t.scale.pixels(12.0))
             .rounded(t.radius.lg)
             .bg(bg_col)
-            .border(if card_focused {
-                t.scale.border_focus()
-            } else {
-                t.scale.border_thin()
-            })
+            .border(outer_border_width)
             .border_color(outer_border)
             .when(card_focused, |d| d.shadow(focus_glow_shadow(t)))
             .flex()
             .flex_col()
             .gap(t.scale.pixels(10.0))
+            .when(active, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(inner_radius)
+                        .bg(accent_hex.opacity(0.08)),
+                )
+            })
             .child(summary_card)
             .child(footer)
             .into_any_element()
