@@ -52,6 +52,12 @@ pub(crate) fn carousel_viewport_glow_pad(t: &DesignTokens) -> gpui::Pixels {
     t.scale.space_xl()
 }
 
+/// Returns the gap (`px`) between the hero caption and carousel viewport so the viewport's
+/// negative top margin never overlaps the hero caption hit-box.
+pub(crate) fn carousel_caption_gap(t: &DesignTokens) -> gpui::Pixels {
+    t.scale.space_xl()
+}
+
 /// Returns the horizontal stride (`px`) between adjacent cards in the Gamepad Mode carousel.
 pub fn carousel_step_px(t: &DesignTokens) -> f32 {
     f32::from(t.scale.gamepad_card_width()) + f32::from(t.scale.gamepad_card_gap())
@@ -401,7 +407,7 @@ pub fn render_home_carousel(
                 .mb(t.scale.gamepad_guide_bar_height())
                 .flex()
                 .flex_col()
-                .gap(t.scale.space_lg())
+                .gap(carousel_caption_gap(t))
                 // Hero Caption aligned cleanly at left margin
                 .child(div().px(t.scale.space_xxl()).child(render_hero_caption(
                     focused_item,
@@ -661,6 +667,11 @@ use dolphin_ui_controllers::gamepad_ui::CardMorphPhase;
         assert!(
             pad > max_bleed,
             "carousel glow pad ({pad}) must exceed max focus shadow bleed ({max_bleed})"
+        );
+        let gap = f32::from(carousel_caption_gap(&t));
+        assert!(
+            gap >= pad,
+            "caption gap ({gap}) must clear carousel glow pad ({pad}) so viewport never overlaps hero caption"
         );
     }
 }
