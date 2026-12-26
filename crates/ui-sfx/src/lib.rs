@@ -8,10 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rodio::buffer::SamplesBuffer;
-use rodio::{OutputStream, Sink};
+use rodio::{OutputStream, OutputStreamHandle, Sink};
 use synth::SAMPLE_RATE;
 
 const DEDUP_WINDOW: Duration = Duration::from_millis(25);
+const IDLE_SUSPEND_TIMEOUT: Duration = Duration::from_secs(5);
+const DRAIN_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const MAX_DRAIN_WAIT: Duration = Duration::from_millis(2500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiSfxKind {
@@ -90,105 +93,282 @@ impl DedupState {
 enum SfxCmd {
     Play(UiSfxKind),
     SetEnabled(bool),
+    SetSuspended(bool),
 }
 
+#[cfg(test)]
 fn apply_worker_cmd(cmd: SfxCmd, worker_enabled: &mut bool) -> Option<UiSfxKind> {
+    let mut suspended = false;
+    apply_worker_cmd_with_suspend(cmd, worker_enabled, &mut suspended)
+}
+
+fn apply_worker_cmd_with_suspend(
+    cmd: SfxCmd,
+    worker_enabled: &mut bool,
+    worker_suspended: &mut bool,
+) -> Option<UiSfxKind> {
     match cmd {
         SfxCmd::SetEnabled(enabled) => {
             *worker_enabled = enabled;
             None
         }
-        SfxCmd::Play(kind) => worker_enabled.then_some(kind),
+        SfxCmd::SetSuspended(suspended) => {
+            *worker_suspended = suspended;
+            None
+        }
+        SfxCmd::Play(kind) => (*worker_enabled && !*worker_suspended).then_some(kind),
     }
 }
 
+/// Abstract audio stream backend allowing deterministic testing of lazy-open,
+/// FIFO drain, and idle auto-suspend behavior without a physical sound server.
+trait SfxAudioBackend {
+    /// Returns `true` when an underlying audio output stream is currently open.
+    fn is_open(&self) -> bool;
+    /// Opens the stream lazily if needed and plays `samples` for `kind`.
+    fn play_clip(&mut self, kind: UiSfxKind, samples: Arc<Vec<f32>>);
+    /// Returns `true` while any previously started clip is still actively playing.
+    fn has_active_playback(&mut self) -> bool;
+    /// Releases active sinks and closes the underlying audio output stream.
+    fn close_stream(&mut self);
+}
+
+struct RodioBackend {
+    stream: Option<(OutputStream, OutputStreamHandle)>,
+    active_sinks: Vec<Sink>,
+}
+
+impl RodioBackend {
+    fn new() -> Self {
+        Self {
+            stream: None,
+            active_sinks: Vec::new(),
+        }
+    }
+}
+
+impl SfxAudioBackend for RodioBackend {
+    fn is_open(&self) -> bool {
+        self.stream.is_some()
+    }
+
+    fn play_clip(&mut self, _kind: UiSfxKind, samples: Arc<Vec<f32>>) {
+        self.active_sinks.retain(|sink| !sink.empty());
+        if self.stream.is_none() {
+            match OutputStream::try_default() {
+                Ok(pair) => self.stream = Some(pair),
+                Err(_) => return,
+            }
+        }
+        if let Some((_, ref stream_handle)) = self.stream
+            && let Ok(sink) = Sink::try_new(stream_handle)
+        {
+            let buf = SamplesBuffer::new(2, SAMPLE_RATE, (*samples).clone());
+            sink.append(buf);
+            self.active_sinks.push(sink);
+        }
+    }
+
+    fn has_active_playback(&mut self) -> bool {
+        self.active_sinks.retain(|sink| !sink.empty());
+        !self.active_sinks.is_empty()
+    }
+
+    fn close_stream(&mut self) {
+        self.active_sinks.clear();
+        self.stream = None;
+    }
+}
+
+/// Lazily synthesized PCM clip cache owned by the SFX worker thread.
+struct ClipBank {
+    move_clips: [Option<Arc<Vec<f32>>>; 3],
+    focus_clips: [Option<Arc<Vec<f32>>>; 3],
+    move_idx: usize,
+    focus_idx: usize,
+    singles: [Option<Arc<Vec<f32>>>; UiSfxKind::COUNT],
+}
+
+impl ClipBank {
+    fn new() -> Self {
+        Self {
+            move_clips: [None, None, None],
+            focus_clips: [None, None, None],
+            move_idx: 0,
+            focus_idx: 0,
+            singles: [const { None }; UiSfxKind::COUNT],
+        }
+    }
+
+    fn get_or_synth(&mut self, kind: UiSfxKind) -> Arc<Vec<f32>> {
+        match kind {
+            UiSfxKind::Move => {
+                let idx = self.move_idx % self.move_clips.len();
+                self.move_idx = self.move_idx.wrapping_add(1);
+                if let Some(ref clip) = self.move_clips[idx] {
+                    return Arc::clone(clip);
+                }
+                let clip = Arc::new(synthesize_clip(UiSfxKind::Move, idx));
+                self.move_clips[idx] = Some(Arc::clone(&clip));
+                clip
+            }
+            UiSfxKind::Focus => {
+                let idx = self.focus_idx % self.focus_clips.len();
+                self.focus_idx = self.focus_idx.wrapping_add(1);
+                if let Some(ref clip) = self.focus_clips[idx] {
+                    return Arc::clone(clip);
+                }
+                let clip = Arc::new(synthesize_clip(UiSfxKind::Focus, idx));
+                self.focus_clips[idx] = Some(Arc::clone(&clip));
+                clip
+            }
+            other => {
+                let idx = other.index();
+                if let Some(ref clip) = self.singles[idx] {
+                    return Arc::clone(clip);
+                }
+                let clip = Arc::new(synthesize_clip(other, 0));
+                self.singles[idx] = Some(Arc::clone(&clip));
+                clip
+            }
+        }
+    }
+}
+
+/// Runs the SFX worker state machine: blocks with zero wakeups while the stream
+/// is closed, drains any active FIFO clip before closing on disable/suspend,
+/// cancels teardown if re-enabled/resumed during drain, and closes after
+/// `idle_timeout` once playback finishes.
+fn run_worker_loop<B: SfxAudioBackend>(
+    rx: mpsc::Receiver<SfxCmd>,
+    initial_enabled: bool,
+    idle_timeout: Duration,
+    drain_poll: Duration,
+    max_drain: Duration,
+    backend: &mut B,
+) {
+    let mut clips = ClipBank::new();
+    let mut worker_enabled = initial_enabled;
+    let mut worker_suspended = false;
+    let mut idle_deadline: Option<Instant> = None;
+    let mut drain_deadline: Option<Instant> = None;
+
+    loop {
+        let should_allow = worker_enabled && !worker_suspended;
+
+        let next_cmd = if !backend.is_open() {
+            idle_deadline = None;
+            drain_deadline = None;
+            match rx.recv() {
+                Ok(cmd) => Some(cmd),
+                Err(_) => break,
+            }
+        } else if !should_allow {
+            idle_deadline = None;
+            let now = Instant::now();
+            let active = backend.has_active_playback();
+            let deadline = *drain_deadline.get_or_insert(now + max_drain);
+            if !active || now >= deadline {
+                backend.close_stream();
+                drain_deadline = None;
+                continue;
+            }
+            let wait = deadline.saturating_duration_since(now).min(drain_poll);
+            match rx.recv_timeout(wait) {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            drain_deadline = None;
+            if backend.has_active_playback() {
+                idle_deadline = None;
+                match rx.recv_timeout(drain_poll) {
+                    Ok(cmd) => Some(cmd),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                let now = Instant::now();
+                let deadline = *idle_deadline.get_or_insert(now + idle_timeout);
+                if now >= deadline {
+                    backend.close_stream();
+                    idle_deadline = None;
+                    continue;
+                }
+                let wait = deadline.saturating_duration_since(now);
+                match rx.recv_timeout(wait) {
+                    Ok(cmd) => Some(cmd),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        backend.close_stream();
+                        idle_deadline = None;
+                        None
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        };
+
+        if let Some(cmd) = next_cmd
+            && let Some(kind) =
+                apply_worker_cmd_with_suspend(cmd, &mut worker_enabled, &mut worker_suspended)
+        {
+            idle_deadline = None;
+            let clip = clips.get_or_synth(kind);
+            backend.play_clip(kind, clip);
+        }
+    }
+}
+
+/// Thread-safe UI sound effects engine backed by a lazy, auto-suspending audio worker.
 pub struct UiSfxEngine {
     enabled: Arc<AtomicBool>,
+    suspended: Arc<AtomicBool>,
     dedup: Mutex<DedupState>,
     tx: Option<SyncSender<SfxCmd>>,
 }
 
 impl UiSfxEngine {
+    /// Creates a new engine that lazily synthesizes clips and opens the audio stream
+    /// only when enabled, unsuspended, and actually playing a cue.
     pub fn new(enabled: bool) -> Self {
         let enabled_flag = Arc::new(AtomicBool::new(enabled));
+        let suspended_flag = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::sync_channel::<SfxCmd>(64);
 
         let _ = std::thread::Builder::new()
             .name("dolphin-ui-sfx".to_string())
             .spawn(move || {
-                // Pre-render all 12 clips once off the main thread.
-                let move_clips = [
-                    Arc::new(synthesize_clip(UiSfxKind::Move, 0)),
-                    Arc::new(synthesize_clip(UiSfxKind::Move, 1)),
-                    Arc::new(synthesize_clip(UiSfxKind::Move, 2)),
-                ];
-                let focus_clips = [
-                    Arc::new(synthesize_clip(UiSfxKind::Focus, 0)),
-                    Arc::new(synthesize_clip(UiSfxKind::Focus, 1)),
-                    Arc::new(synthesize_clip(UiSfxKind::Focus, 2)),
-                ];
-                let confirm_clip = Arc::new(synthesize_clip(UiSfxKind::Confirm, 0));
-                let back_clip = Arc::new(synthesize_clip(UiSfxKind::Back, 0));
-                let play_clip = Arc::new(synthesize_clip(UiSfxKind::Play, 0));
-                let toggle_on_clip = Arc::new(synthesize_clip(UiSfxKind::ToggleOn, 0));
-                let toggle_off_clip = Arc::new(synthesize_clip(UiSfxKind::ToggleOff, 0));
-                let menu_open_clip = Arc::new(synthesize_clip(UiSfxKind::MenuOpen, 0));
-
-                let Ok((_stream, stream_handle)) = OutputStream::try_default() else {
-                    // No audio output device available; drain silently.
-                    while rx.recv().is_ok() {}
-                    return;
-                };
-
-                let mut worker_enabled = enabled;
-                let mut move_idx = 0usize;
-                let mut focus_idx = 0usize;
-                while let Ok(cmd) = rx.recv() {
-                    let Some(kind) = apply_worker_cmd(cmd, &mut worker_enabled) else {
-                        continue;
-                    };
-                    let clip = match kind {
-                        UiSfxKind::Move => {
-                            let c = Arc::clone(&move_clips[move_idx % move_clips.len()]);
-                            move_idx = move_idx.wrapping_add(1);
-                            c
-                        }
-                        UiSfxKind::Focus => {
-                            let c = Arc::clone(&focus_clips[focus_idx % focus_clips.len()]);
-                            focus_idx = focus_idx.wrapping_add(1);
-                            c
-                        }
-                        UiSfxKind::Confirm => Arc::clone(&confirm_clip),
-                        UiSfxKind::Back => Arc::clone(&back_clip),
-                        UiSfxKind::Play => Arc::clone(&play_clip),
-                        UiSfxKind::ToggleOn => Arc::clone(&toggle_on_clip),
-                        UiSfxKind::ToggleOff => Arc::clone(&toggle_off_clip),
-                        UiSfxKind::MenuOpen => Arc::clone(&menu_open_clip),
-                    };
-
-                    if let Ok(sink) = Sink::try_new(&stream_handle) {
-                        let buf = SamplesBuffer::new(2, SAMPLE_RATE, (*clip).clone());
-                        sink.append(buf);
-                        sink.detach();
-                    }
-                }
+                let mut backend = RodioBackend::new();
+                run_worker_loop(
+                    rx,
+                    enabled,
+                    IDLE_SUSPEND_TIMEOUT,
+                    DRAIN_POLL_INTERVAL,
+                    MAX_DRAIN_WAIT,
+                    &mut backend,
+                );
             });
 
         Self {
             enabled: enabled_flag,
+            suspended: suspended_flag,
             dedup: Mutex::new(DedupState::new()),
             tx: Some(tx),
         }
     }
 
+    /// Creates a no-op engine that tracks enabled/suspended flags without spawning a thread.
     pub fn noop() -> Self {
         Self {
             enabled: Arc::new(AtomicBool::new(false)),
+            suspended: Arc::new(AtomicBool::new(false)),
             dedup: Mutex::new(DedupState::new()),
             tx: None,
         }
     }
 
+    /// Enables or disables UI sound playback, draining any in-flight clip before closing the stream.
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Relaxed);
         if let Some(tx) = &self.tx {
@@ -196,12 +376,31 @@ impl UiSfxEngine {
         }
     }
 
+    /// Returns whether UI sound playback is enabled by user settings.
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
     }
 
+    /// Temporarily suspends or resumes audio output (e.g. while unfocused or a game is running),
+    /// draining any preceding launch chime before releasing the audio stream.
+    pub fn set_suspended(&self, suspended: bool) {
+        let prev = self.suspended.swap(suspended, Ordering::AcqRel);
+        if prev == suspended {
+            return;
+        }
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(SfxCmd::SetSuspended(suspended));
+        }
+    }
+
+    /// Returns whether audio output is currently suspended for low-power mode.
+    pub fn is_suspended(&self) -> bool {
+        self.suspended.load(Ordering::Acquire)
+    }
+
+    /// Queues playback of `kind` if enabled, unsuspended, and outside the dedup window.
     pub fn play(&self, kind: UiSfxKind) {
-        if !self.is_enabled() {
+        if !self.is_enabled() || self.is_suspended() {
             return;
         }
         let allowed = match self.dedup.lock() {
@@ -432,5 +631,218 @@ mod tests {
             hash, 5_932_982_844_506_474_736,
             "synthesized clips changed relative to pre-OnceLock baseline"
         );
+    }
+
+    struct FakeAudioBackend {
+        is_open: bool,
+        open_count: usize,
+        close_count: usize,
+        close_count_shared: Arc<std::sync::atomic::AtomicUsize>,
+        played: Vec<UiSfxKind>,
+        active_polls_remaining: Arc<std::sync::atomic::AtomicUsize>,
+        played_notify: Option<mpsc::Sender<UiSfxKind>>,
+    }
+
+    impl FakeAudioBackend {
+        fn new(active_polls_remaining: Arc<std::sync::atomic::AtomicUsize>) -> Self {
+            Self {
+                is_open: false,
+                open_count: 0,
+                close_count: 0,
+                close_count_shared: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                played: Vec::new(),
+                active_polls_remaining,
+                played_notify: None,
+            }
+        }
+    }
+
+    impl SfxAudioBackend for FakeAudioBackend {
+        fn is_open(&self) -> bool {
+            self.is_open
+        }
+
+        fn play_clip(&mut self, kind: UiSfxKind, _samples: Arc<Vec<f32>>) {
+            if !self.is_open {
+                self.is_open = true;
+                self.open_count += 1;
+            }
+            self.played.push(kind);
+            if let Some(ref tx) = self.played_notify {
+                let _ = tx.send(kind);
+            }
+        }
+
+        fn has_active_playback(&mut self) -> bool {
+            let rem = self.active_polls_remaining.load(Ordering::Acquire);
+            if rem > 0 {
+                self.active_polls_remaining.store(rem - 1, Ordering::Release);
+                true
+            } else {
+                false
+            }
+        }
+
+        fn close_stream(&mut self) {
+            if self.is_open {
+                self.is_open = false;
+                self.close_count += 1;
+                self.close_count_shared.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
+
+    #[test]
+    fn worker_never_opens_stream_when_started_disabled() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(SfxCmd::Play(UiSfxKind::Move)).unwrap();
+        drop(tx);
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut backend = FakeAudioBackend::new(active);
+        run_worker_loop(
+            rx,
+            false,
+            Duration::from_millis(60),
+            Duration::from_millis(10),
+            Duration::from_millis(200),
+            &mut backend,
+        );
+        assert_eq!(backend.open_count, 0);
+        assert!(!backend.is_open);
+        assert!(backend.played.is_empty());
+    }
+
+    #[test]
+    fn worker_suspends_stream_after_idle_timeout_and_reopens_on_next_play() {
+        let (tx, rx) = mpsc::channel();
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let closes_shared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let closes_worker = Arc::clone(&closes_shared);
+        let (played_tx, played_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut backend = FakeAudioBackend::new(active);
+            backend.close_count_shared = closes_worker;
+            backend.played_notify = Some(played_tx);
+            run_worker_loop(
+                rx,
+                true,
+                Duration::from_millis(60),
+                Duration::from_millis(10),
+                Duration::from_millis(200),
+                &mut backend,
+            );
+            done_tx
+                .send((backend.open_count, backend.close_count, backend.is_open, backend.played))
+                .unwrap();
+        });
+
+        tx.send(SfxCmd::Play(UiSfxKind::Move)).unwrap();
+        assert_eq!(played_rx.recv_timeout(Duration::from_secs(2)).unwrap(), UiSfxKind::Move);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while closes_shared.load(Ordering::Acquire) < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(closes_shared.load(Ordering::Acquire), 1, "expected idle close");
+
+        tx.send(SfxCmd::Play(UiSfxKind::Confirm)).unwrap();
+        assert_eq!(played_rx.recv_timeout(Duration::from_secs(2)).unwrap(), UiSfxKind::Confirm);
+        drop(tx);
+        worker.join().unwrap();
+
+        let (opens, closes, is_open, played) = done_rx.recv().unwrap();
+        assert_eq!(opens, 2, "stream should suspend on idle and reopen on next play");
+        assert_eq!(closes, 1, "stream should close once after idle timeout");
+        assert!(is_open, "stream should be open after second play until timeout");
+        assert_eq!(played, vec![UiSfxKind::Move, UiSfxKind::Confirm]);
+    }
+
+    #[test]
+    fn worker_drains_preceding_clip_before_closing_on_disable_or_suspend() {
+        for cmd in [SfxCmd::SetEnabled(false), SfxCmd::SetSuspended(true)] {
+            let (tx, rx) = mpsc::channel();
+            let active = Arc::new(std::sync::atomic::AtomicUsize::new(2));
+            let active_for_assert = Arc::clone(&active);
+            let closes_shared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let closes_worker = Arc::clone(&closes_shared);
+            let worker = std::thread::spawn(move || {
+                let mut backend = FakeAudioBackend::new(active);
+                backend.close_count_shared = closes_worker;
+                run_worker_loop(
+                    rx,
+                    true,
+                    Duration::from_secs(5),
+                    Duration::from_millis(15),
+                    Duration::from_millis(300),
+                    &mut backend,
+                );
+                (backend.open_count, backend.close_count, backend.is_open, backend.played)
+            });
+
+            tx.send(SfxCmd::Play(if matches!(cmd, SfxCmd::SetEnabled(false)) {
+                UiSfxKind::ToggleOff
+            } else {
+                UiSfxKind::Play
+            }))
+            .unwrap();
+            tx.send(cmd).unwrap();
+            tx.send(SfxCmd::Play(UiSfxKind::Confirm)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while closes_shared.load(Ordering::Acquire) < 1 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(tx);
+            let (opens, closes, is_open, played) = worker.join().unwrap();
+            assert_eq!(active_for_assert.load(Ordering::Acquire), 0, "must drain active playback");
+            assert_eq!(opens, 1);
+            assert_eq!(closes, 1);
+            assert!(!is_open);
+            assert_eq!(played.len(), 1, "subsequent Play after disable/suspend must be dropped");
+        }
+    }
+
+    #[test]
+    fn worker_cancels_pending_teardown_if_resumed_during_drain() {
+        let (tx, rx) = mpsc::channel();
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(8));
+        let (played_tx, played_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut backend = FakeAudioBackend::new(active);
+            backend.played_notify = Some(played_tx);
+            run_worker_loop(
+                rx,
+                true,
+                Duration::from_secs(5),
+                Duration::from_millis(20),
+                Duration::from_millis(500),
+                &mut backend,
+            );
+            (backend.open_count, backend.close_count, backend.is_open, backend.played)
+        });
+
+        tx.send(SfxCmd::Play(UiSfxKind::Play)).unwrap();
+        assert_eq!(played_rx.recv_timeout(Duration::from_secs(5)).unwrap(), UiSfxKind::Play);
+        tx.send(SfxCmd::SetSuspended(true)).unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        tx.send(SfxCmd::SetSuspended(false)).unwrap();
+        tx.send(SfxCmd::Play(UiSfxKind::Focus)).unwrap();
+        assert_eq!(played_rx.recv_timeout(Duration::from_secs(5)).unwrap(), UiSfxKind::Focus);
+        drop(tx);
+
+        let (opens, closes, is_open, played) = worker.join().unwrap();
+        assert_eq!(opens, 1, "resume during drain must keep existing stream open");
+        assert_eq!(closes, 0, "resume during drain must cancel pending close");
+        assert!(is_open);
+        assert_eq!(played, vec![UiSfxKind::Play, UiSfxKind::Focus]);
+    }
+
+    #[test]
+    fn noop_engine_toggles_suspended_state_safely() {
+        let engine = UiSfxEngine::noop();
+        assert!(!engine.is_suspended());
+        engine.set_suspended(true);
+        assert!(engine.is_suspended());
+        engine.set_suspended(false);
+        assert!(!engine.is_suspended());
     }
 }
