@@ -52,38 +52,34 @@ fn vertical_overlap(a: FocusRect, b: FocusRect) -> f32 {
     (a.bottom().min(b.bottom()) - a.y.max(b.y)).max(0.0)
 }
 
+/// Returns the primary vertical edge gap for an eligible candidate in `dir`.
+///
+/// Enforces strict same-row overlap exclusion so horizontal siblings are never treated as
+/// vertical targets.
+fn vertical_primary_gap(cur: FocusRect, cand: FocusRect, dir: FocusDirection) -> Option<f32> {
+    let min_h = cur.h.min(cand.h);
+    if min_h > 0.0 && vertical_overlap(cur, cand) > min_h * SAME_ROW_OVERLAP_RATIO {
+        return None;
+    }
+    match dir {
+        FocusDirection::Up if cand.center_y() < cur.center_y() - AXIS_EPSILON_PX => {
+            Some((cur.y - cand.bottom()).max(0.0))
+        }
+        FocusDirection::Down if cand.center_y() > cur.center_y() + AXIS_EPSILON_PX => {
+            Some((cand.y - cur.bottom()).max(0.0))
+        }
+        _ => None,
+    }
+}
+
 fn score_vertical(
     cur: FocusRect,
     cand: FocusRect,
     dir: FocusDirection,
     sticky_x: Option<f32>,
 ) -> Option<f32> {
-    let min_h = cur.h.min(cand.h);
-    if min_h > 0.0 && vertical_overlap(cur, cand) > min_h * SAME_ROW_OVERLAP_RATIO {
-        return None;
-    }
-
-    let (primary_gap, center_dist) = match dir {
-        FocusDirection::Up => {
-            if cand.center_y() >= cur.center_y() - AXIS_EPSILON_PX {
-                return None;
-            }
-            (
-                (cur.y - cand.bottom()).max(0.0),
-                cur.center_y() - cand.center_y(),
-            )
-        }
-        FocusDirection::Down => {
-            if cand.center_y() <= cur.center_y() + AXIS_EPSILON_PX {
-                return None;
-            }
-            (
-                (cand.y - cur.bottom()).max(0.0),
-                cand.center_y() - cur.center_y(),
-            )
-        }
-        FocusDirection::Left | FocusDirection::Right => return None,
-    };
+    let primary_gap = vertical_primary_gap(cur, cand, dir)?;
+    let center_dist = (cand.center_y() - cur.center_y()).abs();
 
     let (anchor_start, anchor_end, anchor_center) = match sticky_x {
         Some(x) => (x, x, x),
@@ -219,9 +215,24 @@ pub fn resolve_spatial_move(
     let same_group = |n: &&SolverNode| n.id != cur_node.id && n.group_id == cur_node.group_id;
     let found_same = match dir {
         FocusDirection::Up | FocusDirection::Down => {
-            pick_best(nodes.iter().filter(same_group), |cand| {
-                score_vertical(cur_node.rect, cand.rect, dir, sticky_x)
-            })
+            // Match spillover's nearest-row-band-first policy so sticky_x breaks ties within the
+            // closest row instead of letting ortho penalties skip past intervening rows.
+            let min_primary = nodes
+                .iter()
+                .filter(same_group)
+                .filter_map(|cand| vertical_primary_gap(cur_node.rect, cand.rect, dir))
+                .fold(f32::INFINITY, f32::min);
+            if min_primary.is_finite() {
+                pick_best(
+                    nodes.iter().filter(same_group).filter(|cand| {
+                        vertical_primary_gap(cur_node.rect, cand.rect, dir)
+                            .is_some_and(|gap| ((gap - min_primary) / SPILLOVER_BAND_PX).floor() == 0.0)
+                    }),
+                    |cand| score_vertical(cur_node.rect, cand.rect, dir, sticky_x),
+                )
+            } else {
+                None
+            }
         }
         FocusDirection::Left | FocusDirection::Right => {
             pick_best(nodes.iter().filter(same_group), |cand| {
@@ -665,6 +676,55 @@ mod tests {
             SolverResult::Moved {
                 target: FocusNodeId::from("row1_right_toggle"),
                 crossed_group: true,
+            }
+        );
+    }
+
+    #[test]
+    fn vertical_moves_pick_nearest_row_band_before_sticky_x() {
+        let nodes = vec![
+            node("classic", Some("content"), FocusRect::new(290.0, 120.0, 290.0, 48.0)),
+            node("gamepad", Some("content"), FocusRect::new(590.0, 120.0, 290.0, 48.0)),
+            node("language", Some("content"), FocusRect::new(660.0, 195.0, 220.0, 36.0)),
+            node("font_slider", Some("content"), FocusRect::new(620.0, 300.0, 180.0, 32.0)),
+            node("nav_toggle", Some("content"), FocusRect::new(540.0, 410.0, 40.0, 24.0)),
+            node("logo_toggle", Some("content"), FocusRect::new(830.0, 410.0, 40.0, 24.0)),
+            node("system_tray", Some("content"), FocusRect::new(650.0, 480.0, 90.0, 32.0)),
+            node("sgdb_input", Some("content"), FocusRect::new(290.0, 560.0, 590.0, 36.0)),
+        ];
+        let empty_spill = HashMap::new();
+        let empty_last = HashMap::new();
+
+        // Classic Mode -> Down must land on Language (next row band), never skip to SteamGridDB.
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("classic"),
+                &nodes,
+                &empty_spill,
+                &empty_last,
+                Some(nodes[0].rect.center_x()),
+                FocusDirection::Down,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("language"),
+                crossed_group: false,
+            }
+        );
+
+        // System Tray -> Up must land on the bottom toggle row (nav_toggle closer to 695 than logo_toggle),
+        // never skip straight to Font Size.
+        assert_eq!(
+            resolve_spatial_move(
+                &FocusNodeId::from("system_tray"),
+                &nodes,
+                &empty_spill,
+                &empty_last,
+                Some(nodes[6].rect.center_x()),
+                FocusDirection::Up,
+            ),
+            SolverResult::Moved {
+                target: FocusNodeId::from("nav_toggle"),
+                crossed_group: false,
             }
         );
     }
