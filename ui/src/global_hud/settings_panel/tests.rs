@@ -2998,3 +2998,236 @@ fn updates_prefs_card_does_not_collapse_in_short_viewport() {
             .detach();
         });
 }
+
+#[test]
+fn xxmi_progress_label_and_ratio_formats_download_unknown_and_extract() {
+    use crate::global_hud::settings_panel::xxmi::xxmi_operation_progress;
+    use dolphin_domain::XxmiOperationState;
+    use dolphin_i18n::AppLocale;
+
+    let dl = xxmi_operation_progress(
+        XxmiOperationState::Downloading {
+            bytes_downloaded: 1_200_000,
+            total_bytes: 2_400_000,
+            speed_bps: 3_100_000,
+        },
+        AppLocale::EnUs,
+    )
+    .expect("downloading progress");
+    assert!((dl.1 - 0.5).abs() < 1e-4, "expected 0.5, got {}", dl.1);
+    assert!(dl.0.contains("50"), "expected 50% in {:?}", dl.0);
+    assert!(!dl.0.contains("NaN"));
+
+    let dl_unknown = xxmi_operation_progress(
+        XxmiOperationState::Downloading {
+            bytes_downloaded: 1_200_000,
+            total_bytes: 0,
+            speed_bps: 500_000,
+        },
+        AppLocale::EnUs,
+    )
+    .expect("unknown-total downloading progress");
+    assert_eq!(dl_unknown.1, 0.0);
+    assert!(!dl_unknown.0.contains("/ 0.0"), "unexpected {:?}", dl_unknown.0);
+    assert!(!dl_unknown.0.contains("NaN"));
+
+    let ex = xxmi_operation_progress(
+        XxmiOperationState::Extracting {
+            bytes_done: 72,
+            total_bytes: 100,
+        },
+        AppLocale::EnUs,
+    )
+    .expect("extracting progress");
+    assert!((ex.1 - 0.72).abs() < 1e-4, "expected 0.72, got {}", ex.1);
+    assert!(ex.0.contains("Extracting...") && ex.0.contains("(72%)"), "got {:?}", ex.0);
+
+    let ex_unknown = xxmi_operation_progress(
+        XxmiOperationState::Extracting {
+            bytes_done: 10,
+            total_bytes: 0,
+        },
+        AppLocale::EnUs,
+    )
+    .expect("unknown-total extracting progress");
+    assert_eq!(ex_unknown.1, 0.0);
+    assert_eq!(ex_unknown.0, "Extracting...");
+
+    assert_eq!(
+        xxmi_operation_progress(XxmiOperationState::Idle, AppLocale::EnUs),
+        None
+    );
+}
+
+#[test]
+fn xxmi_renders_size_badges_and_inline_progress_bars() {
+    use dolphin_components::focus::{FocusEngine, FocusScopeId, init_focus_engine};
+    use dolphin_components::init_design_system;
+    use dolphin_domain::{NrmmState, XxmiOperationState, XxmiOverview, XxmiPackageId, XxmiPackageState};
+    use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    fn make_pkg(
+        id: XxmiPackageId,
+        installed: bool,
+        size: Option<u64>,
+        operation: XxmiOperationState,
+    ) -> XxmiPackageState {
+        let busy = operation != XxmiOperationState::Idle;
+        XxmiPackageState {
+            id,
+            game_id: id.game_id().map(ToString::to_string),
+            display_name: id.display_name().to_string(),
+            short_code: id.short_code().to_string(),
+            repo: id.repo().to_string(),
+            installed,
+            installed_version: installed.then(|| "1.0.0".to_string()),
+            latest_version: Some("1.0.0".to_string()),
+            latest_download_size_bytes: size,
+            update_available: false,
+            enabled: false,
+            busy,
+            operation,
+            error: None,
+            has_existing_user_data: false,
+        }
+    }
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (window, _panel, session) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::default();
+                        s.0.xxmi = XxmiOverview {
+                            enabled: true,
+                            packages: vec![
+                                make_pkg(XxmiPackageId::Libs, true, Some(2_400_000), XxmiOperationState::Idle),
+                                make_pkg(XxmiPackageId::Gimi, true, Some(2_400_000), XxmiOperationState::Idle),
+                                make_pkg(XxmiPackageId::Srmi, true, Some(3_100_000), XxmiOperationState::Idle),
+                                make_pkg(XxmiPackageId::Zzmi, true, Some(1_800_000), XxmiOperationState::Idle),
+                            ],
+                            nrmm: NrmmState {
+                                installed: true,
+                                installed_version: Some("3.3.2".to_string()),
+                                latest_version: Some("3.3.2".to_string()),
+                                latest_download_size_bytes: Some(24_000_000),
+                                update_available: false,
+                                auto_launch: false,
+                                busy: false,
+                                operation: XxmiOperationState::Idle,
+                                error: None,
+                            },
+                            checking_updates: false,
+                            last_checked_at: None,
+                        };
+                        s
+                    });
+                    let s = DesignTokens::default().scale;
+                    let panel_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let panel_w = std::rc::Rc::clone(&panel_slot);
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1100.0), s.pixels(1200.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                let ent = cx.new(|cx| {
+                                    let mut panel =
+                                        SettingsPanel::new(backend, library, session.clone(), cx);
+                                    panel.select_category(SettingsCategory::Xxmi, cx);
+                                    panel
+                                });
+                                *panel_w.borrow_mut() = Some(ent.clone());
+                                ent
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    let panel = panel_slot.borrow().clone().unwrap();
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw idle");
+                    (window, panel, session)
+                });
+
+                let scope = FocusScopeId::from("settings_panel");
+                let node_y = |cx: &App, id: &str| {
+                    let nodes = cx.global::<FocusEngine>().scope_nodes(&scope);
+                    nodes
+                        .iter()
+                        .find(|n| n.id.as_str() == id)
+                        .unwrap_or_else(|| {
+                            let present: Vec<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+                            panic!("missing node {id}; present={present:?}")
+                        })
+                        .rect
+                        .y
+                };
+
+                let (idle_core_dy, idle_gimi_dy, idle_srmi_dy) = cx.update(|cx| {
+                    let libs_y = node_y(cx, "gp_set_toggle_xxmi_master");
+                    let nrmm_y = node_y(cx, "gp_set_nrmm_launch_btn");
+                    let gimi_y = node_y(cx, "gp_set_xxmi_mods_btn_GIMI");
+                    let srmi_y = node_y(cx, "gp_set_xxmi_mods_btn_SRMI");
+                    let zzmi_y = node_y(cx, "gp_set_xxmi_mods_btn_ZZMI");
+                    (nrmm_y - libs_y, srmi_y - gimi_y, zzmi_y - srmi_y)
+                });
+
+                cx.update(|cx| {
+                    session.update(cx, |s, cx| {
+                        s.0.xxmi.packages[1].busy = true;
+                        s.0.xxmi.packages[1].operation = XxmiOperationState::Downloading {
+                            bytes_downloaded: 1_200_000,
+                            total_bytes: 2_400_000,
+                            speed_bps: 3_100_000,
+                        };
+                        s.0.xxmi.packages[2].busy = true;
+                        s.0.xxmi.packages[2].operation = XxmiOperationState::Extracting {
+                            bytes_done: 72,
+                            total_bytes: 100,
+                        };
+                        cx.notify();
+                    });
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw active");
+                    let libs_y = node_y(cx, "gp_set_toggle_xxmi_master");
+                    let nrmm_y = node_y(cx, "gp_set_nrmm_launch_btn");
+                    let gimi_y = node_y(cx, "gp_set_xxmi_mods_btn_GIMI");
+                    let srmi_y = node_y(cx, "gp_set_xxmi_mods_btn_SRMI");
+                    let zzmi_y = node_y(cx, "gp_set_xxmi_mods_btn_ZZMI");
+
+                    assert!(
+                        ((nrmm_y - libs_y) - idle_core_dy).abs() < 1.0,
+                        "idle Libs row must not render progress strip"
+                    );
+                    assert!(
+                        (srmi_y - gimi_y) > idle_gimi_dy + 12.0,
+                        "GIMI downloading progress strip must expand beneath GIMI row: before={idle_gimi_dy}, after={}",
+                        srmi_y - gimi_y
+                    );
+                    assert!(
+                        (zzmi_y - srmi_y) > idle_srmi_dy + 12.0,
+                        "SRMI extracting progress strip must expand beneath SRMI row: before={idle_srmi_dy}, after={}",
+                        zzmi_y - srmi_y
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}

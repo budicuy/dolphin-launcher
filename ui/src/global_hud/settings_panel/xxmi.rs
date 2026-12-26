@@ -2,7 +2,90 @@
 
 use super::*;
 
+/// Formats the live progress label and fill ratio for an XXMI download or ZIP extraction phase.
+///
+/// Reuses existing `settings.runtime_progress_mb`, `settings.runtime_progress_mb_only`, and
+/// `common.extracting_ellipsis` translations without adding new i18n keys.
+pub(super) fn xxmi_operation_progress(
+    op: dolphin_domain::XxmiOperationState,
+    locale: AppLocale,
+) -> Option<(String, f32)> {
+    match op {
+        dolphin_domain::XxmiOperationState::Idle => None,
+        dolphin_domain::XxmiOperationState::Downloading {
+            bytes_downloaded,
+            total_bytes,
+            speed_bps,
+        } => {
+            let ratio = if total_bytes > 0 {
+                (bytes_downloaded as f64 / total_bytes as f64).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            let pct_s = ((ratio * 100.0).round() as u8).to_string();
+            let mb_done_s = format!("{:.1}", bytes_downloaded as f64 / (1024.0 * 1024.0));
+            let mb_total_s = format!("{:.1}", total_bytes as f64 / (1024.0 * 1024.0));
+            let mb_speed_s = format!("{:.1}", speed_bps as f64 / (1024.0 * 1024.0));
+            let label = if total_bytes > 0 {
+                dolphin_i18n::tf(
+                    locale,
+                    "settings.runtime_progress_mb",
+                    &[
+                        ("pct", &pct_s),
+                        ("mb_done", &mb_done_s),
+                        ("mb_total", &mb_total_s),
+                        ("mb_speed", &mb_speed_s),
+                    ],
+                )
+            } else {
+                dolphin_i18n::tf(
+                    locale,
+                    "settings.runtime_progress_mb_only",
+                    &[("mb_done", &mb_done_s), ("mb_speed", &mb_speed_s)],
+                )
+            };
+            Some((label, ratio))
+        }
+        dolphin_domain::XxmiOperationState::Extracting {
+            bytes_done,
+            total_bytes,
+        } => {
+            let (ratio, pct) =
+                crate::global_hud::local_game_settings::extract_progress_ratio_and_pct(
+                    bytes_done,
+                    total_bytes,
+                );
+            let base = dolphin_i18n::tr(locale, "common.extracting_ellipsis");
+            let label = if total_bytes > 0 {
+                format!("{base} ({pct}%)")
+            } else {
+                base.to_string()
+            };
+            Some((label, ratio))
+        }
+    }
+}
+
 impl SettingsPanel {
+    /// Renders an inline download or extraction progress strip aligned with `SettingsRow` padding.
+    fn render_xxmi_progress_strip(
+        id: impl Into<ElementId>,
+        op: dolphin_domain::XxmiOperationState,
+        t: &DesignTokens,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let (label, ratio) = xxmi_operation_progress(op, cx.locale())?;
+        Some(
+            div()
+                .id(id)
+                .w_full()
+                .px(t.scale.space_md())
+                .pb(t.scale.space_sm())
+                .child(Self::render_progress_block(label, ratio, t))
+                .into_any_element(),
+        )
+    }
+
     /// Renders a compact status badge pill styled with semantic surface tokens.
     fn xxmi_status_badge(
         label: impl Into<SharedString>,
@@ -55,7 +138,18 @@ impl SettingsPanel {
         let libs_installed = libs.as_ref().is_some_and(|p| p.installed);
         let libs_update_available = libs.as_ref().is_some_and(|p| p.update_available);
         let libs_busy = libs.as_ref().is_some_and(|p| p.busy);
-        let libs_status = if libs_busy {
+        let libs_op = libs
+            .as_ref()
+            .map(|p| p.operation)
+            .unwrap_or(dolphin_domain::XxmiOperationState::Idle);
+        let libs_extracting = matches!(
+            libs_op,
+            dolphin_domain::XxmiOperationState::Extracting { .. }
+        );
+        let libs_size = libs.as_ref().and_then(|p| p.latest_download_size_bytes);
+        let libs_status = if libs_extracting {
+            cx.tr("common.extracting_ellipsis").to_string()
+        } else if libs_busy {
             cx.tr("common.downloading_ellipsis").to_string()
         } else if libs_update_available {
             let latest = libs
@@ -107,7 +201,9 @@ impl SettingsPanel {
         );
 
         // 1. Core Runtime & Manager section.
-        let libs_primary_label = if libs_busy {
+        let libs_primary_label = if libs_extracting {
+            cx.tr("common.extracting_ellipsis")
+        } else if libs_busy {
             cx.tr("common.updating_ellipsis")
         } else if !libs_installed {
             cx.tr("common.install")
@@ -269,6 +365,9 @@ impl SettingsPanel {
                 t,
             ))
             .controls(nrmm_controls);
+        if let Some(size_badge) = render_download_size_badge(nrmm.latest_download_size_bytes, t) {
+            nrmm_row = nrmm_row.badge(size_badge);
+        }
         if let Some(err) = nrmm.error.as_deref() {
             nrmm_row = nrmm_row.subtitle_element(
                 div()
@@ -302,6 +401,25 @@ impl SettingsPanel {
             t.colors.text_muted
         };
 
+        let mut libs_row = SettingsRow::new(cx.tr("settings.xxmi_core_libs_title"))
+            .id(if !checking && !any_busy {
+                "gp_set_row_xxmi_check"
+            } else {
+                "gp_set_row_xxmi_check_busy"
+            })
+            .divider(true)
+            .badge(Self::xxmi_status_badge(
+                libs_status,
+                libs_badge_color,
+                t.colors.border_subtle,
+                t,
+            ))
+            .subtitle(cx.tr("settings.xxmi_core_libs_desc"))
+            .controls(libs_controls);
+        if let Some(size_badge) = render_download_size_badge(libs_size, t) {
+            libs_row = libs_row.badge(size_badge);
+        }
+
         let mut core_section = SettingsSection::new()
             .id("gp_set_section_xxmi_core")
             .child(
@@ -310,24 +428,18 @@ impl SettingsPanel {
                     .subtitle(cx.tr("settings.xxmi_enable_master_desc"))
                     .controls(self.xxmi_master_toggle.clone()),
             )
-            .child(
-                SettingsRow::new(cx.tr("settings.xxmi_core_libs_title"))
-                    .id(if !checking && !any_busy {
-                        "gp_set_row_xxmi_check"
-                    } else {
-                        "gp_set_row_xxmi_check_busy"
-                    })
-                    .divider(true)
-                    .badge(Self::xxmi_status_badge(
-                        libs_status,
-                        libs_badge_color,
-                        t.colors.border_subtle,
-                        t,
-                    ))
-                    .subtitle(cx.tr("settings.xxmi_core_libs_desc"))
-                    .controls(libs_controls),
-            )
-            .child(nrmm_row);
+            .child(libs_row);
+        if let Some(progress_el) =
+            Self::render_xxmi_progress_strip("gp_set_xxmi_progress_libs", libs_op, t, cx)
+        {
+            core_section = core_section.child(progress_el);
+        }
+        core_section = core_section.child(nrmm_row);
+        if let Some(progress_el) =
+            Self::render_xxmi_progress_strip("gp_set_xxmi_progress_nrmm", nrmm.operation, t, cx)
+        {
+            core_section = core_section.child(progress_el);
+        }
 
         let preserved_codes = overview.preserved_user_data_codes();
         if overview.can_delete_anything() {
@@ -464,6 +576,14 @@ impl SettingsPanel {
             let enabled = state.is_some_and(|p| p.enabled);
             let update_available = state.is_some_and(|p| p.update_available);
             let pkg_busy = state.is_some_and(|p| p.busy);
+            let pkg_op = state
+                .map(|p| p.operation)
+                .unwrap_or(dolphin_domain::XxmiOperationState::Idle);
+            let pkg_extracting = matches!(
+                pkg_op,
+                dolphin_domain::XxmiOperationState::Extracting { .. }
+            );
+            let pkg_size = state.and_then(|p| p.latest_download_size_bytes);
             let has_old_data = !installed && state.is_some_and(|p| p.has_existing_user_data);
             let err_msg = state.and_then(|p| p.error.clone());
 
@@ -472,7 +592,13 @@ impl SettingsPanel {
             let repo = pkg_id.repo();
             let game_id = pkg_id.game_id().unwrap_or_default().to_string();
 
-            let (status_text, status_color, status_border) = if pkg_busy {
+            let (status_text, status_color, status_border) = if pkg_extracting {
+                (
+                    cx.tr("common.extracting_ellipsis").to_string(),
+                    t.colors.accent_primary,
+                    t.colors.accent_primary,
+                )
+            } else if pkg_busy {
                 (
                     cx.tr("common.downloading_ellipsis").to_string(),
                     t.colors.text_secondary,
@@ -528,6 +654,9 @@ impl SettingsPanel {
                     status_border,
                     t,
                 ));
+            if let Some(size_badge) = render_download_size_badge(pkg_size, t) {
+                row = row.badge(size_badge);
+            }
 
             row = if let Some(err) = err_msg {
                 row.subtitle_element(
@@ -566,7 +695,9 @@ impl SettingsPanel {
                         dl_controls.children(self.xxmi_del_tooltips.get(&pkg_id).cloned());
                 }
                 dl_controls = dl_controls.child(
-                    Button::new(if pkg_busy {
+                    Button::new(if pkg_extracting {
+                        cx.tr("common.extracting_ellipsis")
+                    } else if pkg_busy {
                         cx.tr("common.downloading_ellipsis")
                     } else {
                         cx.tr("common.download")
@@ -613,7 +744,9 @@ impl SettingsPanel {
                 // Show Update only when an update exists or the package is actively updating.
                 if update_available || pkg_busy {
                     controls = controls.child(
-                        Button::new(if pkg_busy {
+                        Button::new(if pkg_extracting {
+                            cx.tr("common.extracting_ellipsis")
+                        } else if pkg_busy {
                             cx.tr("common.updating_ellipsis")
                         } else {
                             cx.tr("common.update")
@@ -674,6 +807,14 @@ impl SettingsPanel {
             }
 
             games_section = games_section.child(row);
+            if let Some(progress_el) = Self::render_xxmi_progress_strip(
+                SharedString::from(format!("gp_set_xxmi_progress_{code}")),
+                pkg_op,
+                t,
+                cx,
+            ) {
+                games_section = games_section.child(progress_el);
+            }
             if let Some(prompt) = inline_prompt {
                 games_section = games_section.child(prompt);
             }
