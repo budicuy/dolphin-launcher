@@ -64,6 +64,9 @@ pub fn resolve_game_rules_url() -> String {
 /// Fetches, validates, caches, and activates a remote rules bundle from `url` if the
 /// 30-minute TTL has expired or the cache file is missing.
 pub async fn sync_game_rules_from_url(inner: Arc<LinuxBackendInner>, url: &str) {
+    if !crate::ops::proton_ops::is_backend_idle(&inner) {
+        return;
+    }
     let cache_path = game_rules_cache_path(&inner.config.dirs.cache_dir);
     let has_cached_file = cache_path.is_file();
     let now_s = StartupSyncCache::now_epoch_secs();
@@ -437,5 +440,26 @@ mod tests {
         let now = StartupSyncCache::now_epoch_secs();
         assert!(backend.inner.read_sync_cache(|c| c.should_sync_game_rules(false, now)));
         assert!(backend.inner.read_sync_cache(|c| c.should_sync_game_rules(true, now)));
+    }
+
+    #[tokio::test]
+    async fn game_rules_sync_skips_network_when_not_idle() {
+        let (_tmp, backend) = make_temp_backend();
+        let (url, _, hits) = spawn_mock_http_server(
+            "200 OK",
+            Some("\"v1\""),
+            br#"{"schema_version":1,"games":{}}"#.to_vec(),
+        )
+        .await;
+        backend
+            .inner
+            .set_install_running_state("game-1", dolphin_domain::RunningState::Running);
+
+        sync_game_rules_from_url(Arc::clone(&backend.inner), &url).await;
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "game rules sync must not hit network while a game is running"
+        );
     }
 }

@@ -289,6 +289,8 @@ impl LinuxBackend {
                 ops::local_runtime_ops::LocalRuntimeInnerState::default(),
             ),
             active_local_runtimes: std::sync::Mutex::new(std::collections::HashMap::new()),
+            deferred_startup_sync_pending: std::sync::atomic::AtomicBool::new(false),
+            startup_sync_tasks: std::sync::Mutex::new(Vec::new()),
         });
 
         ops::local_runtime_ops::init_local_runtime_on_startup(&inner);

@@ -81,6 +81,8 @@ pub struct LinuxBackendInner {
         std::sync::Mutex<crate::ops::local_runtime_ops::LocalRuntimeInnerState>,
     pub(crate) active_local_runtimes:
         std::sync::Mutex<HashMap<InstallId, crate::ops::local_runtime_ops::ActiveLocalRuntime>>,
+    pub(crate) deferred_startup_sync_pending: std::sync::atomic::AtomicBool,
+    pub(crate) startup_sync_tasks: std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
 impl LinuxBackendInner {
@@ -147,10 +149,35 @@ impl LinuxBackendInner {
         }
     }
 
+    /// Aborts any unfinished startup sync tasks and marks startup sync deferred if at least
+    /// one in-flight task was cancelled.
+    pub(crate) fn abort_in_flight_startup_sync(&self) {
+        let handles = {
+            let mut tasks = self
+                .startup_sync_tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *tasks)
+        };
+        let mut aborted_any = false;
+        for handle in handles {
+            if !handle.is_finished() {
+                handle.abort();
+                aborted_any = true;
+            }
+        }
+        if aborted_any {
+            self.deferred_startup_sync_pending
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     /// Atomically updates per-install running state, recomputes the global aggregate
     /// `running_state`, and emits `InstallSessionsChanged` followed by `SessionChanged`.
-    pub(crate) fn set_install_running_state(&self, install_id: &str, state: RunningState) {
-        let (snapshot, aggregate) = {
+    /// Aborts in-flight startup sync when leaving `Idle`, and spawns deferred startup sync
+    /// when returning to `Idle`.
+    pub(crate) fn set_install_running_state(self: &Arc<Self>, install_id: &str, state: RunningState) {
+        let (prev_aggregate, snapshot, aggregate) = {
             let mut installs = self
                 .running_installs
                 .lock()
@@ -165,11 +192,13 @@ impl LinuxBackendInner {
                 installs.insert(install_id.to_string(), state);
             }
             let aggregate = aggregate_running_state(&installs);
-            *self
+            let mut running_guard = self
                 .running_state
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = aggregate;
-            (installs.clone(), aggregate)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let prev_aggregate = *running_guard;
+            *running_guard = aggregate;
+            (prev_aggregate, installs.clone(), aggregate)
         };
         let connectivity = *self
             .connectivity
@@ -180,6 +209,16 @@ impl LinuxBackendInner {
             connectivity,
             running: aggregate,
         });
+        if prev_aggregate == RunningState::Idle && aggregate != RunningState::Idle {
+            self.abort_in_flight_startup_sync();
+        } else if prev_aggregate != RunningState::Idle
+            && aggregate == RunningState::Idle
+            && self
+                .deferred_startup_sync_pending
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            crate::ops::library_ops::spawn_post_render_startup_sync(Arc::clone(self));
+        }
     }
 
     /// Removes the launch handle for `install_id` only if its `session_token` matches `token`,

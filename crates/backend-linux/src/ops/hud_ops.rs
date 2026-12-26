@@ -911,11 +911,10 @@ pub(crate) async fn run_startup_hud_sync(inner: Arc<LinuxBackendInner>) {
     if inner.hud_op_in_progress.load(Ordering::Acquire) {
         return;
     }
-    let setup_completed = inner
-        .schema
-        .lock_unpoisoned()
-        .global
-        .setup_completed;
+    let (setup_completed, auto_check_updates) = {
+        let guard = inner.schema.lock_unpoisoned();
+        (guard.global.setup_completed, guard.global.auto_check_updates)
+    };
     if !setup_completed {
         return;
     }
@@ -926,7 +925,7 @@ pub(crate) async fn run_startup_hud_sync(inner: Arc<LinuxBackendInner>) {
     let now = StartupSyncCache::now_epoch_secs();
     let should_sync = inner.read_sync_cache(|sc| sc.should_sync_hud(now));
 
-    if !should_sync {
+    if !should_sync || !crate::ops::proton_ops::is_backend_idle(&inner) || !auto_check_updates {
         let (cached_latest, cached_notes, cached_size) = inner.read_sync_cache(|sc| {
             let (v, n) = sc.cached_hud_latest();
             (
@@ -952,12 +951,11 @@ pub(crate) async fn run_periodic_hud_update_check(inner: Arc<LinuxBackendInner>)
     if inner.hud_op_in_progress.load(Ordering::Acquire) {
         return;
     }
-    let setup_completed = inner
-        .schema
-        .lock_unpoisoned()
-        .global
-        .setup_completed;
-    if !setup_completed {
+    let (setup_completed, auto_check_updates) = {
+        let guard = inner.schema.lock_unpoisoned();
+        (guard.global.setup_completed, guard.global.auto_check_updates)
+    };
+    if !setup_completed || !auto_check_updates || !crate::ops::proton_ops::is_backend_idle(&inner) {
         return;
     }
 
@@ -1403,5 +1401,70 @@ mod tests {
             .expect_err("must reject while game running");
         assert!(matches!(err, BackendError::Validation(_)));
         assert!(hud_root.exists());
+    }
+
+    #[tokio::test]
+    async fn hud_startup_and_periodic_sync_skip_network_when_not_idle_or_auto_check_disabled() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let url = format!("http://{addr}/releases");
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend =
+            LinuxBackend::with_config(crate::LinuxBackendConfig { dirs }).expect("backend");
+        {
+            let mut schema = backend.inner.schema.lock().unwrap();
+            schema.global.setup_completed = true;
+            schema.global.auto_check_updates = true;
+        }
+        let prev_env = std::env::var_os("DOLPHIN_HUD_RELEASES_API_URL");
+        unsafe { std::env::set_var("DOLPHIN_HUD_RELEASES_API_URL", &url) };
+
+        // Case 1: game running -> startup & periodic HUD checks skip network.
+        backend
+            .inner
+            .set_install_running_state("game-1", RunningState::Running);
+        run_startup_hud_sync(Arc::clone(&backend.inner)).await;
+        run_periodic_hud_update_check(Arc::clone(&backend.inner)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // Case 2: idle, auto_check_updates == false -> startup & periodic HUD checks skip network.
+        backend
+            .inner
+            .set_install_running_state("game-1", RunningState::Idle);
+        {
+            let mut schema = backend.inner.schema.lock().unwrap();
+            schema.global.auto_check_updates = false;
+        }
+        run_startup_hud_sync(Arc::clone(&backend.inner)).await;
+        run_periodic_hud_update_check(Arc::clone(&backend.inner)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        unsafe {
+            match prev_env {
+                Some(v) => std::env::set_var("DOLPHIN_HUD_RELEASES_API_URL", v),
+                None => std::env::remove_var("DOLPHIN_HUD_RELEASES_API_URL"),
+            }
+        }
     }
 }

@@ -459,9 +459,9 @@ fn set_op_state_if_active(
     updated
 }
 
-/// Runs fast synchronous local disk probe and loads cached release metadata on startup,
-/// then spawns a non-blocking background fetch obeying the 30-minute disk cache TTL
-/// (unless `DOLPHIN_DISABLE_AUTO_NETWORK=1`).
+/// Runs fast synchronous local disk probe and loads cached release metadata on startup.
+/// Network metadata refresh is deferred to the unified Idle-gated startup sync bundle via
+/// [`run_startup_local_runtime_metadata_sync`].
 pub(crate) fn init_local_runtime_on_startup(inner: &Arc<LinuxBackendInner>) {
     let paths = local_runtime_paths(&inner.config.dirs);
     let mut cached_releases = BTreeMap::new();
@@ -501,15 +501,15 @@ pub(crate) fn init_local_runtime_on_startup(inner: &Arc<LinuxBackendInner>) {
             st.components_refresh_in_secs = comp.next_refresh_in_secs;
         }
     }
+}
 
-    if is_auto_network_disabled() {
+/// Fetches cached release metadata for local runtimes only when auto-network is enabled and
+/// no game session is currently active.
+pub(crate) async fn run_startup_local_runtime_metadata_sync(inner: Arc<LinuxBackendInner>) {
+    if is_auto_network_disabled() || !crate::ops::proton_ops::is_backend_idle(&inner) {
         return;
     }
-
-    let inner_bg = Arc::clone(inner);
-    inner.handle.spawn(async move {
-        let _ = fetch_all_release_metadata(&inner_bg, None).await;
-    });
+    let _ = fetch_all_release_metadata(&inner, None).await;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

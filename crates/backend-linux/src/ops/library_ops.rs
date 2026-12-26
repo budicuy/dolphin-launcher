@@ -17,78 +17,316 @@ use crate::state::{apply_cached_media_to_card, apply_cached_media_to_details};
 use crate::*;
 
 
-fn spawn_background_version_checks(
-    inner_bg: Arc<LinuxBackendInner>,
-    installs_to_check: Vec<PersistedInstall>,
-) {
+/// Selects deduplicated `(game_id, installed_version)` pairs requiring a version check.
+/// When `sync_cache` is `Some`, games whose cached latest version is still within TTL are skipped.
+pub(crate) fn select_game_ids_for_version_check(
+    installs_to_check: &[PersistedInstall],
+    sync_cache: Option<&fast_startup::StartupSyncCache>,
+    now_s: u64,
+) -> Vec<(String, String)> {
     let mut seen_games = std::collections::HashSet::new();
+    let mut targets = Vec::new();
     for inst in installs_to_check {
         if !seen_games.insert(inst.game_id.clone()) {
             continue;
         }
-        let Some(spec) = inner_bg.manifest_registry.get(&inst.game_id).cloned() else {
+        if let Some(cache) = sync_cache
+            && !cache.should_sync_game_version(&inst.game_id, now_s)
+        {
             continue;
+        }
+        targets.push((inst.game_id.clone(), inst.installed_version.clone()));
+    }
+    targets
+}
+
+fn register_startup_sync_handles(
+    inner: &LinuxBackendInner,
+    handles: Vec<tokio::task::AbortHandle>,
+) {
+    {
+        let mut tasks = inner.startup_sync_tasks.lock_unpoisoned();
+        tasks.retain(|h| !h.is_finished());
+        tasks.extend(handles);
+    }
+    // Close the launch race: if the backend left Idle while tasks were registering, abort them.
+    if !crate::ops::proton_ops::is_backend_idle(inner) {
+        inner.abort_in_flight_startup_sync();
+    }
+}
+
+fn spawn_background_version_checks(
+    inner_bg: Arc<LinuxBackendInner>,
+    installs_to_check: Vec<PersistedInstall>,
+    respect_ttl: bool,
+) -> tokio::task::JoinHandle<()> {
+    inner_bg.handle.clone().spawn(async move {
+        let now_s = fast_startup::StartupSyncCache::now_epoch_secs();
+        let targets = if respect_ttl {
+            inner_bg.read_sync_cache(|cache| {
+                select_game_ids_for_version_check(&installs_to_check, Some(cache), now_s)
+            })
+        } else {
+            select_game_ids_for_version_check(&installs_to_check, None, now_s)
         };
-        let inner_ver = Arc::clone(&inner_bg);
-        let game_id = spec.game_id.clone();
-        let installed_ver = inst.installed_version.clone();
-        inner_bg.handle.spawn(async move {
-            match crate::ops::download_ops::resolve_live_version_with_timeout(
-                &inner_ver.http,
-                &spec,
-                crate::ops::download_ops::LIVE_VERSION_CHECK_TIMEOUT,
-            )
-            .await
-            {
-                Ok(live_ver) => {
-                    let changed = {
-                        let mut lv = inner_ver
-                            .latest_versions
-                            .lock_unpoisoned();
-                        let prev = lv.get(&game_id).cloned();
-                        lv.insert(game_id.clone(), live_ver.clone());
-                        prev.as_deref() != Some(live_ver.as_str())
-                    };
-                    if changed
-                        && dolphin_domain::is_update_available(&installed_ver, &live_ver)
-                    {
-                        let (cards, selected_details, non_selected_updates) = {
-                            let guard = inner_ver
-                                .schema
-                                .lock_unpoisoned();
-                            let (cards, selected_details) =
-                                inner_ver.sync_cards_and_selected_details(&guard);
-                            let selected_id = guard.selected_install_id.as_deref();
-                            let non_selected: Vec<InstallDetails> = guard
-                                .installs
-                                .iter()
-                                .filter(|i| {
-                                    i.game_id == game_id
-                                        && selected_id != Some(i.id.as_str())
-                                })
-                                .map(|i| {
-                                    let mut d = i.to_details(Some(live_ver.clone()));
-                                    apply_cached_media_to_details(&mut d, &inner_ver.media_cache);
-                                    d
-                                })
-                                .collect();
-                            (cards, selected_details, non_selected)
+        if targets.is_empty() || !crate::ops::proton_ops::is_backend_idle(&inner_bg) {
+            return;
+        }
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(3));
+        let mut join_set = tokio::task::JoinSet::new();
+        for (game_id, installed_ver) in targets {
+            let Some(spec) = inner_bg.manifest_registry.get(&game_id).cloned() else {
+                continue;
+            };
+            let inner_ver = Arc::clone(&inner_bg);
+            let sem_task = Arc::clone(&sem);
+            join_set.spawn(async move {
+                let Ok(_permit) = sem_task.acquire_owned().await else {
+                    return;
+                };
+                if !crate::ops::proton_ops::is_backend_idle(&inner_ver) {
+                    return;
+                }
+                match crate::ops::download_ops::resolve_live_version_with_timeout(
+                    &inner_ver.http,
+                    &spec,
+                    crate::ops::download_ops::LIVE_VERSION_CHECK_TIMEOUT,
+                )
+                .await
+                {
+                    Ok(live_ver) => {
+                        let changed = {
+                            let mut lv = inner_ver.latest_versions.lock_unpoisoned();
+                            let prev = lv.get(&game_id).cloned();
+                            lv.insert(game_id.clone(), live_ver.clone());
+                            prev.as_deref() != Some(live_ver.as_str())
                         };
-                        inner_ver.emit(BackendEvent::LibrarySynced(cards));
-                        if let Some(details) = selected_details {
-                            inner_ver.emit(BackendEvent::InstallSelected(details));
-                        }
-                        for details in non_selected_updates {
-                            inner_ver.emit(BackendEvent::InstallDetailsUpdated(details));
+                        let fetched_at = fast_startup::StartupSyncCache::now_epoch_secs();
+                        inner_ver.update_sync_cache(|cache| {
+                            cache.mark_game_version_synced(&game_id, &live_ver, fetched_at);
+                        });
+                        if changed
+                            && dolphin_domain::is_update_available(&installed_ver, &live_ver)
+                        {
+                            let (cards, selected_details, non_selected_updates) = {
+                                let guard = inner_ver.schema.lock_unpoisoned();
+                                let (cards, selected_details) =
+                                    inner_ver.sync_cards_and_selected_details(&guard);
+                                let selected_id = guard.selected_install_id.as_deref();
+                                let non_selected: Vec<InstallDetails> = guard
+                                    .installs
+                                    .iter()
+                                    .filter(|i| {
+                                        i.game_id == game_id
+                                            && selected_id != Some(i.id.as_str())
+                                    })
+                                    .map(|i| {
+                                        let mut d = i.to_details(Some(live_ver.clone()));
+                                        apply_cached_media_to_details(
+                                            &mut d,
+                                            &inner_ver.media_cache,
+                                        );
+                                        d
+                                    })
+                                    .collect();
+                                (cards, selected_details, non_selected)
+                            };
+                            inner_ver.emit(BackendEvent::LibrarySynced(cards));
+                            if let Some(details) = selected_details {
+                                inner_ver.emit(BackendEvent::InstallSelected(details));
+                            }
+                            for details in non_selected_updates {
+                                inner_ver.emit(BackendEvent::InstallDetailsUpdated(details));
+                            }
                         }
                     }
+                    Err(err) => {
+                        tracing::warn!(game_id = %game_id, "Background version check failed: {err}");
+                    }
                 }
-                Err(err) => {
-                    tracing::warn!(game_id = %game_id, "Background version check failed: {err}");
+            });
+        }
+        // Keep the JoinSet owned by this parent task so aborting the parent cancels all children.
+        while join_set.join_next().await.is_some() {}
+    })
+}
+
+/// Spawns the unified post-render startup synchronization bundle and registers every task's
+/// abort handle so entering a game session cancels in-flight startup work cleanly.
+pub(crate) fn spawn_post_render_startup_sync(inner: Arc<LinuxBackendInner>) {
+    let mut handles = Vec::with_capacity(7);
+
+    let inner_cleanup = Arc::clone(&inner);
+    let h_cleanup = inner.handle.spawn(async move {
+        tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+        if !crate::ops::proton_ops::is_backend_idle(&inner_cleanup) {
+            return;
+        }
+        let cache_dir = inner_cleanup.config.dirs.cache_dir.clone();
+        let active_ids: std::collections::HashSet<String> = inner_cleanup
+            .schema
+            .lock_unpoisoned()
+            .installs
+            .iter()
+            .map(|inst| inst.id.clone())
+            .collect();
+        let _ = inner_cleanup
+            .handle
+            .spawn_blocking(move || {
+                crate::ops::cache_cleanup::prune_cache_housekeeping(&cache_dir, &active_ids);
+            })
+            .await;
+    });
+    handles.push(h_cleanup.abort_handle());
+
+    let inner_proton_bg = Arc::clone(&inner);
+    let h_proton = inner.handle.spawn(async move {
+        tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+        crate::ops::proton_ops::run_startup_proton_sync(inner_proton_bg).await;
+    });
+    handles.push(h_proton.abort_handle());
+
+    let inner_hud_bg = Arc::clone(&inner);
+    let h_hud = inner.handle.spawn(async move {
+        tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+        crate::ops::hud_ops::run_startup_hud_sync(inner_hud_bg).await;
+    });
+    handles.push(h_hud.abort_handle());
+
+    let inner_app_bg = Arc::clone(&inner);
+    let h_app = inner.handle.spawn(async move {
+        tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+        crate::ops::app_update_ops::run_background_app_update_sync(inner_app_bg).await;
+    });
+    handles.push(h_app.abort_handle());
+
+    let inner_rules_bg = Arc::clone(&inner);
+    let h_rules = inner.handle.spawn(async move {
+        tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+        crate::ops::game_rules_ops::run_startup_game_rules_sync(inner_rules_bg).await;
+    });
+    handles.push(h_rules.abort_handle());
+
+    let inner_runtime_bg = Arc::clone(&inner);
+    let h_runtime = inner.handle.spawn(async move {
+        tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+        crate::ops::local_runtime_ops::run_startup_local_runtime_metadata_sync(inner_runtime_bg)
+            .await;
+    });
+    handles.push(h_runtime.abort_handle());
+
+    let inner_bg = Arc::clone(&inner);
+    let h_library = inner.handle.spawn(async move {
+        tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+        if !crate::ops::proton_ops::is_backend_idle(&inner_bg) {
+            return;
+        }
+
+        // (a) Only calculate installed_size_bytes when missing (0), avoiding 100+ GB
+        // directory walks on every subsequent startup.
+        let mut size_changed = false;
+        let installs_to_check = inner_bg.schema.lock_unpoisoned().installs.clone();
+
+        for inst in &installs_to_check {
+            if !crate::ops::proton_ops::is_backend_idle(&inner_bg) {
+                return;
+            }
+            if !fast_startup::should_recalculate_install_size(inst.installed_size_bytes) {
+                continue;
+            }
+            let p = PathBuf::from(&inst.install_path);
+            if p.exists() {
+                let size = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&p))
+                    .await
+                    .unwrap_or(inst.installed_size_bytes);
+                if size != inst.installed_size_bytes {
+                    let mut guard = inner_bg.schema.lock_unpoisoned();
+                    if let Some(target) = guard.installs.iter_mut().find(|i| i.id == inst.id) {
+                        target.installed_size_bytes = size;
+                        size_changed = true;
+                    }
+                }
+            }
+        }
+
+        if size_changed {
+            let (cards, selected_details) = {
+                let guard = inner_bg.schema.lock_unpoisoned();
+                let _ = inner_bg.store.save_atomic(&guard);
+                inner_bg.sync_cards_and_selected_details(&guard)
+            };
+            inner_bg.emit(BackendEvent::LibrarySynced(cards));
+            if let Some(details) = selected_details {
+                inner_bg.emit(BackendEvent::InstallSelected(details));
+            }
+        }
+
+        if !crate::ops::proton_ops::is_backend_idle(&inner_bg) {
+            return;
+        }
+
+        // (a2) Cache-aware manifest, background image media, and latest_version sync
+        let now_s = fast_startup::StartupSyncCache::now_epoch_secs();
+        let mut specs_to_sync = Vec::new();
+        let mut synced_media_entries: Vec<(String, String)> = Vec::new();
+        let mut prune_media_ids: Vec<String> = Vec::new();
+
+        inner_bg.read_sync_cache(|sync_cache| {
+            for spec in inner_bg.manifest_registry.all() {
+                let endpoint_key = spec
+                    .media_endpoint_url
+                    .as_deref()
+                    .or(spec.media_image_url.as_deref())
+                    .unwrap_or("");
+                let has_cached_image = inner_bg
+                    .media_cache
+                    .read_cached(&spec.game_id)
+                    .image_path
+                    .is_some();
+                if sync_cache.should_sync_media_for_endpoint(
+                    &spec.game_id,
+                    endpoint_key,
+                    has_cached_image,
+                    now_s,
+                ) {
+                    specs_to_sync.push(spec.clone());
+                    synced_media_entries.push((spec.game_id.clone(), endpoint_key.to_string()));
+                } else if has_cached_image {
+                    prune_media_ids.push(spec.game_id.clone());
                 }
             }
         });
-    }
+
+        for spec in specs_to_sync {
+            spawn_media_sync_task(Arc::clone(&inner_bg), spec);
+        }
+        if !prune_media_ids.is_empty() {
+            let media_cache = inner_bg.media_cache.clone();
+            let prune_handle = inner_bg.handle.spawn_blocking(move || {
+                for game_id in prune_media_ids {
+                    media_cache.prune_stale_files(&game_id);
+                }
+            });
+            register_startup_sync_handles(&inner_bg, vec![prune_handle.abort_handle()]);
+        }
+
+        if !synced_media_entries.is_empty() {
+            inner_bg.update_sync_cache(|sync_cache| {
+                for (game_id, endpoint_key) in &synced_media_entries {
+                    sync_cache.mark_media_synced_with_endpoint(game_id, endpoint_key, now_s);
+                }
+            });
+        }
+
+        // (a3) Background latest_versions refresh for installed games (TTL-gated, max 3 in flight)
+        let ver_handle =
+            spawn_background_version_checks(Arc::clone(&inner_bg), installs_to_check, true);
+        register_startup_sync_handles(&inner_bg, vec![ver_handle.abort_handle()]);
+    });
+    handles.push(h_library.abort_handle());
+
+    register_startup_sync_handles(&inner, handles);
 }
 
 impl LinuxBackend {
@@ -266,202 +504,66 @@ impl LinuxBackend {
                 running_installs,
             };
 
-            // 2. Spawn deferred post-render background synchronization tasks (cache-aware)
-            let cache_dir_for_cleanup = inner.config.dirs.cache_dir.clone();
-            let active_ids_for_cleanup: std::collections::HashSet<String> = snapshot
-                .installs
-                .iter()
-                .map(|card| card.id.clone())
-                .collect();
-            inner.handle.spawn_blocking(move || {
-                crate::ops::cache_cleanup::prune_cache_housekeeping(
-                    &cache_dir_for_cleanup,
-                    &active_ids_for_cleanup,
+            // 2. Spawn deferred post-render background synchronization tasks only while Idle.
+            // If bootstrapping mid-game, emit locally cached statuses and defer network sync.
+            if crate::ops::proton_ops::is_backend_idle(&inner) {
+                spawn_post_render_startup_sync(Arc::clone(&inner));
+            } else {
+                inner
+                    .deferred_startup_sync_pending
+                    .store(true, std::sync::atomic::Ordering::Release);
+                inner.emit(BackendEvent::NativeProtonUpdated(
+                    snapshot.native_proton.clone(),
+                ));
+                inner.emit(BackendEvent::DolphinHudUpdated(
+                    snapshot.dolphin_hud.clone(),
+                ));
+                inner.emit(BackendEvent::AppUpdateUpdated(snapshot.app_update.clone()));
+            }
+
+            // 3. Periodic background version refresh while idle (survives startup-sync abort)
+            let inner_periodic = Arc::clone(&inner);
+            inner.handle.spawn(async move {
+                let mut interval = tokio::time::interval(
+                    crate::ops::download_ops::PERIODIC_VERSION_CHECK_INTERVAL,
                 );
-            });
-
-            let inner_proton_bg = Arc::clone(&inner);
-            inner.handle.spawn(async move {
-                tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
-                crate::ops::proton_ops::run_startup_proton_sync(inner_proton_bg).await;
-            });
-
-            let inner_hud_bg = Arc::clone(&inner);
-            inner.handle.spawn(async move {
-                tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
-                crate::ops::hud_ops::run_startup_hud_sync(inner_hud_bg).await;
-            });
-
-            let inner_app_bg = Arc::clone(&inner);
-            inner.handle.spawn(async move {
-                tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
-                crate::ops::app_update_ops::run_background_app_update_sync(inner_app_bg).await;
-            });
-
-            let inner_rules_bg = Arc::clone(&inner);
-            inner.handle.spawn(async move {
-                tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
-                crate::ops::game_rules_ops::run_startup_game_rules_sync(inner_rules_bg).await;
-            });
-
-            let inner_bg = Arc::clone(&inner);
-            inner.handle.spawn(async move {
-                tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
-
-                // (a) Only calculate installed_size_bytes when missing (0), avoiding 100+ GB
-                // directory walks on every subsequent startup.
-                let mut size_changed = false;
-                let (installs_to_check, _selected_id) = {
-                    let guard = inner_bg
-                        .schema
-                        .lock_unpoisoned();
-                    (guard.installs.clone(), guard.selected_install_id.clone())
-                };
-
-                for inst in &installs_to_check {
-                    if !fast_startup::should_recalculate_install_size(inst.installed_size_bytes) {
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                // First tick fires immediately; skip it because startup refresh already ran or deferred.
+                interval.tick().await;
+                loop {
+                    interval.tick().await;
+                    if !crate::ops::proton_ops::is_backend_idle(&inner_periodic) {
                         continue;
                     }
-                    let p = PathBuf::from(&inst.install_path);
-                    if p.exists() {
-                        let size = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&p))
-                            .await
-                            .unwrap_or(inst.installed_size_bytes);
-                        if size != inst.installed_size_bytes {
-                            let mut guard = inner_bg
-                                .schema
-                                .lock_unpoisoned();
-                            if let Some(target) = guard.installs.iter_mut().find(|i| i.id == inst.id) {
-                                target.installed_size_bytes = size;
-                                size_changed = true;
-                            }
-                        }
-                    }
-                }
+                    let installs = inner_periodic.schema.lock_unpoisoned().installs.clone();
+                    drop(spawn_background_version_checks(
+                        Arc::clone(&inner_periodic),
+                        installs,
+                        false,
+                    ));
 
-                if size_changed {
-                    let (cards, selected_details) = {
-                        let guard = inner_bg
-                            .schema
-                            .lock_unpoisoned();
-                        let _ = inner_bg.store.save_atomic(&guard);
-                        inner_bg.sync_cards_and_selected_details(&guard)
-                    };
-                    inner_bg.emit(BackendEvent::LibrarySynced(cards));
-                    if let Some(details) = selected_details {
-                        inner_bg.emit(BackendEvent::InstallSelected(details));
-                    }
-                }
+                    let inner_proton_periodic = Arc::clone(&inner_periodic);
+                    inner_periodic.handle.spawn(async move {
+                        crate::ops::proton_ops::run_periodic_proton_update_check(
+                            inner_proton_periodic,
+                        )
+                        .await;
+                    });
 
-                // (a2) Cache-aware manifest, background image media, and latest_version sync
-                let now_s = fast_startup::StartupSyncCache::now_epoch_secs();
-                let mut specs_to_sync = Vec::new();
-                let mut synced_media_entries: Vec<(String, String)> = Vec::new();
-                let mut prune_media_ids: Vec<String> = Vec::new();
+                    let inner_hud_periodic = Arc::clone(&inner_periodic);
+                    inner_periodic.handle.spawn(async move {
+                        crate::ops::hud_ops::run_periodic_hud_update_check(inner_hud_periodic)
+                            .await;
+                    });
 
-                inner_bg.read_sync_cache(|sync_cache| {
-                    for spec in inner_bg.manifest_registry.all() {
-                        let endpoint_key = spec
-                            .media_endpoint_url
-                            .as_deref()
-                            .or(spec.media_image_url.as_deref())
-                            .unwrap_or("");
-                        let has_cached_image = inner_bg
-                            .media_cache
-                            .read_cached(&spec.game_id)
-                            .image_path
-                            .is_some();
-                        if sync_cache.should_sync_media_for_endpoint(
-                            &spec.game_id,
-                            endpoint_key,
-                            has_cached_image,
-                            now_s,
-                        ) {
-                            specs_to_sync.push(spec.clone());
-                            synced_media_entries
-                                .push((spec.game_id.clone(), endpoint_key.to_string()));
-                        } else if has_cached_image {
-                            prune_media_ids.push(spec.game_id.clone());
-                        }
-                    }
-                });
-
-                for spec in specs_to_sync {
-                    spawn_media_sync_task(Arc::clone(&inner_bg), spec);
-                }
-                for game_id in prune_media_ids {
-                    let media_cache = inner_bg.media_cache.clone();
-                    drop(tokio::task::spawn_blocking(move || {
-                        media_cache.prune_stale_files(&game_id);
-                    }));
-                }
-
-                if !synced_media_entries.is_empty() {
-                    inner_bg.update_sync_cache(|sync_cache| {
-                        for (game_id, endpoint_key) in &synced_media_entries {
-                            sync_cache.mark_media_synced_with_endpoint(
-                                game_id,
-                                endpoint_key,
-                                now_s,
-                            );
-                        }
+                    let inner_app_periodic = Arc::clone(&inner_periodic);
+                    inner_periodic.handle.spawn(async move {
+                        crate::ops::app_update_ops::run_background_app_update_sync(
+                            inner_app_periodic,
+                        )
+                        .await;
                     });
                 }
-
-                // (a3) Background latest_versions refresh for installed games (non-blocking)
-                spawn_background_version_checks(Arc::clone(&inner_bg), installs_to_check);
-
-                // (a4) Periodic background version refresh while idle
-                let inner_periodic = Arc::clone(&inner_bg);
-                inner_bg.handle.spawn(async move {
-                    let mut interval = tokio::time::interval(
-                        crate::ops::download_ops::PERIODIC_VERSION_CHECK_INTERVAL,
-                    );
-                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    // First tick fires immediately; skip it because startup refresh already ran.
-                    interval.tick().await;
-                    loop {
-                        interval.tick().await;
-                        let is_idle = *inner_periodic
-                            .running_state
-                            .lock_unpoisoned()
-                            == dolphin_domain::RunningState::Idle;
-                        if !is_idle {
-                            continue;
-                        }
-                        let installs = {
-                            let guard = inner_periodic
-                                .schema
-                                .lock_unpoisoned();
-                            guard.installs.clone()
-                        };
-                        spawn_background_version_checks(Arc::clone(&inner_periodic), installs);
-
-                        let inner_proton_periodic = Arc::clone(&inner_periodic);
-                        inner_periodic.handle.spawn(async move {
-                            crate::ops::proton_ops::run_periodic_proton_update_check(
-                                inner_proton_periodic,
-                            )
-                            .await;
-                        });
-
-                        let inner_hud_periodic = Arc::clone(&inner_periodic);
-                        inner_periodic.handle.spawn(async move {
-                            crate::ops::hud_ops::run_periodic_hud_update_check(
-                                inner_hud_periodic,
-                            )
-                            .await;
-                        });
-
-                        let inner_app_periodic = Arc::clone(&inner_periodic);
-                        inner_periodic.handle.spawn(async move {
-                            crate::ops::app_update_ops::run_background_app_update_sync(
-                                inner_app_periodic,
-                            )
-                            .await;
-                        });
-                    }
-                });
             });
 
             Ok(snapshot)
@@ -2630,6 +2732,155 @@ mod tests {
         assert_eq!(
             backend.inner.resolve_install_settings(&inst_after).graphics_api,
             dolphin_domain::GraphicsApi::Auto
+        );
+    }
+
+    #[tokio::test]
+    async fn bootstrap_while_game_running_defers_startup_sync_until_idle() {
+        use std::sync::atomic::Ordering;
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+        backend
+            .inner
+            .set_install_running_state("game-1", dolphin_domain::RunningState::Running);
+
+        let _snapshot = backend.bootstrap().await.expect("bootstrap while running");
+        assert!(
+            backend
+                .inner
+                .deferred_startup_sync_pending
+                .load(Ordering::Acquire),
+            "startup sync must be marked deferred when bootstrapping mid-game"
+        );
+        assert!(
+            backend
+                .inner
+                .startup_sync_tasks
+                .lock()
+                .unwrap()
+                .is_empty(),
+            "startup sync tasks must not spawn while a game is running"
+        );
+
+        backend
+            .inner
+            .set_install_running_state("game-1", dolphin_domain::RunningState::Idle);
+        assert!(
+            !backend
+                .inner
+                .deferred_startup_sync_pending
+                .load(Ordering::Acquire),
+            "deferred flag must clear once backend returns to Idle"
+        );
+        let spawned = {
+            let mut tasks = backend.inner.startup_sync_tasks.lock().unwrap();
+            std::mem::take(&mut *tasks)
+        };
+        assert!(
+            !spawned.is_empty(),
+            "returning to Idle must spawn deferred startup sync tasks"
+        );
+        for h in spawned {
+            h.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn leaving_idle_aborts_in_flight_startup_sync_and_marks_deferred() {
+        use std::sync::atomic::Ordering;
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+        let long_task = backend.inner.handle.spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        });
+        let abort_handle = long_task.abort_handle();
+        backend
+            .inner
+            .startup_sync_tasks
+            .lock()
+            .unwrap()
+            .push(abort_handle);
+
+        backend
+            .inner
+            .set_install_running_state("game-1", dolphin_domain::RunningState::Preparing);
+
+        assert!(
+            backend
+                .inner
+                .deferred_startup_sync_pending
+                .load(Ordering::Acquire),
+            "aborting in-flight startup sync must mark deferred pending"
+        );
+        let res = long_task.await;
+        assert!(
+            res.is_err() && res.unwrap_err().is_cancelled(),
+            "in-flight startup sync task must be aborted on leaving Idle"
+        );
+    }
+
+    #[test]
+    fn background_version_checks_respect_per_game_ttl_and_check_new_games_immediately() {
+        use super::select_game_ids_for_version_check;
+        use dolphin_storage::fast_startup;
+        use dolphin_storage::store::PersistedInstall;
+
+        let tmp = tempdir().expect("tempdir");
+        let now = 20_000u64;
+        let mut cache = fast_startup::StartupSyncCache::load(tmp.path());
+        cache.mark_game_version_synced("wuwa", "4.0.0", now);
+        cache.save().unwrap();
+
+        let make_inst = |id: &str, game_id: &str| PersistedInstall {
+            id: id.to_string(),
+            game_id: game_id.to_string(),
+            display_name: game_id.to_string(),
+            icon_path: None,
+            installed_version: "1.0.0".to_string(),
+            sort_order: 0,
+            install_path: "/tmp/game".to_string(),
+            executable_path: "/tmp/game/game.exe".to_string(),
+            installed_size_bytes: 0,
+            selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            background_image_path: None,
+            last_played_at: None,
+            settings: Default::default(),
+        };
+        let installs = vec![
+            make_inst("inst-wuwa", "wuwa"),
+            make_inst("inst-pp", "petit_planet"),
+        ];
+
+        let reloaded = fast_startup::StartupSyncCache::load(tmp.path());
+        let with_ttl: Vec<String> = select_game_ids_for_version_check(
+            &installs,
+            Some(&reloaded),
+            now + 60,
+        )
+        .into_iter()
+        .map(|(gid, _)| gid)
+        .collect();
+        assert_eq!(with_ttl, vec!["petit_planet".to_string()]);
+
+        let without_ttl: Vec<String> =
+            select_game_ids_for_version_check(&installs, None, now + 60)
+                .into_iter()
+                .map(|(gid, _)| gid)
+                .collect();
+        assert_eq!(
+            without_ttl,
+            vec!["wuwa".to_string(), "petit_planet".to_string()]
         );
     }
 }

@@ -285,6 +285,7 @@ impl LinuxBackend {
                 connectivity: initial_connectivity,
                 running: aggregate,
             });
+            inner.abort_in_flight_startup_sync();
             struct LaunchStateResetGuard {
                 inner: Arc<LinuxBackendInner>,
                 install_id: String,
