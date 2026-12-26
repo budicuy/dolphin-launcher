@@ -71,7 +71,7 @@ fn to_updater_releases(dtos: &[crate::ops::changelog_cache::GitHubReleaseDto]) -
         .collect()
 }
 
-fn apply_cached_entry_to_status(
+pub(crate) fn apply_cached_entry_to_status(
     mut status: AppUpdateStatus,
     channel: UpdateChannel,
     entry: CachedAppUpdateEntry,

@@ -41,7 +41,7 @@ pub(crate) fn select_game_ids_for_version_check(
 }
 
 fn register_startup_sync_handles(
-    inner: &LinuxBackendInner,
+    inner: &Arc<LinuxBackendInner>,
     handles: Vec<tokio::task::AbortHandle>,
 ) {
     {
@@ -298,8 +298,16 @@ pub(crate) fn spawn_post_render_startup_sync(inner: Arc<LinuxBackendInner>) {
             }
         });
 
+        let mut media_handles = Vec::with_capacity(specs_to_sync.len() * 2);
         for spec in specs_to_sync {
-            spawn_media_sync_task(Arc::clone(&inner_bg), spec);
+            media_handles.extend(crate::ops::download_ops::spawn_media_sync_task_with_idle_gate(
+                Arc::clone(&inner_bg),
+                spec,
+                true,
+            ));
+        }
+        if !media_handles.is_empty() {
+            register_startup_sync_handles(&inner_bg, media_handles);
         }
         if !prune_media_ids.is_empty() {
             let media_cache = inner_bg.media_cache.clone();
@@ -447,23 +455,32 @@ impl LinuxBackend {
                 }
             }
 
-            let native_proton = dolphin_game_launcher::probe_dolphin_proton_for_settings(
+            let probed_proton = dolphin_game_launcher::probe_dolphin_proton_for_settings(
                 &inner.config.dirs,
                 &global_settings.default_prefix_dir,
                 crate::ops::proton_ops::current_exe_dir().as_deref(),
             );
+            let native_proton = inner.read_sync_cache(|sc| {
+                crate::ops::proton_ops::hydrate_proton_status_from_cache(
+                    probed_proton,
+                    &inner.config.dirs,
+                    sc,
+                )
+            });
             *inner
                 .proton_status
                 .lock_unpoisoned() = native_proton.clone();
-            let mut dolphin_hud = crate::ops::hud_ops::probe_dolphin_hud_for_settings(
+            let probed_hud = crate::ops::hud_ops::probe_dolphin_hud_for_settings(
                 &inner.config.dirs,
                 crate::ops::proton_ops::current_exe_dir().as_deref(),
             );
-            dolphin_hud.changelog_history = crate::ops::changelog_cache::load_cached_changelog(
-                &crate::ops::changelog_cache::hud_changelog_cache_path(
-                    &inner.config.dirs.cache_dir,
-                ),
-            );
+            let dolphin_hud = inner.read_sync_cache(|sc| {
+                crate::ops::hud_ops::hydrate_hud_status_from_cache(
+                    probed_hud,
+                    &inner.config.dirs,
+                    sc,
+                )
+            });
             *inner
                 .hud_status
                 .lock_unpoisoned() = dolphin_hud.clone();
@@ -481,10 +498,33 @@ impl LinuxBackend {
                 (agg, installs_map)
             };
 
-            let app_update = inner
-                .app_update_status
-                .lock_unpoisoned()
-                .clone();
+            let build_info = dolphin_self_updater::BuildInfo::current();
+            let cached_app_entry = inner.read_sync_cache(|sc| {
+                sc.cached_app_update(
+                    global_settings.update_channel.as_str(),
+                    build_info.version,
+                    build_info.commit,
+                )
+            });
+            let app_update = {
+                let mut guard = inner.app_update_status.lock_unpoisoned();
+                if guard.operation == dolphin_domain::AppUpdateOperationState::Idle
+                    && let Some(entry) = cached_app_entry
+                {
+                    let changelog = crate::ops::changelog_cache::load_cached_changelog(
+                        &crate::ops::changelog_cache::launcher_changelog_cache_path(
+                            &inner.config.dirs.cache_dir,
+                        ),
+                    );
+                    *guard = crate::ops::app_update_ops::apply_cached_entry_to_status(
+                        guard.clone(),
+                        global_settings.update_channel,
+                        entry,
+                        changelog,
+                    );
+                }
+                guard.clone()
+            };
 
             let snapshot = BootstrapSnapshot {
                 installs,
@@ -508,10 +548,7 @@ impl LinuxBackend {
             // If bootstrapping mid-game, emit locally cached statuses and defer network sync.
             if crate::ops::proton_ops::is_backend_idle(&inner) {
                 spawn_post_render_startup_sync(Arc::clone(&inner));
-            } else {
-                inner
-                    .deferred_startup_sync_pending
-                    .store(true, std::sync::atomic::Ordering::Release);
+            } else if inner.defer_or_spawn_startup_sync() {
                 inner.emit(BackendEvent::NativeProtonUpdated(
                     snapshot.native_proton.clone(),
                 ));
@@ -2882,5 +2919,139 @@ mod tests {
             without_ttl,
             vec!["wuwa".to_string(), "petit_planet".to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn bootstrap_while_game_running_hydrates_cached_proton_hud_and_app_badges() {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        std::fs::create_dir_all(&dirs.cache_dir).unwrap();
+        let build_info = dolphin_self_updater::BuildInfo::current();
+        let now = dolphin_storage::fast_startup::StartupSyncCache::now_epoch_secs();
+        let mut cache = dolphin_storage::fast_startup::StartupSyncCache::load(&dirs.cache_dir);
+        cache.mark_proton_synced_with_size(
+            now,
+            Some("dolphin-proton-99.0".to_string()),
+            Some("proton notes".to_string()),
+            Some(12345),
+        );
+        cache.mark_hud_synced_with_size(
+            now,
+            Some("v9.9.9".to_string()),
+            Some("hud notes".to_string()),
+            Some(6789),
+        );
+        cache.mark_app_update_synced(
+            now,
+            dolphin_storage::fast_startup::CachedAppUpdateEntry {
+                channel: "beta".to_string(),
+                current_version: build_info.version.to_string(),
+                current_commit: build_info.commit.to_string(),
+                latest_version: Some("99.0.0".to_string()),
+                latest_commit: Some("deadbeef".to_string()),
+                release_notes: Some("app notes".to_string()),
+                published_at: Some("2026-12-26T00:00:00Z".to_string()),
+                update_available: true,
+                is_channel_switch: false,
+                download_size_bytes: Some(54321),
+            },
+        );
+        cache.save().unwrap();
+
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+        {
+            let mut schema = backend.inner.schema.lock().unwrap();
+            schema.global.update_channel = Some(dolphin_domain::UpdateChannel::Beta.into());
+        }
+        backend
+            .inner
+            .set_install_running_state("game-1", dolphin_domain::RunningState::Running);
+
+        let rx = backend.subscribe_events();
+        let snapshot = backend.bootstrap().await.expect("bootstrap while running");
+
+        assert_eq!(
+            snapshot.native_proton.latest_version.as_deref(),
+            Some("dolphin-proton-99.0")
+        );
+        assert_eq!(
+            snapshot.native_proton.release_notes.as_deref(),
+            Some("proton notes")
+        );
+        assert_eq!(
+            snapshot.native_proton.latest_download_size_bytes,
+            Some(12345)
+        );
+        assert_eq!(snapshot.dolphin_hud.latest_version.as_deref(), Some("v9.9.9"));
+        assert_eq!(
+            snapshot.dolphin_hud.release_notes.as_deref(),
+            Some("hud notes")
+        );
+        assert_eq!(
+            snapshot.dolphin_hud.latest_download_size_bytes,
+            Some(6789)
+        );
+        assert_eq!(snapshot.app_update.latest_version.as_deref(), Some("99.0.0"));
+        assert!(snapshot.app_update.update_available);
+        assert_eq!(snapshot.app_update.latest_download_size_bytes, Some(54321));
+
+        let mut saw_app = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let BackendEvent::AppUpdateUpdated(st) = ev
+                && st.update_available
+                && st.latest_version.as_deref() == Some("99.0.0")
+            {
+                saw_app = true;
+            }
+        }
+        assert!(saw_app, "mid-game bootstrap must emit hydrated AppUpdateUpdated");
+    }
+
+    #[tokio::test]
+    async fn defer_or_spawn_startup_sync_spawns_when_backend_became_idle_and_defers_when_running() {
+        use std::sync::atomic::Ordering;
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+
+        // While Running -> marks deferred and spawns nothing.
+        backend
+            .inner
+            .set_install_running_state("game-1", dolphin_domain::RunningState::Running);
+        assert!(backend.inner.defer_or_spawn_startup_sync());
+        assert!(
+            backend
+                .inner
+                .deferred_startup_sync_pending
+                .load(Ordering::Acquire)
+        );
+        assert!(backend.inner.startup_sync_tasks.lock().unwrap().is_empty());
+
+        // Clear game state directly (simulating exit race), then call helper -> spawns immediately!
+        backend.inner.running_installs.lock().unwrap().clear();
+        *backend.inner.running_state.lock().unwrap() = dolphin_domain::RunningState::Idle;
+        assert!(!backend.inner.defer_or_spawn_startup_sync());
+        assert!(
+            !backend
+                .inner
+                .deferred_startup_sync_pending
+                .load(Ordering::Acquire)
+        );
+        let spawned = {
+            let mut tasks = backend.inner.startup_sync_tasks.lock().unwrap();
+            std::mem::take(&mut *tasks)
+        };
+        assert!(!spawned.is_empty());
+        for h in spawned {
+            h.abort();
+        }
     }
 }

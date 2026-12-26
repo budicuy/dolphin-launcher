@@ -330,7 +330,7 @@ async fn fetch_manifest_url_with_retry(
     Err(last_err)
 }
 
-fn compute_update_available(local: &NativeProtonStatus, latest_version: &str) -> bool {
+pub(crate) fn compute_update_available(local: &NativeProtonStatus, latest_version: &str) -> bool {
     match local.health {
         ProtonHealth::Healthy => local
             .version
@@ -340,6 +340,28 @@ fn compute_update_available(local: &NativeProtonStatus, latest_version: &str) ->
         ProtonHealth::NotInstalled => !local.externally_managed,
         ProtonHealth::Corrupted => false,
     }
+}
+
+/// Applies cached changelog, latest version, notes, download size, and update flag from disk
+/// without performing any network call.
+pub(crate) fn hydrate_proton_status_from_cache(
+    mut status: NativeProtonStatus,
+    dirs: &dolphin_storage::LinuxDirs,
+    sync_cache: &StartupSyncCache,
+) -> NativeProtonStatus {
+    status.changelog_history = crate::ops::changelog_cache::load_cached_changelog(
+        &crate::ops::changelog_cache::proton_changelog_cache_path(&dirs.cache_dir),
+    );
+    let (latest_ver, release_notes) = sync_cache.cached_proton_latest();
+    status.latest_version = latest_ver.map(str::to_string);
+    status.release_notes = release_notes.map(str::to_string);
+    status.latest_download_size_bytes = sync_cache.cached_proton_download_size_bytes();
+    status.update_available = status
+        .latest_version
+        .as_deref()
+        .map(|ver| compute_update_available(&status, ver))
+        .unwrap_or(false);
+    status
 }
 
 fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {

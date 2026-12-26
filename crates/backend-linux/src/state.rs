@@ -149,9 +149,23 @@ impl LinuxBackendInner {
         }
     }
 
+    pub(crate) fn defer_or_spawn_startup_sync(self: &Arc<Self>) -> bool {
+        self.deferred_startup_sync_pending
+            .store(true, std::sync::atomic::Ordering::Release);
+        if crate::ops::proton_ops::is_backend_idle(self)
+            && self
+                .deferred_startup_sync_pending
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            crate::ops::library_ops::spawn_post_render_startup_sync(Arc::clone(self));
+            return false;
+        }
+        true
+    }
+
     /// Aborts any unfinished startup sync tasks and marks startup sync deferred if at least
-    /// one in-flight task was cancelled.
-    pub(crate) fn abort_in_flight_startup_sync(&self) {
+    /// one in-flight task was cancelled, re-checking Idle to avoid lost-deferral races.
+    pub(crate) fn abort_in_flight_startup_sync(self: &Arc<Self>) {
         let handles = {
             let mut tasks = self
                 .startup_sync_tasks
@@ -167,8 +181,7 @@ impl LinuxBackendInner {
             }
         }
         if aborted_any {
-            self.deferred_startup_sync_pending
-                .store(true, std::sync::atomic::Ordering::Release);
+            let _ = self.defer_or_spawn_startup_sync();
         }
     }
 

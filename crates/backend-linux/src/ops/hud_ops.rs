@@ -526,7 +526,10 @@ fn acquire_hud_op(inner: &LinuxBackendInner) -> Result<HudOpGuard<'_>, BackendEr
     Ok(HudOpGuard(&inner.hud_op_in_progress))
 }
 
-fn compute_update_available(local: &DolphinHudStatus, latest_version: Option<&str>) -> bool {
+pub(crate) fn compute_update_available(
+    local: &DolphinHudStatus,
+    latest_version: Option<&str>,
+) -> bool {
     if !local.installed || local.health != DolphinHudHealth::Healthy {
         return false;
     }
@@ -534,6 +537,22 @@ fn compute_update_available(local: &DolphinHudStatus, latest_version: Option<&st
         (Some(inst), Some(latest)) => is_version_newer(inst, latest),
         _ => false,
     }
+}
+
+/// Applies cached changelog, latest version, notes, download size, and update flag from disk
+/// without performing any network call.
+pub(crate) fn hydrate_hud_status_from_cache(
+    mut status: DolphinHudStatus,
+    dirs: &LinuxDirs,
+    sync_cache: &StartupSyncCache,
+) -> DolphinHudStatus {
+    status.changelog_history = load_cached_changelog(&hud_changelog_cache_path(&dirs.cache_dir));
+    let (latest_ver, release_notes) = sync_cache.cached_hud_latest();
+    status.latest_version = latest_ver.map(str::to_string);
+    status.release_notes = release_notes.map(str::to_string);
+    status.latest_download_size_bytes = sync_cache.cached_hud_download_size_bytes();
+    status.update_available = compute_update_available(&status, status.latest_version.as_deref());
+    status
 }
 
 pub(crate) async fn run_hud_check_update(

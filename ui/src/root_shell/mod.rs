@@ -177,6 +177,7 @@ pub struct RootShell {
     displayed_gamepad_mode: bool,
     last_displayed_gamepad_mode: bool,
     was_window_active: bool,
+    window_active: bool,
     video_transitions_enabled: bool,
     video_overlay: VideoOverlayHost,
     active_resize_edge: Option<ResizeEdge>,
@@ -601,7 +602,7 @@ impl RootShell {
             }
             let entering_non_idle =
                 last_running_state == RunningState::Idle && running_state != RunningState::Idle;
-            sfx_for_sess.set_suspended(running_state != RunningState::Idle || !this.was_window_active);
+            sfx_for_sess.set_suspended(running_state != RunningState::Idle || !this.window_active);
             if entering_non_idle {
                 let released = this
                     .background_stage
@@ -780,6 +781,7 @@ impl RootShell {
             displayed_gamepad_mode,
             last_displayed_gamepad_mode: displayed_gamepad_mode,
             was_window_active: true,
+            window_active: true,
             video_transitions_enabled,
             video_overlay,
             active_resize_edge: None,
@@ -975,6 +977,7 @@ impl RootShell {
         gate.set_allow_before_first_activation(dolphin_gamepad::is_gamescope_session());
         gate.set_window_active(initial_active);
         self._sfx.set_suspended(initial_running || !initial_active);
+        self.window_active = initial_active;
         self.gamepad_gate = Arc::clone(&gate);
 
         let gate_for_win = Arc::clone(&gate);
@@ -983,6 +986,7 @@ impl RootShell {
             let active = window.is_window_active();
             let lost_focus = prev_active && !active;
             prev_active = active;
+            this.window_active = active;
             gate_for_win.set_window_active(active);
             let running = this._session.read(cx).running_state != RunningState::Idle;
             this._sfx.set_suspended(running || !active);
@@ -3005,5 +3009,76 @@ mod tests {
         lib.installs.truncate(1);
         lib.active_install_id = Some("game-0".into());
         assert!(collect_prewarm_background_paths(&lib).is_empty());
+    }
+
+    #[test]
+    fn session_observer_keeps_sfx_suspended_when_window_active_is_false_even_if_was_window_active_is_true()
+    {
+        use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.spawn(async move |cx| {
+                    let (win, session, sfx_check) = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| LibraryEntity::new());
+                        let navigation = cx.new(|_| NavigationEntity::new());
+                        let queue = cx.new(|_| QueueUiEntity::new());
+                        let session = cx.new(|_| {
+                            let mut sess = SessionEntity::new();
+                            sess.0.global_settings.setup_completed = true;
+                            sess
+                        });
+                        let session_c = session.clone();
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(t.scale.pixels(1280.0), t.scale.pixels(800.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|cx| {
+                                        let mut shell = RootShell::new(
+                                            backend,
+                                            navigation,
+                                            library,
+                                            queue,
+                                            session_c,
+                                            cx,
+                                        );
+                                        shell.was_window_active = true;
+                                        shell.window_active = false;
+                                        shell._sfx.set_suspended(true);
+                                        shell
+                                    })
+                                },
+                            )
+                            .expect("open headless window");
+                        let sfx_check = Arc::clone(&win.read(cx).expect("read root shell")._sfx);
+                        (win, session, sfx_check)
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+                    cx.update(|cx| {
+                        session.update(cx, |s, cx| {
+                            s.0.running_state = RunningState::Idle;
+                            cx.notify();
+                        });
+                        let _ = cx.update_window(any_win, |_, _, _| {});
+                        assert!(
+                            sfx_check.is_suspended(),
+                            "session observer must keep SFX suspended while window_active is false even when was_window_active is stale true"
+                        );
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
     }
 }

@@ -206,18 +206,13 @@ impl LinuxBackend {
         let initial_launcher_changelog = ops::changelog_cache::load_cached_changelog(
             &ops::changelog_cache::launcher_changelog_cache_path(&config.dirs.cache_dir),
         );
-        let initial_proton_changelog = ops::changelog_cache::load_cached_changelog(
-            &ops::changelog_cache::proton_changelog_cache_path(&config.dirs.cache_dir),
-        );
         let startup_sync_cache = fast_startup::StartupSyncCache::load(&config.dirs.cache_dir);
-        let cached_app_download_size = startup_sync_cache
-            .cached_app_update(
-                initial_update_channel.as_str(),
-                build_info.version,
-                build_info.commit,
-            )
-            .and_then(|entry| entry.download_size_bytes);
-        let initial_app_update = dolphin_domain::AppUpdateStatus {
+        let cached_app_entry = startup_sync_cache.cached_app_update(
+            initial_update_channel.as_str(),
+            build_info.version,
+            build_info.commit,
+        );
+        let base_app_update = dolphin_domain::AppUpdateStatus {
             current_version: build_info.version.to_string(),
             current_commit: build_info.commit.to_string(),
             current_channel: build_info.channel.to_string(),
@@ -228,21 +223,31 @@ impl LinuxBackend {
             is_channel_switch: false,
             release_notes: None,
             published_at: None,
-            changelog_history: initial_launcher_changelog,
-            latest_download_size_bytes: cached_app_download_size,
+            changelog_history: initial_launcher_changelog.clone(),
+            latest_download_size_bytes: None,
             managed_install,
             unmanaged_reason,
             operation: dolphin_domain::AppUpdateOperationState::Idle,
         };
-        let initial_proton_status = dolphin_domain::NativeProtonStatus {
-            changelog_history: initial_proton_changelog,
-            latest_download_size_bytes: startup_sync_cache.cached_proton_download_size_bytes(),
-            ..Default::default()
+        let initial_app_update = match cached_app_entry {
+            Some(entry) => ops::app_update_ops::apply_cached_entry_to_status(
+                base_app_update,
+                initial_update_channel,
+                entry,
+                initial_launcher_changelog,
+            ),
+            None => base_app_update,
         };
-        let initial_hud_status = dolphin_domain::DolphinHudStatus {
-            latest_download_size_bytes: startup_sync_cache.cached_hud_download_size_bytes(),
-            ..Default::default()
-        };
+        let initial_proton_status = ops::proton_ops::hydrate_proton_status_from_cache(
+            dolphin_domain::NativeProtonStatus::default(),
+            &config.dirs,
+            &startup_sync_cache,
+        );
+        let initial_hud_status = ops::hud_ops::hydrate_hud_status_from_cache(
+            dolphin_domain::DolphinHudStatus::default(),
+            &config.dirs,
+            &startup_sync_cache,
+        );
 
         let initial_game_rules = Arc::new(std::sync::RwLock::new(
             ops::game_rules_ops::load_initial_game_rules_catalog(&config.dirs.cache_dir),

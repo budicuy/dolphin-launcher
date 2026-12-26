@@ -554,10 +554,23 @@ pub(crate) fn spawn_media_sync_task(
     inner: Arc<LinuxBackendInner>,
     spec: dolphin_domain::GameManifestSpec,
 ) {
+    let _ = spawn_media_sync_task_with_idle_gate(inner, spec, false);
+}
+
+/// Spawns background media and patch-date sync tasks and returns their abort handles.
+/// When `require_idle` is `true`, each task skips network I/O if a game session is active.
+pub(crate) fn spawn_media_sync_task_with_idle_gate(
+    inner: Arc<LinuxBackendInner>,
+    spec: dolphin_domain::GameManifestSpec,
+    require_idle: bool,
+) -> [tokio::task::AbortHandle; 2] {
     let handle = inner.handle.clone();
     let inner_media = Arc::clone(&inner);
     let spec_media = spec.clone();
-    handle.spawn(async move {
+    let h_media = handle.spawn(async move {
+        if require_idle && !crate::ops::proton_ops::is_backend_idle(&inner_media) {
+            return;
+        }
         let inner_cb = Arc::clone(&inner_media);
         let gid = spec_media.game_id.clone();
         let _ = inner_media
@@ -574,7 +587,10 @@ pub(crate) fn spawn_media_sync_task(
             .await;
     });
 
-    handle.spawn(async move {
+    let h_patch = handle.spawn(async move {
+        if require_idle && !crate::ops::proton_ops::is_backend_idle(&inner) {
+            return;
+        }
         let latest_update = crate::game_cdn::fetch_latest_patch_date(&inner.http, &spec)
             .await
             .ok()
@@ -586,6 +602,7 @@ pub(crate) fn spawn_media_sync_task(
             });
         }
     });
+    [h_media.abort_handle(), h_patch.abort_handle()]
 }
 
 fn prepare_resumed_game_job(
@@ -1366,5 +1383,59 @@ mod endfield_download_ops_tests {
             "genshin",
             GameDownloadMode::FreshInstall
         ));
+    }
+
+    #[tokio::test]
+    async fn spawn_media_sync_task_with_idle_gate_returns_handles_and_skips_when_not_idle() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let url = format!("http://{addr}/media.json");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = crate::LinuxBackend::with_config(crate::LinuxBackendConfig {
+            dirs: dolphin_storage::LinuxDirs {
+                config_dir: tmp.path().join("config"),
+                data_dir: tmp.path().join("data"),
+                cache_dir: tmp.path().join("cache"),
+            },
+        })
+        .unwrap();
+        backend
+            .inner
+            .set_install_running_state("game-1", dolphin_domain::RunningState::Running);
+
+        let mut spec = (*backend
+            .inner
+            .manifest_registry
+            .all()
+            .first()
+            .expect("at least one builtin manifest"))
+        .clone();
+        spec.media_endpoint_url = Some(url.clone());
+        spec.media_image_url = Some(url);
+
+        let handles = spawn_media_sync_task_with_idle_gate(Arc::clone(&backend.inner), spec, true);
+        assert_eq!(handles.len(), 2);
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "idle-gated startup media sync must not hit network while a game is running"
+        );
     }
 }
