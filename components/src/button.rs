@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
@@ -36,6 +36,7 @@ pub struct Button {
     disabled: bool,
     navigable: bool,
     full_width: bool,
+    icon_only: bool,
     icon: Option<AnyElement>,
     sfx: Option<crate::ComponentSfxEvent>,
     neighbors: FocusNeighbors,
@@ -55,6 +56,7 @@ impl Button {
             disabled: false,
             navigable: true,
             full_width: false,
+            icon_only: false,
             icon: None,
             sfx: Some(crate::ComponentSfxEvent::Confirm),
             neighbors: FocusNeighbors::default(),
@@ -133,6 +135,14 @@ impl Button {
         self
     }
 
+    /// Renders a square icon-only button without label text, horizontal padding, or gap.
+    ///
+    /// The button's `label` remains used as the fallback element id when `.id(...)` is omitted.
+    pub fn icon_only(mut self, icon_only: bool) -> Self {
+        self.icon_only = icon_only;
+        self
+    }
+
     /// Overrides the click sound cue emitted by this button.
     pub fn sfx(mut self, sfx: Option<crate::ComponentSfxEvent>) -> Self {
         self.sfx = sfx;
@@ -196,13 +206,17 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .h(height)
-            .px(px_space)
-            .gap(gap_space)
             .rounded(radius)
             .font_family(t.typography.font_sans)
             .text_size(font_size);
 
-        if self.full_width {
+        if self.icon_only {
+            el = el.w(height).px(Pixels::ZERO).gap(Pixels::ZERO);
+        } else {
+            el = el.px(px_space).gap(gap_space);
+        }
+
+        if self.full_width && !self.icon_only {
             el = el.w_full();
         }
 
@@ -331,7 +345,11 @@ impl RenderOnce for Button {
             el = el.child(icon);
         }
 
-        let el = el.child(self.label);
+        let el = if self.icon_only {
+            el
+        } else {
+            el.child(self.label)
+        };
         if register_focus_node {
             FocusNode::new(focus_id, FocusRole::Action, el)
                 .activate_sfx(self.sfx)

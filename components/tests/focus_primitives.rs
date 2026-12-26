@@ -11,8 +11,9 @@ use dolphin_components::focus::{
 };
 use dolphin_components::{
     ActionCard, ActionMenu, ActionMenuItem, Button, ComponentSfxEvent, DesignTokens,
-    FocusScrollArea, SelectDropdown, SteppedSlider, TabActivationMode, TabItem, TabItemVariant,
-    TextInput, ToggleSwitch, init_design_system, register_component_sfx,
+    FocusScrollArea, SelectDropdown, SettingsRow, SettingsSection, SteppedSlider,
+    TabActivationMode, TabItem, TabItemVariant, TextInput, ToggleSwitch, init_design_system,
+    register_component_sfx,
 };
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement, MouseButton,
@@ -1314,6 +1315,83 @@ fn rapid_consecutive_navigates_without_draw_do_not_overshoot_or_reverse_scroll()
                     assert!(
                         after_up >= after_6_down - 0.5,
                         "Up after rapid Down without draw must not scroll further down: before={after_6_down}, after={after_up}"
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn settings_section_and_row_are_passive_and_button_icon_only_registers_directly() {
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            FocusScope::new(
+                "sec_scope",
+                ScopeLayer::Drawer,
+                SettingsSection::new()
+                    .id("sec")
+                    .header("Header", None)
+                    .child(
+                        SettingsRow::new("Row A").controls(
+                            Button::new("Save")
+                                .id("sec_btn_save")
+                                .focus_id("sec_btn_save"),
+                        ),
+                    )
+                    .child(
+                        SettingsRow::new("Row B").divider(true).controls(
+                            Button::new("Delete")
+                                .id("sec_btn_del")
+                                .focus_id("sec_btn_del")
+                                .icon_only(true),
+                        ),
+                    ),
+            )
+            .default_node("sec_btn_save")
+        }
+    }
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let win = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let win: AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(gpui::Pixels::from(520.0), gpui::Pixels::from(240.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| cx.new(|_| Host),
+                        )
+                        .expect("open window")
+                        .into();
+                    let _ = cx.update_window(win, |_, window, cx| window.draw(cx));
+                    win
+                });
+
+                let _ = win;
+                cx.update(|cx| {
+                    let nodes = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&FocusScopeId::from("sec_scope"));
+                    let ids: Vec<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+                    assert_eq!(ids, vec!["sec_btn_save", "sec_btn_del"]);
+
+                    let del_rect = find_rect(cx, "sec_scope", "sec_btn_del").expect("del rect");
+                    assert!(
+                        (del_rect.w - del_rect.h).abs() <= 1.0,
+                        "icon_only button must be square, got {del_rect:?}"
                     );
                     cx.quit();
                 });
