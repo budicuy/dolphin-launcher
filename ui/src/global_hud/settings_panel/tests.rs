@@ -2842,6 +2842,21 @@ fn general_vertical_nav_visits_language_and_toggle_grid_without_skipping() {
 
                 let scope = FocusScopeId::from("settings_panel");
                 cx.update(|cx| {
+                    let nodes = cx.global::<FocusEngine>().scope_nodes(&scope);
+                    let classic = nodes
+                        .iter()
+                        .find(|n| n.id.as_str() == "gp_set_mode_card_classic")
+                        .expect("classic card")
+                        .rect;
+                    let gamepad = nodes
+                        .iter()
+                        .find(|n| n.id.as_str() == "gp_set_mode_card_gamepad")
+                        .expect("gamepad card")
+                        .rect;
+                    assert!(
+                        (classic.h - gamepad.h).abs() <= 2.0,
+                        "Classic and Gamepad mode cards must stay equal height without wrapping: classic={classic:?}, gamepad={gamepad:?}"
+                    );
                     window
                         .update(cx, |_, window, cx| {
                             // Classic Mode -> Down must land on Language, never skip to SteamGridDB.

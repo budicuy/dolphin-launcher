@@ -215,8 +215,8 @@ pub(crate) fn settings_category_badge_count(
 impl SettingsPanel {
     /// Renders a selectable interface mode card (`Classic Mode` or `Gamepad Mode`).
     ///
-    /// Omits the card subtitle and uses `t.typography.lg()` for crisp visual balance and zero
-    /// truncation across all locales.
+    /// Omits the card subtitle and keeps `t.typography.sm()` with `.truncate()` so short mode
+    /// labels never wrap onto two lines or overflow the card border.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_interface_mode_card(
         &self,
@@ -292,9 +292,10 @@ impl SettingsPanel {
                             .flex_1()
                             .min_w_0()
                             .font_family(t.typography.font_sans)
-                            .text_size(t.typography.lg())
+                            .text_size(t.typography.sm())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.colors.text_primary)
+                            .truncate()
                             .child(title),
                     ),
             );
