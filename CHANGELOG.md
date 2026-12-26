@@ -12,6 +12,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Zero-wakeup gamepad & System Tray standby:** Disabled the unused background force-feedback polling loop, parked controller polling while a game is active or unfocused (discarding buffered in-game inputs on return), and switched **System Tray** standby to event-driven process monitoring so the supervisor uses 0% CPU and zero periodic wakeups while still reopening the launcher immediately when your game exits.
 - **Deferred background checks during gameplay:** Background update checks, game rules refreshes, runtime metadata lookups, and cache housekeeping now pause or defer while a game is running and resume automatically once you finish playing, while cached update badges remain visible immediately on reopen.
 
+### Fixed
+- **Classic Mode Game Settings keyboard navigation:** Fixed arrow keys, `Enter`, `Space`, and `Esc` not working inside the per-game **Game Settings** modal in Classic Mode, made the **Close** footer button reachable from every tab (including **Overview**), kept focus in place after exiting text fields, and ensured `Esc` closes inline confirmation dialogs or artwork search before closing the modal.
+
 ## [0.18.0] - 2026-12-26
 
 ### Added
