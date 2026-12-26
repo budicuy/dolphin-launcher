@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, VecDeque};
 
-/// Maximum number of decoded background images retained in memory.
-pub const MAX_BACKGROUND_IMAGE_CACHE: usize = 24;
+/// Maximum number of decoded background images retained in memory (active + crossfade + neighbors).
+pub const MAX_BACKGROUND_IMAGE_CACHE: usize = 4;
 
 /// Non-GPUI LRU eviction tracker and value store for cached background images.
 #[derive(Debug, Clone)]
@@ -92,6 +92,21 @@ impl<V> ImageLruCache<V> {
             self.order.remove(pos);
             self.order.push_back(key.to_string());
         }
+    }
+
+    /// Retains at most `keep_key` in the cache, removing and returning all evicted `(key, value)` pairs.
+    pub fn retain_only(&mut self, keep_key: Option<&str>) -> Vec<(String, V)> {
+        let mut evicted = Vec::new();
+        let mut retained_order = VecDeque::new();
+        while let Some(key) = self.order.pop_front() {
+            if keep_key == Some(key.as_str()) {
+                retained_order.push_back(key);
+            } else if let Some(val) = self.entries.remove(&key) {
+                evicted.push((key, val));
+            }
+        }
+        self.order = retained_order;
+        evicted
     }
 
     /// Iterates over all retained values (useful for pointer-equality checks before retiring GPUI frames).
@@ -204,32 +219,51 @@ mod tests {
 
     #[test]
     fn image_lru_cache_evicts_least_recently_used_beyond_max_capacity() {
-        assert_eq!(MAX_BACKGROUND_IMAGE_CACHE, 24);
+        assert_eq!(MAX_BACKGROUND_IMAGE_CACHE, 4);
         let mut cache = ImageLruCache::default();
 
         for idx in 0..MAX_BACKGROUND_IMAGE_CACHE {
             let evicted = cache.insert(format!("image_{idx}.webp"), idx);
             assert_eq!(evicted, None);
         }
-        assert_eq!(cache.len(), 24);
+        assert_eq!(cache.len(), 4);
 
         // Touch image_0 so image_1 becomes the least recently used entry
         assert_eq!(cache.get("image_0.webp"), Some(&0));
 
         let evicted = cache
-            .insert("image_24.webp".to_string(), 24)
-            .expect("25th insert must evict LRU");
+            .insert("image_4.webp".to_string(), 4)
+            .expect("5th insert must evict LRU");
         assert_eq!(evicted, ("image_1.webp".to_string(), 1));
         assert!(!cache.contains_key("image_1.webp"));
         assert!(cache.contains_key("image_0.webp"));
-        assert!(cache.contains_key("image_24.webp"));
-        assert_eq!(cache.len(), 24);
+        assert!(cache.contains_key("image_4.webp"));
+        assert_eq!(cache.len(), 4);
 
         // Re-inserting existing key updates value and promotes to MRU without evicting
         let reinsert_evicted = cache.insert("image_2.webp".to_string(), 200);
         assert_eq!(reinsert_evicted, None);
         assert_eq!(cache.peek("image_2.webp"), Some(&200));
         assert_eq!(cache.keys_lru_order().last().copied(), Some("image_2.webp"));
+    }
+
+    #[test]
+    fn image_lru_cache_retain_only_evicts_all_other_keys_and_preserves_order() {
+        let mut cache = ImageLruCache::new(4);
+        for idx in 0..4 {
+            cache.insert(format!("image_{idx}.webp"), idx);
+        }
+
+        let evicted = cache.retain_only(Some("image_2.webp"));
+        assert_eq!(evicted.len(), 3);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.keys_lru_order(), vec!["image_2.webp"]);
+        assert_eq!(cache.peek("image_2.webp"), Some(&2));
+
+        let evicted_all = cache.retain_only(None);
+        assert_eq!(evicted_all, vec![("image_2.webp".to_string(), 2)]);
+        assert!(cache.is_empty());
+        assert!(cache.keys_lru_order().is_empty());
     }
 
     #[test]

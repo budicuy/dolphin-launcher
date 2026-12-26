@@ -1,5 +1,6 @@
 //! `dolphin-ui`: Thin GPUI views, entity wrappers, and embedded asset sourcing.
 
+pub mod allocator;
 pub mod assets;
 pub mod entities;
 pub mod gamepad;

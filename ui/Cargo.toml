@@ -25,6 +25,7 @@ dolphin-video-player = { workspace = true }
 gpui = { workspace = true }
 async-channel = { workspace = true }
 chrono = { workspace = true }
+libc = { workspace = true }
 rust-embed = { workspace = true }
 image = { workspace = true }
 

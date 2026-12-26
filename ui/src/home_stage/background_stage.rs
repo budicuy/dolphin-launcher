@@ -323,6 +323,34 @@ impl BackgroundStage {
         cx.notify();
     }
 
+    /// Releases background prewarm/crossfade tasks, previous crossfade frame, and all non-active
+    /// cached wallpapers while keeping `active_image` intact so a visible Keep Open window never
+    /// flashes black. Returns `true` if any task or cached frame was released.
+    pub fn trim_for_low_power(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut released = false;
+        if self.prewarm_task.take().is_some() {
+            released = true;
+        }
+        if self.crossfade_cleanup_task.take().is_some() {
+            released = true;
+        }
+        let evicted = self.image_cache.retain_only(self.state.image_path());
+        if !evicted.is_empty() {
+            released = true;
+        }
+        if let Some(prev) = self.previous_image.take() {
+            released = true;
+            self.retire_frame_if_uncached(prev);
+        }
+        for (_, frame) in evicted {
+            self.retire_frame_if_uncached(frame);
+        }
+        if !self.retired_frames.is_empty() {
+            cx.notify();
+        }
+        released
+    }
+
     /// Returns whether ambient Ken Burns motion is currently paused.
     pub fn is_ambient_paused(&self) -> bool {
         self.ambient_motion_paused
@@ -563,5 +591,60 @@ impl Render for BackgroundStage {
         }
 
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::AppContext;
+
+    fn solid_render_image(rgba: [u8; 4]) -> CachedImageHandle {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba(rgba));
+        Arc::new(gpui::RenderImage::new(vec![image::Frame::new(img)]))
+    }
+
+    #[test]
+    fn trim_for_low_power_retires_inactive_frames_and_keeps_active_image() {
+        let app = gpui_platform::headless().with_quit_mode(gpui::QuitMode::Explicit);
+        app.run(|cx| {
+            cx.set_global(DesignTokens::default());
+            let stage = cx.new(BackgroundStage::new);
+
+            let active = solid_render_image([255, 0, 0, 255]);
+            let prev = solid_render_image([0, 255, 0, 255]);
+            let extra_1 = solid_render_image([0, 0, 255, 255]);
+            let extra_2 = solid_render_image([255, 255, 0, 255]);
+
+            stage.update(cx, |s, cx| {
+                s.state
+                    .begin_image_change(Some("/active.png".to_string()), true, false);
+                s.active_image = Some(Arc::clone(&active));
+                s.previous_image = Some(Arc::clone(&prev));
+                s.image_cache.insert("/active.png".to_string(), Arc::clone(&active));
+                s.image_cache.insert("/prev.png".to_string(), Arc::clone(&prev));
+                s.image_cache.insert("/extra_1.png".to_string(), Arc::clone(&extra_1));
+                s.image_cache.insert("/extra_2.png".to_string(), Arc::clone(&extra_2));
+                s.uploaded_frames.insert(Arc::as_ptr(&active) as usize);
+                s.uploaded_frames.insert(Arc::as_ptr(&prev) as usize);
+                s.uploaded_frames.insert(Arc::as_ptr(&extra_1) as usize);
+
+                assert!(s.trim_for_low_power(cx));
+                assert!(s.active_image.is_some());
+                assert!(s.previous_image.is_none());
+                assert!(s.image_cache.len() <= 1);
+                assert!(s.image_cache.contains_key("/active.png"));
+                assert_eq!(s.retired_frames_len(), 2, "uploaded prev + extra_1 must be retired");
+                assert!(
+                    !s.trim_for_low_power(cx),
+                    "second immediate trim should report nothing released"
+                );
+            });
+
+            cx.spawn(async move |cx| {
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
     }
 }
