@@ -2889,3 +2889,91 @@ fn general_vertical_nav_visits_language_and_toggle_grid_without_skipping() {
             .detach();
         });
 }
+
+#[test]
+fn updates_prefs_card_does_not_collapse_in_short_viewport() {
+    use dolphin_components::focus::{FocusEngine, FocusScopeId, init_focus_engine};
+    use dolphin_components::init_design_system;
+    use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let window = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::default();
+                        s.0.app_update.managed_install = true;
+                        s.0.app_update.update_available = true;
+                        s.0.app_update.latest_version = Some("0.17.0".to_string());
+                        s.0.app_update.changelog_history = (0..5)
+                            .map(|i| ReleaseChangelogEntry {
+                                version: format!("v0.17.{i}"),
+                                title: format!("v0.17.{i}"),
+                                body: "- Feature".to_string(),
+                                published_at: "2026-12-22T00:00:00Z".to_string(),
+                                html_url: "https://example.com".to_string(),
+                                prerelease: false,
+                            })
+                            .collect();
+                        s
+                    });
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(900.0), s.pixels(420.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                cx.new(|cx| {
+                                    let mut panel =
+                                        SettingsPanel::new(backend, library, session, cx);
+                                    panel.select_category(SettingsCategory::Updates, cx);
+                                    panel
+                                })
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw");
+                    window
+                });
+
+                let _ = window;
+                let scope = FocusScopeId::from("settings_panel");
+                cx.update(|cx| {
+                    let nodes = cx.global::<FocusEngine>().scope_nodes(&scope);
+                    let find = |id: &str| nodes.iter().find(|n| n.id.as_str() == id).map(|n| n.rect);
+                    let beta = find("gp_set_update_channel_beta").expect("beta pill");
+                    let toggle =
+                        find("gp_set_toggle_auto_check_updates").expect("auto check toggle");
+                    let changelog =
+                        find("gp_set_changelog_repo_launcher").expect("changelog github btn");
+
+                    assert!(
+                        toggle.y >= beta.bottom() - 1.0,
+                        "Update Channel and Check on Startup rows must not overlap vertically: beta={beta:?}, toggle={toggle:?}"
+                    );
+                    assert!(
+                        changelog.y >= toggle.bottom() - 1.0,
+                        "Changelog card must not overlap/clip prefs_card: toggle={toggle:?}, changelog={changelog:?}"
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}

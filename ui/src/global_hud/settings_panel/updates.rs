@@ -356,11 +356,11 @@ impl SettingsPanel {
         let prefs_card = div()
             .id("gp_set_updates_prefs_card")
             .w_full()
+            .flex_shrink_0()
             .rounded(t.radius.md)
             .bg(t.colors.bg_surface)
             .border_1()
             .border_color(t.colors.border_subtle)
-            .overflow_hidden()
             .flex()
             .flex_col()
             .child(

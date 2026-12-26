@@ -101,11 +101,16 @@ impl ActionCard {
         self
     }
 
-    /// Controls whether this card draws its own focus border and glow when focused.
-    /// Set to `false` when an enclosing outer card renders the focus ring instead.
+    /// Controls whether this card draws its own focus ring, glow, and hover fill.
+    /// Set to `false` when an enclosing outer card renders those surface states instead.
     pub fn show_focus_ring(mut self, show_focus_ring: bool) -> Self {
         self.show_focus_ring = show_focus_ring;
         self
+    }
+
+    /// Returns `true` when this card should apply its own hover background fill.
+    pub fn uses_inner_hover(&self) -> bool {
+        !self.disabled && self.show_focus_ring
     }
 
     /// Overrides the semantic SFX emitted on activation.
@@ -154,6 +159,7 @@ impl RenderOnce for ActionCard {
             .padding(self.padding)
             .resolve_style(t);
 
+        let uses_inner_hover = self.uses_inner_hover();
         let mut el = div()
             .id(self.id.0.clone())
             .bg(style.bg)
@@ -172,9 +178,9 @@ impl RenderOnce for ActionCard {
             })
             .when(draw_focus_ring, |d| d.shadow(focus_glow_shadow(t)))
             .when(self.disabled, |d| d.opacity(0.5).cursor_not_allowed())
-            .when(!self.disabled, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(t.colors.bg_surface_hover))
+            .when(!self.disabled, |d| d.cursor_pointer())
+            .when(uses_inner_hover, |d| {
+                d.hover(|s| s.bg(t.colors.bg_surface_hover))
             })
             .children(self.children);
 
@@ -201,5 +207,17 @@ impl RenderOnce for ActionCard {
             .neighbors(self.neighbors)
             .on_activate_rc(self.on_activate)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ActionCard;
+
+    #[test]
+    fn action_card_suppresses_inner_hover_when_chrome_delegated() {
+        assert!(ActionCard::new("default_card").uses_inner_hover());
+        assert!(!ActionCard::new("delegated_card").show_focus_ring(false).uses_inner_hover());
+        assert!(!ActionCard::new("disabled_card").disabled(true).uses_inner_hover());
     }
 }

@@ -701,9 +701,15 @@ impl SettingsPanel {
                 ),
             );
 
-        // Outer card renders the full-bleed background/active tint, focus ring, and glow while
-        // summary_card stays transparent with its own non-overlapping hit/focus area above footer.
+        // Outer card renders the full-bleed background/active tint, hover fill, focus ring, and
+        // glow while summary_card stays transparent with its own non-overlapping hit/focus area.
+        let shell_id = if is_install_dir {
+            "gp_set_storage_hero_shell_games"
+        } else {
+            "gp_set_storage_hero_shell_prefixes"
+        };
         div()
+            .id(shell_id)
             .relative()
             .flex_1()
             .min_w_0()
@@ -711,6 +717,7 @@ impl SettingsPanel {
             .p(t.scale.pixels(12.0))
             .rounded(t.radius.lg)
             .bg(bg_col)
+            .hover(|s| s.bg(t.colors.bg_surface_hover))
             .border(outer_border_width)
             .border_color(outer_border)
             .when(card_focused, |d| d.shadow(focus_glow_shadow(t)))
