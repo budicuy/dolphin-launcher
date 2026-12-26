@@ -213,13 +213,16 @@ pub(crate) fn settings_category_badge_count(
 
 /// Category tabs displayed in the sticky left rail of [`SettingsPanel`].
 impl SettingsPanel {
+    /// Renders a selectable interface mode card (`Classic Mode` or `Gamepad Mode`).
+    ///
+    /// Omits the card subtitle and uses `t.typography.lg()` for crisp visual balance and zero
+    /// truncation across all locales.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_interface_mode_card(
         &self,
         id: &'static str,
         icon_path: &'static str,
         title: &'static str,
-        subtitle: &'static str,
         active: bool,
         target_gamepad_mode: bool,
         t: &DesignTokens,
@@ -288,24 +291,11 @@ impl SettingsPanel {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .truncate()
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_muted)
-                                    .truncate()
-                                    .child(subtitle),
-                            ),
+                            .font_family(t.typography.font_sans)
+                            .text_size(t.typography.lg())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child(title),
                     ),
             );
         div().flex_1().min_w_0().child(card).into_any_element()

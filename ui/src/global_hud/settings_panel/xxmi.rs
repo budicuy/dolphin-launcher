@@ -25,8 +25,8 @@ impl SettingsPanel {
             .into_any_element()
     }
 
-    /// Renders the `XXMI Mods` category as a compact experimental warning strip plus two passive
-    /// `SettingsSection` cards (Core Runtime & Manager, and single-row Game Importers).
+    /// Renders the `XXMI Mods` category with the stacked experimental warning banner plus two
+    /// passive `SettingsSection` cards (Core Runtime & Manager, and single-row Game Importers).
     ///
     /// Active confirmation `FocusScope` strips render inline immediately beneath their owning row
     /// using a top hairline divider and left accent bar (no double border, no glow clipping) and
@@ -75,35 +75,33 @@ impl SettingsPanel {
 
         let mut items: Vec<AnyElement> = Vec::new();
 
-        // 0. Compact single-strip experimental notice.
+        // 0. Experimental Feature Warning Banner (restored original stacked layout).
         items.push(
             div()
                 .id("gp_set_xxmi_experimental_banner")
                 .w_full()
-                .px(t.scale.space_md())
-                .py(t.scale.space_xs())
+                .p(t.scale.space_md())
                 .bg(t.colors.bg_surface)
                 .border_1()
                 .border_color(t.colors.warning)
                 .rounded(t.radius.md)
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(t.scale.space_xs())
-                .child(Self::xxmi_status_badge(
-                    cx.tr("settings.xxmi_experimental_short"),
-                    t.colors.warning,
-                    t.colors.warning,
-                    t,
-                ))
+                .flex_col()
+                .gap(t.scale.space_xxs())
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(t.scale.pixels(180.0))
+                        .font_family(t.typography.font_sans)
+                        .text_size(t.typography.sm())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.warning)
+                        .child(cx.tr("settings.xxmi_experimental_badge")),
+                )
+                .child(
+                    div()
                         .font_family(t.typography.font_sans)
                         .text_size(t.typography.xs())
                         .text_color(t.colors.text_secondary)
-                        .child(cx.tr("settings.xxmi_experimental_warning_short")),
+                        .child(cx.tr("settings.xxmi_experimental_warning")),
                 )
                 .into_any_element(),
         );

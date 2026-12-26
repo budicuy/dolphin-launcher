@@ -2790,3 +2790,102 @@ fn general_sliders_expand_controls_width_when_font_scale_exceeds_ui_scale() {
             .detach();
         });
 }
+
+#[test]
+fn general_vertical_nav_visits_language_and_toggle_grid_without_skipping() {
+    use dolphin_components::focus::{
+        FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+        init_focus_engine,
+    };
+    use dolphin_components::init_design_system;
+    use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let window = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| SessionEntity::default());
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1100.0), s.pixels(800.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                cx.new(|cx| {
+                                    let mut panel =
+                                        SettingsPanel::new(backend, library, session, cx);
+                                    panel.select_category(SettingsCategory::General, cx);
+                                    panel
+                                })
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw");
+                    window
+                });
+
+                let scope = FocusScopeId::from("settings_panel");
+                cx.update(|cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            // Classic Mode -> Down must land on Language, never skip to SteamGridDB.
+                            let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                &FocusNodeId::from("gp_set_mode_card_classic"),
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_language_dropdown"))
+                            );
+
+                            // System Tray -> Up must land on the bottom toggle row, never skip to Font Size.
+                            let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                &FocusNodeId::from("gp_settings_lifecycle_system_tray"),
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Up),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            let landed = cx
+                                .global::<FocusEngine>()
+                                .active_node(&scope)
+                                .map(|n| n.as_str());
+                            assert!(
+                                matches!(
+                                    landed,
+                                    Some("gp_set_toggle_navigation_guide")
+                                        | Some("gp_set_toggle_brand_logo")
+                                ),
+                                "System Tray -> Up must land on bottom toggle row, got {landed:?}"
+                            );
+                        })
+                        .expect("general vertical nav");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}

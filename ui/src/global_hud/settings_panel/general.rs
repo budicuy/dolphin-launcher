@@ -23,7 +23,6 @@ impl SettingsPanel {
                 "gp_set_mode_card_classic",
                 "icons/monitor.svg",
                 cx.tr("settings.general_interface_mode_classic"),
-                cx.tr("settings.general_interface_mode_classic_desc"),
                 !gamepad_active,
                 false,
                 t,
@@ -33,7 +32,6 @@ impl SettingsPanel {
                 "gp_set_mode_card_gamepad",
                 "icons/gamepad.svg",
                 cx.tr("settings.general_interface_mode_gamepad"),
-                cx.tr("settings.general_interface_mode_gamepad_desc"),
                 gamepad_active,
                 true,
                 t,
@@ -45,7 +43,6 @@ impl SettingsPanel {
             .child(
                 SettingsRow::new(cx.tr("settings.general_interface_mode"))
                     .id("gp_set_row_gamepad_mode_ui")
-                    .subtitle(cx.tr("settings.general_interface_mode_desc"))
                     .stacked(true)
                     .controls(mode_cards),
             )
@@ -53,7 +50,6 @@ impl SettingsPanel {
                 SettingsRow::new(cx.tr("settings.general_language"))
                     .id("gp_set_row_language")
                     .divider(true)
-                    .subtitle(cx.tr("settings.general_language_desc"))
                     .controls(
                         div()
                             .w(t.scale.control_height_lg() * 5.2)
@@ -62,9 +58,10 @@ impl SettingsPanel {
             );
 
         // Section 2: Inline responsive sliders and 2x2 hairline toggle grid for 2D navigation.
+        // Control descriptions are intentionally omitted on General & UI (except SteamGridDB)
+        // to eliminate truncation across locales.
         let toggle_cell = |id: &'static str,
                            title: &'static str,
-                           subtitle: &'static str,
                            toggle: &Entity<ToggleSwitch>,
                            left_divider: bool| {
             div()
@@ -84,26 +81,11 @@ impl SettingsPanel {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_xxs())
-                        .child(
-                            div()
-                                .font_family(t.typography.font_sans)
-                                .text_size(t.typography.body())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .truncate()
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .font_family(t.typography.font_sans)
-                                .text_size(t.typography.sm())
-                                .text_color(t.colors.text_secondary)
-                                .truncate()
-                                .child(subtitle),
-                        ),
+                        .font_family(t.typography.font_sans)
+                        .text_size(t.typography.body())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.text_primary)
+                        .child(title),
                 )
                 .child(div().flex_shrink_0().child(toggle.clone()))
         };
@@ -121,14 +103,12 @@ impl SettingsPanel {
                     .child(toggle_cell(
                         "gp_set_row_ui_sfx",
                         cx.tr("settings.general_ui_sfx"),
-                        cx.tr("settings.general_ui_sfx_desc"),
                         &self.ui_sound_effects_toggle,
                         false,
                     ))
                     .child(toggle_cell(
                         "gp_set_row_startup_video",
                         cx.tr("settings.general_startup_video"),
-                        cx.tr("settings.general_startup_video_desc"),
                         &self.startup_video_toggle,
                         true,
                     )),
@@ -142,14 +122,12 @@ impl SettingsPanel {
                     .child(toggle_cell(
                         "gp_set_row_navigation_guide",
                         cx.tr("settings.general_nav_guide"),
-                        cx.tr("settings.general_nav_guide_desc"),
                         &self.navigation_guide_toggle,
                         false,
                     ))
                     .child(toggle_cell(
                         "gp_set_row_brand_logo",
                         cx.tr("settings.general_brand_logo"),
-                        cx.tr("settings.general_brand_logo_desc"),
                         &self.brand_logo_toggle,
                         true,
                     )),
@@ -168,7 +146,6 @@ impl SettingsPanel {
             .child(
                 SettingsRow::new(cx.tr("settings.general_ui_scale"))
                     .id("gp_set_row_ui_scale")
-                    .subtitle(cx.tr("settings.general_ui_scale_desc"))
                     .controls_flex(slider_min_w, Some(slider_max_w))
                     .controls(div().w_full().child(self.ui_scale_slider.clone())),
             )
@@ -176,7 +153,6 @@ impl SettingsPanel {
                 SettingsRow::new(cx.tr("settings.general_font_size"))
                     .id("gp_set_row_font_size")
                     .divider(true)
-                    .subtitle(cx.tr("settings.general_font_size_desc"))
                     .controls_flex(slider_min_w, Some(slider_max_w))
                     .controls(div().w_full().child(self.font_size_slider.clone())),
             )
@@ -347,7 +323,6 @@ impl SettingsPanel {
             .child(
                 SettingsRow::new(cx.tr("settings.general_after_launch"))
                     .id("gp_set_row_after_launch")
-                    .subtitle(cx.tr("settings.general_after_launch_desc"))
                     .controls(lifecycle_pill),
             )
             .child(sgdb_block);
