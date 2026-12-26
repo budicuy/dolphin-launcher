@@ -52,6 +52,9 @@ pub struct RegisteredNode {
     pub sfx: FocusNodeSfx,
     pub neighbors: FocusNeighbors,
     pub scroll_handle: Option<ScrollHandle>,
+    /// Scroll offset (`offset().y`) observed when `rect` was registered during prepaint.
+    /// Lets immediate pre-draw scrolling compensate for prior `set_offset` calls in the same frame.
+    pub registered_scroll_y: f32,
     pub is_active_item: bool,
     pub enter_content_group: Option<FocusGroupId>,
     pub callbacks: FocusNodeCallbacks,
@@ -1238,9 +1241,11 @@ fn scroll_node_into_view_now(scope: &ScopeState, target: &RegisteredNode) -> (bo
         return (false, false);
     }
     let (is_first, is_last) = vertical_row_extremes(&scope.nodes, target);
+    let mut eff_rect = target.rect;
+    eff_rect.y += f32::from(handle.offset().y) - target.registered_scroll_y;
     let changed = scroll_rect_into_view(
         handle,
-        target.rect,
+        eff_rect,
         is_first,
         is_last,
         DEFAULT_SCROLL_MARGIN_PX,
@@ -1445,6 +1450,7 @@ mod tests {
             sfx: FocusNodeSfx::default(),
             neighbors: FocusNeighbors::default(),
             scroll_handle: None,
+            registered_scroll_y: 0.0,
             is_active_item: false,
             enter_content_group: None,
             callbacks,

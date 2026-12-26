@@ -63,6 +63,7 @@ pub struct AddLocalGameModal {
     submit_error: Option<String>,
     suppress_title_observer: bool,
     suppress_exe_observer: bool,
+    body_scroll: ScrollHandle,
     recommendations_scroll: ScrollHandle,
     artwork_grid_scroll: ScrollHandle,
     focus_handle: FocusHandle,
@@ -183,6 +184,7 @@ impl AddLocalGameModal {
             submit_error: None,
             suppress_title_observer: false,
             suppress_exe_observer: false,
+            body_scroll: ScrollHandle::new(),
             recommendations_scroll: ScrollHandle::new(),
             artwork_grid_scroll: ScrollHandle::new(),
             focus_handle,
@@ -1292,6 +1294,7 @@ impl Render for AddLocalGameModal {
             );
 
         let frame = PopupFrame::new(cx.tr("add_local.title"), body)
+            .body_scroll(self.body_scroll.clone())
             .max_width(t.scale.pixels(640.0))
             .footer(footer)
             .on_close({
@@ -1525,5 +1528,63 @@ mod tests {
             })
             .detach();
         });
+    }
+
+    #[test]
+    fn add_local_game_form_nodes_inherit_body_scroll_handle() {
+        use dolphin_components::focus::{FocusEngine, FocusScopeId, init_focus_engine};
+        use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.spawn(async move |cx| {
+                    let win = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        init_focus_engine(cx);
+                        let backend = Arc::new(MockAddLocalBackend::new());
+                        let nav = cx.new(|_| {
+                            let mut n = NavigationEntity::default();
+                            n.open_popup(dolphin_domain::ActivePopup::AddLocalGame);
+                            n
+                        });
+                        let session = cx.new(|_| SessionEntity::new());
+                        cx.open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(t.scale.pixels(1024.0), t.scale.pixels(768.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            move |_, cx| {
+                                cx.new(|cx| AddLocalGameModal::new(backend, nav, session, cx))
+                            },
+                        )
+                        .expect("open AddLocalGameModal window")
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+                    cx.update(|cx| {
+                        let _ = cx.update_window(any_win, |_, win, cx| {
+                            let _ = win.draw(cx);
+                        });
+                        let nodes = cx
+                            .global::<FocusEngine>()
+                            .scope_nodes(&FocusScopeId::from(ADD_LOCAL_GAME_SCOPE_ID));
+                        let title_node = nodes
+                            .iter()
+                            .find(|n| n.id.as_str() == "add_local_title_input")
+                            .expect("add_local_title_input registered");
+                        assert!(
+                            title_node.scroll_handle.is_some(),
+                            "AddLocalGameModal form fields must inherit PopupFrame body_scroll handle"
+                        );
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
     }
 }

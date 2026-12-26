@@ -797,6 +797,7 @@ mod tests {
                             sfx: FocusNodeSfx::default(),
                             neighbors: Default::default(),
                             scroll_handle: None,
+                            registered_scroll_y: 0.0,
                             is_active_item: false,
                             enter_content_group: None,
                             callbacks: FocusNodeCallbacks::default(),

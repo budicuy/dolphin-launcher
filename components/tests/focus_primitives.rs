@@ -1196,3 +1196,128 @@ fn focus_scroll_area_scrolls_immediately_on_navigate_and_isolates_nested_scope()
             .detach();
         });
 }
+
+#[test]
+fn rapid_consecutive_navigates_without_draw_do_not_overshoot_or_reverse_scroll() {
+    struct Host {
+        scroll_handle: gpui::ScrollHandle,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let mut list = FocusScrollArea::new("rapid_scroll", self.scroll_handle.clone())
+                .w_full()
+                .h(gpui::Pixels::from(160.0))
+                .flex()
+                .flex_col()
+                .gap(gpui::Pixels::from(8.0));
+
+            for i in 0..12 {
+                let id = format!("rapid_btn_{i}");
+                list = list.child(
+                    Button::new(format!("Item {i}"))
+                        .id(gpui::SharedString::from(id.clone()))
+                        .focus_id(id),
+                );
+            }
+
+            FocusScope::new(
+                "rapid_scope",
+                ScopeLayer::Drawer,
+                FocusGroup::new("rapid_group", list),
+            )
+            .default_node("rapid_btn_0")
+        }
+    }
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            let scroll_handle = gpui::ScrollHandle::new();
+            let handle_for_host = scroll_handle.clone();
+            cx.spawn(async move |cx| {
+                let win = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let win: AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(gpui::Pixels::from(400.0), gpui::Pixels::from(240.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                cx.new(|_| Host {
+                                    scroll_handle: handle_for_host,
+                                })
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    let _ = cx.update_window(win, |_, window, cx| window.draw(cx));
+                    win
+                });
+
+                cx.update(|cx| {
+                    // Snapshot button 6's prepainted rect at offset 0 before issuing rapid commands.
+                    let rect_btn_6 = find_rect(cx, "rapid_scope", "rapid_btn_6").expect("btn_6");
+                    let vp = scroll_handle.bounds();
+                    let vp_top = f32::from(vp.origin.y);
+                    let vp_h = f32::from(vp.size.height);
+                    let max_y = f32::from(scroll_handle.max_offset().y);
+                    let expected_y_at_6 = dolphin_components::focus::engine::compute_scroll_offset_for_rect(
+                        0.0,
+                        max_y,
+                        vp_top,
+                        vp_h,
+                        rect_btn_6,
+                        false,
+                        false,
+                        24.0,
+                    )
+                    .expect("expected offset");
+
+                    // Fire 6 consecutive Down commands WITHOUT calling window.draw() in between.
+                    win.update(cx, |_, window, cx| {
+                        for _ in 0..6 {
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        }
+                    })
+                    .expect("rapid down");
+
+                    let after_6_down = f32::from(scroll_handle.offset().y);
+                    assert!(
+                        (after_6_down - expected_y_at_6).abs() <= 1.0,
+                        "rapid Down x6 without draw must not overshoot: expected={expected_y_at_6}, got={after_6_down}"
+                    );
+
+                    // Immediately press Up without drawing: offset must NOT scroll further down.
+                    win.update(cx, |_, window, cx| {
+                        let _ = FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Up),
+                            FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                    })
+                    .expect("rapid up");
+
+                    let after_up = f32::from(scroll_handle.offset().y);
+                    assert!(
+                        after_up >= after_6_down - 0.5,
+                        "Up after rapid Down without draw must not scroll further down: before={after_6_down}, after={after_up}"
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}

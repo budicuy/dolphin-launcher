@@ -438,6 +438,10 @@ impl Element for FocusNode {
         if let Some(engine) = cx.try_global::<FocusEngine>()
             && let Some((scope_id, group_id, scroll_handle)) = engine.ambient_prepaint_context()
         {
+            let registered_scroll_y = scroll_handle
+                .as_ref()
+                .map(|h| f32::from(h.offset().y))
+                .unwrap_or(0.0);
             let node = RegisteredNode {
                 id: self.id.clone(),
                 scope_id,
@@ -447,6 +451,7 @@ impl Element for FocusNode {
                 sfx: self.sfx,
                 neighbors: self.neighbors.clone(),
                 scroll_handle,
+                registered_scroll_y,
                 is_active_item: self.is_active_item,
                 enter_content_group: self.enter_content_group.clone(),
                 callbacks: self.callbacks.clone(),
