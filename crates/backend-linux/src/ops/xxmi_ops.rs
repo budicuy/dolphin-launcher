@@ -63,11 +63,24 @@ struct CachedXxmiRelease {
     failure_backoff_until_unix: u64,
     #[serde(default)]
     assets: Vec<CachedXxmiAsset>,
+    #[serde(default)]
+    etag: Option<String>,
+}
+
+impl CachedXxmiRelease {
+    /// Returns `true` when this cache entry holds both a version tag and downloadable asset URLs.
+    fn has_usable_assets(&self) -> bool {
+        !self.tag.is_empty() && !self.assets.is_empty()
+    }
 }
 
 #[derive(Debug)]
 enum XxmiFetchResult {
     Fetched(CachedXxmiRelease),
+    NotModified {
+        fetched_at_unix: u64,
+        etag: Option<String>,
+    },
     RateLimited { until: u64, message: String },
     Failed { until: u64, message: String },
 }
@@ -115,6 +128,7 @@ fn merge_and_save_xxmi_cache(path: &Path, incoming: &XxmiReleaseCacheFile) {
             if !inc.assets.is_empty() {
                 cur.assets = inc.assets.clone();
             }
+            cur.etag = inc.etag.clone();
             cur.rate_limited_until_unix = inc.rate_limited_until_unix;
             cur.failure_backoff_until_unix = inc.failure_backoff_until_unix;
         } else {
@@ -1019,21 +1033,24 @@ pub fn sync_libs_dlls_into_package(libs_dir: &Path, pkg_dir: &Path) -> Result<()
 }
 
 /// Fetches the latest GitHub release JSON for `repo` via the standard REST API
-/// with a 4 MiB response cap, 15s timeout, and two-tier rate-limit / failure cooldowns.
+/// with a 4 MiB response cap, 15s timeout, optional `If-None-Match` ETag revalidation
+/// (`304 Not Modified` consumes zero GitHub API quota), and two-tier cooldowns.
 async fn fetch_latest_github_release(
     http: &reqwest::Client,
     api_url: &str,
     repo: &str,
+    cached_etag: Option<&str>,
 ) -> XxmiFetchResult {
     let now = unix_now_secs();
-    let resp = match http
+    let mut req = http
         .get(api_url)
         .header(reqwest::header::USER_AGENT, GITHUB_USER_AGENT)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .timeout(std::time::Duration::from_secs(XXMI_API_TIMEOUT_SECS))
-        .send()
-        .await
-    {
+        .timeout(std::time::Duration::from_secs(XXMI_API_TIMEOUT_SECS));
+    if let Some(etag) = cached_etag.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
             return XxmiFetchResult::Failed {
@@ -1044,6 +1061,23 @@ async fn fetch_latest_github_release(
     };
 
     let status = resp.status();
+    let response_etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return XxmiFetchResult::NotModified {
+            fetched_at_unix: now,
+            etag: response_etag.or_else(|| {
+                cached_etag
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            }),
+        };
+    }
     if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS
     {
         let until = crate::ops::changelog_cache::parse_rate_limit_until(status, resp.headers(), now);
@@ -1110,11 +1144,15 @@ async fn fetch_latest_github_release(
                 size: a.size,
             })
             .collect(),
+        etag: response_etag,
     })
 }
 
-/// Resolves a release's tag and downloadable assets for an explicit install/update,
-/// reusing fresh cached `assets` when available and failing fast when rate-limited.
+/// Resolves a release's tag and downloadable assets for an explicit install/update.
+///
+/// Reuses fresh cached assets within the 30-minute TTL, sends `If-None-Match` on revalidation,
+/// and falls back to stale cached assets during rate limits or transient failures (matching
+/// `local-runtime/src/cache.rs`) so downloads stay available whenever release URLs are cached.
 async fn resolve_xxmi_release_for_install(
     http: &reqwest::Client,
     dirs: &LinuxDirs,
@@ -1124,28 +1162,65 @@ async fn resolve_xxmi_release_for_install(
     let cache_path = xxmi_release_cache_path(dirs);
     let cache = load_xxmi_release_cache(&cache_path);
     let now = unix_now_secs();
-    if let Some(entry) = cache.entries.get(repo) {
-        if !entry.tag.is_empty()
-            && !entry.assets.is_empty()
+    let existing = cache.entries.get(repo);
+    let has_stale = existing.is_some_and(CachedXxmiRelease::has_usable_assets);
+    if let Some(entry) = existing {
+        if entry.has_usable_assets()
             && entry.fetched_at_unix > 0
             && now.saturating_sub(entry.fetched_at_unix) < XXMI_CACHE_TTL_SECS
         {
             return Ok(entry.clone());
         }
         if entry.rate_limited_until_unix > now {
+            if entry.has_usable_assets() {
+                return Ok(entry.clone());
+            }
             return Err(BackendError::Network(format!(
                 "GitHub API rate limit active for {repo}; retry in {}s",
                 entry.rate_limited_until_unix.saturating_sub(now)
             )));
         }
+        if entry.failure_backoff_until_unix > now {
+            if entry.has_usable_assets() {
+                return Ok(entry.clone());
+            }
+            return Err(BackendError::Network(format!(
+                "GitHub API temporarily unavailable for {repo}; retry in {}s",
+                entry.failure_backoff_until_unix.saturating_sub(now)
+            )));
+        }
     }
 
-    match fetch_latest_github_release(http, api_url, repo).await {
+    // Send If-None-Match only when cached tag + assets exist so a 304 always has valid URLs.
+    let cached_etag = existing
+        .filter(|e| e.has_usable_assets())
+        .and_then(|e| e.etag.as_deref());
+
+    match fetch_latest_github_release(http, api_url, repo, cached_etag).await {
         XxmiFetchResult::Fetched(fresh) => {
             let mut update = XxmiReleaseCacheFile::default();
             update.entries.insert(repo.to_string(), fresh.clone());
             merge_and_save_xxmi_cache(&cache_path, &update);
             Ok(fresh)
+        }
+        XxmiFetchResult::NotModified {
+            fetched_at_unix,
+            etag,
+        } => {
+            if let Some(mut refreshed) = existing.filter(|e| e.has_usable_assets()).cloned() {
+                refreshed.fetched_at_unix = fetched_at_unix;
+                refreshed.etag = etag;
+                refreshed.rate_limited_until_unix = 0;
+                refreshed.failure_backoff_until_unix = 0;
+                let mut update = XxmiReleaseCacheFile::default();
+                update.entries.insert(repo.to_string(), refreshed.clone());
+                merge_and_save_xxmi_cache(&cache_path, &update);
+                Ok(refreshed)
+            } else {
+                Err(BackendError::Network(format!(
+                    "GitHub returned 304 Not Modified for {repo} without cached assets"
+                )))
+            }
         }
         XxmiFetchResult::RateLimited { until, message } => {
             let mut update = XxmiReleaseCacheFile::default();
@@ -1157,7 +1232,11 @@ async fn resolve_xxmi_release_for_install(
                 },
             );
             merge_and_save_xxmi_cache(&cache_path, &update);
-            Err(BackendError::Network(message))
+            if has_stale && let Some(stale) = existing {
+                Ok(stale.clone())
+            } else {
+                Err(BackendError::Network(message))
+            }
         }
         XxmiFetchResult::Failed { until, message } => {
             let mut update = XxmiReleaseCacheFile::default();
@@ -1169,7 +1248,11 @@ async fn resolve_xxmi_release_for_install(
                 },
             );
             merge_and_save_xxmi_cache(&cache_path, &update);
-            Err(BackendError::Network(message))
+            if has_stale && let Some(stale) = existing {
+                Ok(stale.clone())
+            } else {
+                Err(BackendError::Network(message))
+            }
         }
     }
 }
@@ -1697,6 +1780,11 @@ impl LinuxBackend {
             let mut tasks = tokio::task::JoinSet::new();
             for pkg in XxmiPackageId::ALL {
                 let cached_outcome = resolve_task_cached(pkg.repo());
+                let cached_etag = disk_cache
+                    .entries
+                    .get(pkg.repo())
+                    .filter(|e| e.has_usable_assets())
+                    .and_then(|e| e.etag.clone());
                 let http = inner.http.clone();
                 tasks.spawn(async move {
                     let outcome = if let Some(c) = cached_outcome {
@@ -1704,7 +1792,13 @@ impl LinuxBackend {
                     } else {
                         let url = latest_release_api_url(pkg.repo());
                         XxmiTaskOutcome::Live(
-                            fetch_latest_github_release(&http, &url, pkg.repo()).await,
+                            fetch_latest_github_release(
+                                &http,
+                                &url,
+                                pkg.repo(),
+                                cached_etag.as_deref(),
+                            )
+                            .await,
                         )
                     };
                     (Some(pkg), outcome)
@@ -1712,6 +1806,11 @@ impl LinuxBackend {
             }
             {
                 let cached_outcome = resolve_task_cached(NRMM_GITHUB_REPO);
+                let cached_etag = disk_cache
+                    .entries
+                    .get(NRMM_GITHUB_REPO)
+                    .filter(|e| e.has_usable_assets())
+                    .and_then(|e| e.etag.clone());
                 let http = inner.http.clone();
                 tasks.spawn(async move {
                     let outcome = if let Some(c) = cached_outcome {
@@ -1719,7 +1818,13 @@ impl LinuxBackend {
                     } else {
                         let url = latest_release_api_url(NRMM_GITHUB_REPO);
                         XxmiTaskOutcome::Live(
-                            fetch_latest_github_release(&http, &url, NRMM_GITHUB_REPO).await,
+                            fetch_latest_github_release(
+                                &http,
+                                &url,
+                                NRMM_GITHUB_REPO,
+                                cached_etag.as_deref(),
+                            )
+                            .await,
                         )
                     };
                     (None, outcome)
@@ -1759,6 +1864,34 @@ impl LinuxBackend {
                                 }
                             }
                             cache_updates.entries.insert(repo.to_string(), fresh);
+                        }
+                        XxmiTaskOutcome::Live(XxmiFetchResult::NotModified {
+                            fetched_at_unix,
+                            etag,
+                        }) => {
+                            if let Some(mut refreshed) = disk_cache
+                                .entries
+                                .get(repo)
+                                .filter(|e| e.has_usable_assets())
+                                .cloned()
+                            {
+                                let normalized = normalize_version_tag(&refreshed.tag);
+                                match pkg_opt {
+                                    Some(pkg) => {
+                                        rt.latest_versions.insert(pkg, normalized);
+                                        rt.errors.remove(&pkg);
+                                    }
+                                    None => {
+                                        rt.nrmm_latest_version = Some(normalized);
+                                        rt.nrmm_error = None;
+                                    }
+                                }
+                                refreshed.fetched_at_unix = fetched_at_unix;
+                                refreshed.etag = etag;
+                                refreshed.rate_limited_until_unix = 0;
+                                refreshed.failure_backoff_until_unix = 0;
+                                cache_updates.entries.insert(repo.to_string(), refreshed);
+                            }
                         }
                         XxmiTaskOutcome::Live(XxmiFetchResult::RateLimited { until, message }) => {
                             let entry = cache_updates.entries.entry(repo.to_string()).or_default();
@@ -2833,6 +2966,7 @@ mod tests {
                     browser_download_url: "https://github.com/Aglglg/No-Reload-Mod-Manager/releases/download/v1.4.2/nrmm-linux.AppImage".to_string(),
                     size: 1024,
                 }],
+                etag: None,
             },
         );
         save_xxmi_release_cache(&cache_path, &cache);
@@ -3007,6 +3141,7 @@ mod tests {
                 rate_limited_until_unix: 0,
                 failure_backoff_until_unix: 0,
                 assets: vec![],
+                etag: None,
             },
         );
         save_xxmi_release_cache(&cache_path, &cache);
@@ -3018,7 +3153,7 @@ mod tests {
         )
         .await;
         let http = reqwest::Client::new();
-        let res = fetch_latest_github_release(&http, &rl_url, NRMM_GITHUB_REPO).await;
+        let res = fetch_latest_github_release(&http, &rl_url, NRMM_GITHUB_REPO, None).await;
         match res {
             XxmiFetchResult::RateLimited { until, .. } => {
                 assert!(until <= now + crate::ops::changelog_cache::MAX_RATE_LIMIT_BACKOFF_SECS + 5);
@@ -3036,7 +3171,7 @@ mod tests {
         assert!(entry.rate_limited_until_unix > now);
 
         let (err_url, _) = spawn_xxmi_mock_server(500, vec![], "boom".into()).await;
-        match fetch_latest_github_release(&http, &err_url, NRMM_GITHUB_REPO).await {
+        match fetch_latest_github_release(&http, &err_url, NRMM_GITHUB_REPO, None).await {
             XxmiFetchResult::Failed { until, .. } => {
                 assert!(until >= now + crate::ops::changelog_cache::FAILURE_BACKOFF_SECS - 5);
             }
@@ -3097,6 +3232,7 @@ mod tests {
                     browser_download_url: "https://example.com/nrmm.AppImage".into(),
                     size: 123,
                 }],
+                etag: None,
             },
         );
         save_xxmi_release_cache(&cache_path, &on_disk);
@@ -3110,6 +3246,7 @@ mod tests {
                 rate_limited_until_unix: 0,
                 failure_backoff_until_unix: 400,
                 assets: vec![],
+                etag: None,
             },
         );
         merge_and_save_xxmi_cache(&cache_path, &stale_snapshot);
@@ -3187,5 +3324,190 @@ mod tests {
             assert!(rt.lock_unpoisoned().nrmm_busy);
         }
         assert!(!rt.lock_unpoisoned().nrmm_busy);
+    }
+
+    #[tokio::test]
+    async fn resolve_xxmi_release_falls_back_to_stale_assets_on_cooldown_and_rate_limit() {
+        use std::sync::atomic::Ordering;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let cache_path = xxmi_release_cache_path(&dirs);
+        std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+        let now = unix_now_secs();
+        let stale_json = serde_json::json!({
+            "entries": {
+                "SpectrumQT/WWMI-Package": {
+                    "tag": "v1.2.2",
+                    "fetched_at_unix": now.saturating_sub(4000),
+                    "rate_limited_until_unix": now + 600,
+                    "failure_backoff_until_unix": 0,
+                    "assets": [{
+                        "name": "WWMI-PACKAGE-v1.2.2.zip",
+                        "browser_download_url": "https://github.com/SpectrumQT/WWMI-Package/releases/download/v1.2.2/WWMI-PACKAGE-v1.2.2.zip",
+                        "size": 78751
+                    }]
+                }
+            }
+        });
+        std::fs::write(&cache_path, serde_json::to_vec(&stale_json).unwrap()).unwrap();
+
+        let (rl_url, hits) = spawn_xxmi_mock_server(
+            429,
+            vec![("Retry-After".into(), "300".into())],
+            "rate limited".into(),
+        )
+        .await;
+        let http = reqwest::Client::new();
+
+        // Active rate-limit cooldown with usable cached assets returns stale entry without hitting API.
+        let cached = resolve_xxmi_release_for_install(&http, &dirs, XxmiPackageId::Wwmi.repo(), &rl_url)
+            .await
+            .expect("cooldown must fall back to stale assets");
+        assert_eq!(cached.tag, "v1.2.2");
+        assert_eq!(cached.assets.len(), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // Expired cooldown hitting live 429 records cooldown, keeps assets, and returns stale entry.
+        let expired_cd_json = serde_json::json!({
+            "entries": {
+                "SpectrumQT/WWMI-Package": {
+                    "tag": "v1.2.2",
+                    "fetched_at_unix": now.saturating_sub(4000),
+                    "rate_limited_until_unix": 0,
+                    "failure_backoff_until_unix": 0,
+                    "assets": [{
+                        "name": "WWMI-PACKAGE-v1.2.2.zip",
+                        "browser_download_url": "https://github.com/SpectrumQT/WWMI-Package/releases/download/v1.2.2/WWMI-PACKAGE-v1.2.2.zip",
+                        "size": 78751
+                    }]
+                }
+            }
+        });
+        std::fs::write(&cache_path, serde_json::to_vec(&expired_cd_json).unwrap()).unwrap();
+        let fallback = resolve_xxmi_release_for_install(&http, &dirs, XxmiPackageId::Wwmi.repo(), &rl_url)
+            .await
+            .expect("live 429 must fall back to stale assets");
+        assert_eq!(fallback.tag, "v1.2.2");
+        assert_eq!(fallback.assets.len(), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let persisted = load_xxmi_release_cache(&cache_path);
+        let entry = persisted.entries.get(XxmiPackageId::Wwmi.repo()).unwrap();
+        assert_eq!(entry.tag, "v1.2.2");
+        assert_eq!(entry.assets.len(), 1);
+        assert!(entry.rate_limited_until_unix > now);
+
+        // Active failure backoff with usable cached assets also returns stale entry with 0 extra hits.
+        let backoff_json = serde_json::json!({
+            "entries": {
+                "SpectrumQT/WWMI-Package": {
+                    "tag": "v1.2.2",
+                    "fetched_at_unix": now.saturating_sub(4000),
+                    "rate_limited_until_unix": 0,
+                    "failure_backoff_until_unix": now + 300,
+                    "assets": [{
+                        "name": "WWMI-PACKAGE-v1.2.2.zip",
+                        "browser_download_url": "https://github.com/SpectrumQT/WWMI-Package/releases/download/v1.2.2/WWMI-PACKAGE-v1.2.2.zip",
+                        "size": 78751
+                    }]
+                }
+            }
+        });
+        std::fs::write(&cache_path, serde_json::to_vec(&backoff_json).unwrap()).unwrap();
+        let backed_off = resolve_xxmi_release_for_install(&http, &dirs, XxmiPackageId::Wwmi.repo(), &rl_url)
+            .await
+            .expect("failure backoff must fall back to stale assets");
+        assert_eq!(backed_off.tag, "v1.2.2");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn xxmi_fetch_sends_if_none_match_and_refreshes_cache_on_304() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_if_none_match = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let seen_c = Arc::clone(&seen_if_none_match);
+        let body = serde_json::json!({
+            "tag_name": "v1.2.2",
+            "assets": [{
+                "name": "WWMI-PACKAGE-v1.2.2.zip",
+                "browser_download_url": "https://github.com/SpectrumQT/WWMI-Package/releases/download/v1.2.2/WWMI-PACKAGE-v1.2.2.zip",
+                "size": 78751
+            }]
+        })
+        .to_string();
+
+        tokio::spawn(async move {
+            let mut req_idx = 0usize;
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let inm = raw.lines().find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("if-none-match")
+                        .then(|| v.trim().to_string())
+                });
+                seen_c.lock().unwrap().push(inm);
+                let resp = if req_idx == 0 {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"wwmi-v122\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    "HTTP/1.1 304 Not Modified\r\nETag: \"wwmi-v122\"\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                };
+                req_idx += 1;
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let url = format!("http://{addr}/releases/latest");
+        let http = reqwest::Client::new();
+
+        let first = resolve_xxmi_release_for_install(&http, &dirs, XxmiPackageId::Wwmi.repo(), &url)
+            .await
+            .expect("first 200 OK");
+        assert_eq!(first.etag.as_deref(), Some("\"wwmi-v122\""));
+
+        // Age cache past 30m TTL so the second call sends If-None-Match and receives 304.
+        let cache_path = xxmi_release_cache_path(&dirs);
+        let mut aged = load_xxmi_release_cache(&cache_path);
+        aged.entries
+            .get_mut(XxmiPackageId::Wwmi.repo())
+            .unwrap()
+            .fetched_at_unix = unix_now_secs().saturating_sub(XXMI_CACHE_TTL_SECS + 60);
+        save_xxmi_release_cache(&cache_path, &aged);
+
+        let now_before = unix_now_secs();
+        let second = resolve_xxmi_release_for_install(&http, &dirs, XxmiPackageId::Wwmi.repo(), &url)
+            .await
+            .expect("304 refreshes cache cleanly");
+        assert_eq!(second.tag, "v1.2.2");
+        assert_eq!(second.assets.len(), 1);
+        assert_eq!(second.etag.as_deref(), Some("\"wwmi-v122\""));
+        assert!(second.fetched_at_unix >= now_before);
+
+        let seen = seen_if_none_match.lock().unwrap().clone();
+        assert_eq!(seen, vec![None, Some("\"wwmi-v122\"".to_string())]);
     }
 }
