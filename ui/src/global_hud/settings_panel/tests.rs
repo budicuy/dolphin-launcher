@@ -2227,3 +2227,162 @@ fn changelog_headers_and_links_are_keyboard_navigable_and_toggle_expand() {
             .detach();
         });
 }
+
+#[test]
+fn general_redesign_groups_2x2_toggles_and_inline_sgdb_help() {
+    use dolphin_components::focus::{
+        FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+        init_focus_engine,
+    };
+    use dolphin_components::init_design_system;
+    use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (window, panel, session) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| SessionEntity::default());
+                    let panel_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let panel_w = std::rc::Rc::clone(&panel_slot);
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1100.0), s.pixels(800.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                let p = cx.new(|cx| {
+                                    let mut panel =
+                                        SettingsPanel::new(backend, library, session.clone(), cx);
+                                    panel.select_category(SettingsCategory::General, cx);
+                                    panel
+                                });
+                                *panel_w.borrow_mut() = Some(p.clone());
+                                p
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw");
+                    (window, panel_slot.borrow().clone().unwrap(), session)
+                });
+
+                let scope = FocusScopeId::from("settings_panel");
+                cx.update(|cx| {
+                    let nodes = cx.global::<FocusEngine>().scope_nodes(&scope);
+                    assert!(
+                        nodes.iter().any(|n| n.id.as_str() == "global_settings_sgdb_open_api_prefs"),
+                        "Get Key button must be registered when SteamGridDB key is empty"
+                    );
+                    assert!(nodes.iter().any(|n| n.id.as_str() == "gp_set_ui_scale_track"));
+                    assert!(nodes.iter().any(|n| n.id.as_str() == "gp_set_font_size_track"));
+
+                    window
+                        .update(cx, |_, window, cx| {
+                            // Verify UI Scale slider stays grabbable via FocusEngine.
+                            let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                &FocusNodeId::from("gp_set_ui_scale_track"),
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert!(
+                                cx.global::<FocusEngine>()
+                                    .is_grabbed(&FocusNodeId::from("gp_set_ui_scale_track")),
+                                "gp_set_ui_scale_track must remain grabbable"
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Back,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+
+                            // Verify 2x2 toggle grid navigation.
+                            let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                &FocusNodeId::from("gp_set_toggle_ui_sfx"),
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_toggle_startup_video"))
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Left),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_toggle_ui_sfx"))
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_toggle_navigation_guide"))
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_toggle_brand_logo"))
+                            );
+                        })
+                        .expect("general nav");
+
+                    // Setting SteamGridDB API key hides Get Key button.
+                    session.update(cx, |s, cx| {
+                        s.0.global_settings.steamgriddb_api_key = "demo-sgdb-key".to_string();
+                        cx.notify();
+                    });
+                    let _ = panel.read(cx);
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("redraw with key");
+                    let updated_nodes = cx.global::<FocusEngine>().scope_nodes(&scope);
+                    assert!(
+                        !updated_nodes
+                            .iter()
+                            .any(|n| n.id.as_str() == "global_settings_sgdb_open_api_prefs"),
+                        "Get Key button must hide once SteamGridDB key is configured"
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}

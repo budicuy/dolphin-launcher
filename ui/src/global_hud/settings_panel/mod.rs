@@ -30,8 +30,8 @@ use dolphin_components::text_input::TextInput;
 use dolphin_components::tooltip::{TooltipPlacement, TooltipWrapper};
 use dolphin_components::{
     ActionCard, ActiveLocale, AppLocale, Button, ButtonSize, ButtonTone, ComponentSfxEvent,
-    DesignTokens, FocusScrollArea, LocaleExt, SteppedSlider, SurfaceBorder, SurfacePadding,
-    SurfaceRadius, SurfaceTone, TabItem, ThemeExt, ToggleSwitch,
+    DesignTokens, FocusScrollArea, LocaleExt, SettingsRow, SettingsSection, SteppedSlider,
+    SurfaceBorder, SurfacePadding, SurfaceRadius, SurfaceTone, TabItem, ThemeExt, ToggleSwitch,
 };
 use dolphin_domain::{
     AfterLaunchAction, AppUpdateOperationState, AppUpdateStatus, DolphinHudHealth,
@@ -282,6 +282,11 @@ impl SettingsPanel {
                 UiScale::DEFAULT_PERCENT,
                 initial_settings.ui_scale.percent(),
             )
+            // Prevent inline right-side slider from cone-jumping diagonally up-left to Classic Mode.
+            .neighbors(dolphin_components::focus::FocusNeighbors {
+                left: Some(FocusNodeId::from("settings_rail_general")),
+                ..Default::default()
+            })
             .on_change(move |percent, cx| {
                 let chosen = UiScale::from_percent(percent);
                 let _ = weak.update(cx, |this, cx| {
@@ -299,6 +304,11 @@ impl SettingsPanel {
                 FontSize::DEFAULT_PERCENT,
                 initial_settings.font_size.percent(),
             )
+            // Prevent inline right-side slider from cone-jumping diagonally up-left to Classic Mode.
+            .neighbors(dolphin_components::focus::FocusNeighbors {
+                left: Some(FocusNodeId::from("settings_rail_general")),
+                ..Default::default()
+            })
             .on_change(move |percent, cx| {
                 let chosen = FontSize::from_percent(percent);
                 let _ = weak.update(cx, |this, cx| {
