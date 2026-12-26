@@ -2762,6 +2762,30 @@ mod tests {
                         );
                     });
 
+                    // 8. Left from leftmost topbar chip (Downloads) spills directly into classic.sidebar.
+                    let _ = cx.update_window(any_win, |_, win, app| {
+                        let _ = app
+                            .global_mut::<FocusEngine>()
+                            .set_active_node(&classic_scope, &FocusNodeId::from("global-hud-downloads-chip"));
+                        FocusEngine::dispatch_command(
+                            FocusCommand::Navigate(FocusDirection::Left),
+                            FocusInputMode::Gamepad,
+                            win,
+                            app,
+                        );
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        let active = cx
+                            .global::<FocusEngine>()
+                            .active_node(&classic_scope)
+                            .map(|n| n.as_str().to_string());
+                        assert!(
+                            active.as_deref().is_some_and(|id| id.starts_with("sidebar_")),
+                            "expected Left from global-hud-downloads-chip to land in classic.sidebar, got {active:?}"
+                        );
+                    });
+
                     let _ = shell;
                     cx.update(|cx| cx.quit());
                 })

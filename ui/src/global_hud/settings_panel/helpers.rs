@@ -1,5 +1,8 @@
 //! Shared constants, URL/date/changelog helpers, and reusable row widgets for `settings_panel`.
 
+use dolphin_components::focus::{FocusCallback, FocusEngine, FocusNode, FocusRole};
+use gpui::ColorExt;
+
 use super::*;
 
 /// Hardcoded SteamGridDB API key preferences URL opened in the default browser via `xdg-open`.
@@ -483,6 +486,95 @@ impl SettingsPanel {
                 );
             }
 
+            let hdr_node_id = FocusNodeId::from(format!("gp_set_changelog_hdr_{scope}_{idx}"));
+            let hdr_focused = is_node_visually_focused(cx, &hdr_node_id);
+            let toggle_cb: FocusCallback =
+                Rc::new(SettingsPanel::bind_action(cx, move |this, _, cx| {
+                    let slot = match changelog_scope {
+                        ChangelogScope::Proton => &mut this.expanded_proton_changelog,
+                        ChangelogScope::DolphinHud => &mut this.expanded_hud_changelog,
+                        ChangelogScope::Launcher => &mut this.expanded_launcher_changelog,
+                    };
+                    if is_expanded {
+                        *slot = Some(String::new());
+                    } else {
+                        *slot = Some(ver_for_toggle.clone());
+                    }
+                    cx.notify();
+                }));
+            let click_hdr_id = hdr_node_id.clone();
+            let toggle_fallback = Rc::clone(&toggle_cb);
+            let hdr_btn = div()
+                .id(hdr_node_id.0.clone())
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .px(t.scale.space_sm())
+                .py(t.scale.space_xs())
+                .rounded(t.radius.sm)
+                .cursor_pointer()
+                .border(t.scale.border_focus())
+                .border_color(if hdr_focused {
+                    t.colors.border_focus
+                } else {
+                    t.colors.transparent
+                })
+                // Opaque backing surface keeps focus_glow_shadow outside the header text box.
+                .when(hdr_focused, |d| {
+                    d.bg(t.colors.bg_surface).shadow(focus_glow_shadow(t))
+                })
+                .when(!hdr_focused, |d| {
+                    d.hover(|s| s.bg(t.colors.bg_surface.opacity(0.6)))
+                })
+                .on_click(move |_, window, cx| {
+                    if !FocusEngine::activate_from_pointer(click_hdr_id.clone(), window, cx) {
+                        toggle_fallback(window, cx);
+                    }
+                })
+                .child(header_left);
+            let hdr_node = FocusNode::new(hdr_node_id, FocusRole::Action, hdr_btn)
+                .activate_sfx(Some(ComponentSfxEvent::Confirm))
+                .on_activate_rc(Some(toggle_cb));
+
+            let link_node_id = FocusNodeId::from(format!("gp_set_changelog_link_{scope}_{idx}"));
+            let link_focused = is_node_visually_focused(cx, &link_node_id);
+            let click_link_id = link_node_id.clone();
+            let release_url_click = release_url.clone();
+            let link_btn = div()
+                .id(link_node_id.0.clone())
+                .flex_shrink_0()
+                .p(t.scale.space_xs())
+                .rounded(t.radius.sm)
+                .cursor_pointer()
+                .border(t.scale.border_focus())
+                .border_color(if link_focused {
+                    t.colors.border_focus
+                } else {
+                    t.colors.transparent
+                })
+                .when(link_focused, |d| {
+                    d.bg(t.colors.bg_surface).shadow(focus_glow_shadow(t))
+                })
+                .when(!link_focused, |d| d.hover(|s| s.bg(t.colors.bg_surface)))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    if !FocusEngine::activate_from_pointer(click_link_id.clone(), window, cx) {
+                        open_external_url(&release_url_click);
+                    }
+                })
+                .child(
+                    svg()
+                        .path("icons/external-link.svg")
+                        .size(t.scale.icon_sm())
+                        .text_color(t.colors.text_secondary),
+                );
+            let link_node = FocusNode::new(link_node_id, FocusRole::Action, link_btn)
+                .activate_sfx(Some(ComponentSfxEvent::Confirm))
+                .on_activate(move |_, _| {
+                    open_external_url(&release_url);
+                });
+
             let mut item_box = div()
                 .w_full()
                 .flex()
@@ -495,53 +587,17 @@ impl SettingsPanel {
                 } else {
                     t.colors.border_subtle
                 })
+                // Passive row container holding two non-nested sibling FocusNodes (toggle + link).
                 .child(
                     div()
-                        .id(SharedString::from(format!(
-                            "gp_set_changelog_hdr_{scope}_{idx}"
-                        )))
                         .w_full()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(t.scale.space_sm())
-                        .px(t.scale.space_sm())
-                        .py(t.scale.space_xs())
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let slot = match changelog_scope {
-                                ChangelogScope::Proton => &mut this.expanded_proton_changelog,
-                                ChangelogScope::DolphinHud => &mut this.expanded_hud_changelog,
-                                ChangelogScope::Launcher => &mut this.expanded_launcher_changelog,
-                            };
-                            if is_expanded {
-                                *slot = Some(String::new());
-                            } else {
-                                *slot = Some(ver_for_toggle.clone());
-                            }
-                            cx.notify();
-                        }))
-                        .child(header_left)
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "gp_set_changelog_link_{scope}_{idx}"
-                                )))
-                                .p(t.scale.space_xxs())
-                                .rounded(t.radius.sm)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(t.colors.bg_surface))
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    open_external_url(&release_url);
-                                })
-                                .child(
-                                    svg()
-                                        .path("icons/external-link.svg")
-                                        .size(t.scale.icon_sm())
-                                        .text_color(t.colors.text_secondary),
-                                ),
-                        ),
+                        .gap(t.scale.space_xs())
+                        .p(t.scale.space_xxs())
+                        .child(hdr_node)
+                        .child(link_node),
                 );
 
             if is_expanded {

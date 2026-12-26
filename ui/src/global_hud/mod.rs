@@ -516,10 +516,10 @@ impl Render for GlobalHud {
 
         let has_drawer = self.active_drawer.is_some() || self.closing_drawer.is_some();
 
-        let (topbar_group_id, down_target_group) = if self.is_gamepad_mode {
-            ("gamepad.topbar", "gamepad.carousel")
+        let (topbar_group_id, down_target_group, left_target_group) = if self.is_gamepad_mode {
+            ("gamepad.topbar", "gamepad.carousel", None)
         } else {
-            ("classic.topbar", "classic.actions")
+            ("classic.topbar", "classic.actions", Some("classic.sidebar"))
         };
         let chips_disabled = self.interactions_blocked || has_drawer;
 
@@ -534,6 +534,7 @@ impl Render for GlobalHud {
             .child(render_top_right_badges(
                 topbar_group_id,
                 down_target_group,
+                left_target_group,
                 chips_disabled,
                 active_download_count,
                 download_progress,

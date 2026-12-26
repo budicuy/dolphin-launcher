@@ -2036,3 +2036,194 @@ fn update_screens_single_row_action_bar_nav_and_hud_delete_order() {
             .detach();
         });
 }
+
+#[test]
+fn changelog_headers_and_links_are_keyboard_navigable_and_toggle_expand() {
+    use std::sync::{Arc, Mutex};
+
+    use dolphin_components::ComponentSfxEvent;
+    use dolphin_components::focus::{
+        FocusCommand, FocusDirection, FocusEngine, FocusInputMode, FocusNodeId, FocusScopeId,
+        init_focus_engine,
+    };
+    use dolphin_components::{init_design_system, register_component_sfx};
+    use gpui::{AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx| {
+            cx.spawn(async move |cx| {
+                let events = Arc::new(Mutex::new(Vec::<ComponentSfxEvent>::new()));
+                let (window, panel, events) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let sink = Arc::clone(&events);
+                    register_component_sfx(cx, Arc::new(move |ev| sink.lock().unwrap().push(ev)));
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::default();
+                        s.0.app_update.changelog_history = vec![
+                            ReleaseChangelogEntry {
+                                version: "v0.17.0".to_string(),
+                                title: "v0.17.0".to_string(),
+                                body: "- First feature".to_string(),
+                                published_at: "2026-12-22T00:00:00Z".to_string(),
+                                html_url: "https://example.com/v0.17.0".to_string(),
+                                prerelease: false,
+                            },
+                            ReleaseChangelogEntry {
+                                version: "v0.16.1".to_string(),
+                                title: "v0.16.1".to_string(),
+                                body: "- Bug fix".to_string(),
+                                published_at: "2026-12-21T00:00:00Z".to_string(),
+                                html_url: "https://example.com/v0.16.1".to_string(),
+                                prerelease: false,
+                            },
+                        ];
+                        s
+                    });
+                    let panel_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let panel_w = std::rc::Rc::clone(&panel_slot);
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1000.0), s.pixels(700.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                let p = cx.new(|cx| {
+                                    let mut panel = SettingsPanel::new(backend, library, session, cx);
+                                    panel.select_category(SettingsCategory::Updates, cx);
+                                    panel
+                                });
+                                *panel_w.borrow_mut() = Some(p.clone());
+                                p
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw");
+                    let p = panel_slot.borrow().clone().unwrap();
+                    (window, p, events)
+                });
+
+                let scope = FocusScopeId::from("settings_panel");
+                cx.update(|cx| {
+                    let nodes = cx.global::<FocusEngine>().scope_nodes(&scope);
+                    let hdr0 = nodes
+                        .iter()
+                        .find(|n| n.id.as_str() == "gp_set_changelog_hdr_launcher_0")
+                        .expect("gp_set_changelog_hdr_launcher_0 registered");
+                    let link0 = nodes
+                        .iter()
+                        .find(|n| n.id.as_str() == "gp_set_changelog_link_launcher_0")
+                        .expect("gp_set_changelog_link_launcher_0 registered");
+                    assert!(
+                        hdr0.rect.right() <= link0.rect.x + 1.0,
+                        "header toggle and external link must be non-overlapping siblings: hdr={:?} link={:?}",
+                        hdr0.rect,
+                        link0.rect
+                    );
+
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = cx.global_mut::<FocusEngine>().sync_pointer_focus(
+                                &FocusNodeId::from("gp_set_changelog_repo_launcher"),
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_changelog_hdr_launcher_0"))
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Right),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_changelog_link_launcher_0"))
+                            );
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Left),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_changelog_hdr_launcher_0"))
+                            );
+                            events.lock().unwrap().clear();
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("nav and collapse");
+                });
+                cx.update(|cx| {
+                    assert_eq!(
+                        panel.read(cx).expanded_launcher_changelog.as_deref(),
+                        Some("")
+                    );
+                    assert_eq!(
+                        std::mem::take(&mut *events.lock().unwrap()),
+                        vec![ComponentSfxEvent::Confirm]
+                    );
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Navigate(FocusDirection::Down),
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            assert_eq!(
+                                cx.global::<FocusEngine>().active_node(&scope),
+                                Some(&FocusNodeId::from("gp_set_changelog_hdr_launcher_1"))
+                            );
+                            events.lock().unwrap().clear();
+                            let _ = FocusEngine::dispatch_command(
+                                FocusCommand::Activate,
+                                FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                        })
+                        .expect("down and expand");
+                });
+                cx.update(|cx| {
+                    assert_eq!(
+                        panel.read(cx).expanded_launcher_changelog.as_deref(),
+                        Some("v0.16.1")
+                    );
+                    assert_eq!(
+                        std::mem::take(&mut *events.lock().unwrap()),
+                        vec![ComponentSfxEvent::Confirm]
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}

@@ -113,6 +113,7 @@ pub fn render_top_scrim(
 pub fn render_top_right_badges(
     topbar_group_id: &'static str,
     down_target_group: &'static str,
+    left_target_group: Option<&'static str>,
     chips_disabled: bool,
     active_download_count: usize,
     download_progress: Option<f32>,
@@ -190,11 +191,18 @@ pub fn render_top_right_badges(
             cx,
         ));
 
-    let focused_chips = FocusGroup::new(topbar_group_id, chips_row).spillover(
+    let mut focused_chips = FocusGroup::new(topbar_group_id, chips_row).spillover(
         FocusDirection::Down,
         down_target_group,
         SpilloverPolicy::LastFocusedOrNearest,
     );
+    if let Some(left_target) = left_target_group {
+        focused_chips = focused_chips.spillover(
+            FocusDirection::Left,
+            left_target,
+            SpilloverPolicy::LastFocusedOrNearest,
+        );
+    }
 
     div()
         .id("global-hud-top-right-badges")

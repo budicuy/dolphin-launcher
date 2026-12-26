@@ -648,9 +648,10 @@ fn game_settings_local_runtime_controls_only_appear_for_local_games() {
 #[test]
 fn wizard_step_proton_is_single_column_scrollable_with_keyboard_nav() {
     let src = include_str!("../src/popups/local_runtime_required.rs");
-    assert!(src.contains(".overflow_y_scroll()"));
+    assert!(src.contains("FocusScrollArea::new("));
+    assert!(src.contains("\"wizard_proton_scroll_list\""));
     assert!(src.contains(".max_h(t.scale.pixels(280.0))"));
-    assert!(src.contains(".track_scroll(&self.proton_scroll_handle)"));
+    assert!(src.contains("self.proton_scroll_handle.clone()"));
 
     gpui_platform::headless()
         .with_assets(DolphinAssetSource)
