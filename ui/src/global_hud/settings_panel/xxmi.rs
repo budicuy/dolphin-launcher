@@ -28,13 +28,20 @@ impl SettingsPanel {
     /// Renders the `XXMI Mods` category as a compact experimental warning strip plus two passive
     /// `SettingsSection` cards (Core Runtime & Manager, and single-row Game Importers).
     ///
-    /// Confirmation `FocusScope` banners are always emitted as siblings immediately *after* their
-    /// containing `SettingsSection` so there are no double borders or clipped focus glows.
+    /// Active confirmation `FocusScope` strips render inline immediately beneath their owning row
+    /// using a top hairline divider and left accent bar (no double border, no glow clipping) and
+    /// auto-scroll into view via `wrap_prompt_auto_scroll`.
     pub(super) fn render_xxmi_category(
         &self,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if self.state.xxmi_delete_prompt().is_none()
+            && self.state.xxmi_reinstall_prompt().is_none()
+            && self.state.xxmi_package_delete_prompt().is_none()
+        {
+            *self.xxmi_prompt_scrolled_key.borrow_mut() = None;
+        }
         let (overview, running_state) = {
             let sess = self.session.read(cx);
             (sess.xxmi.clone(), sess.running_state)
@@ -391,15 +398,9 @@ impl SettingsPanel {
                         })),
                 );
             core_section = core_section.child(delete_row);
-        }
-
-        items.push(core_section.into_any_element());
-
-        // Render XXMI core delete confirmation FocusScopes right after the section card.
-        if overview.can_delete_anything() {
             match self.state.xxmi_delete_prompt() {
                 Some(XxmiDeletePrompt::ChooseMode) => {
-                    items.push(self.render_xxmi_mode_picker_banner(
+                    core_section = core_section.child(self.render_xxmi_mode_picker_banner(
                         overview.has_any_installed_runtime(),
                         t,
                         cx,
@@ -428,8 +429,9 @@ impl SettingsPanel {
                             )
                         }
                     };
-                    items.push(self.render_confirm_banner(
+                    core_section = core_section.child(self.render_xxmi_inline_confirm_banner(
                         "gp_set_confirm_delete_xxmi_banner",
+                        format!("xxmi_core_confirm_{mode:?}"),
                         msg,
                         label,
                         accent,
@@ -441,6 +443,8 @@ impl SettingsPanel {
             }
         }
 
+        items.push(core_section.into_any_element());
+
         // 2. Game Importers section: exactly one row per game package.
         let count_badge = Self::xxmi_status_badge(
             format!("{}", dolphin_domain::XxmiPackageId::GAME_PACKAGES.len()),
@@ -451,7 +455,6 @@ impl SettingsPanel {
         let mut games_section = SettingsSection::new()
             .id("gp_set_section_xxmi_games")
             .header(cx.tr("settings.xxmi_game_importers_title"), Some(count_badge));
-        let mut game_prompt_banners: Vec<AnyElement> = Vec::new();
 
         for (idx, pkg_id) in dolphin_domain::XxmiPackageId::GAME_PACKAGES
             .iter()
@@ -556,6 +559,7 @@ impl SettingsPanel {
                 row.subtitle(repo)
             };
 
+            let mut inline_prompt: Option<AnyElement> = None;
             if !installed {
                 let dl_btn_id = format!("gp_set_xxmi_dl_btn_{code}");
                 let mut dl_controls = div().flex().items_center().gap(t.scale.space_xs());
@@ -581,9 +585,8 @@ impl SettingsPanel {
                 row = row.controls(dl_controls);
 
                 if self.state.xxmi_reinstall_prompt() == Some(pkg_id) {
-                    game_prompt_banners.push(self.render_xxmi_reinstall_prompt_banner(
-                        pkg_id, t, cx,
-                    ));
+                    inline_prompt =
+                        Some(self.render_xxmi_reinstall_prompt_banner(pkg_id, t, cx));
                 }
             } else {
                 let gid_for_mods = game_id.clone();
@@ -636,11 +639,9 @@ impl SettingsPanel {
             if let Some((prompt_pkg, prompt_stage)) = self.state.xxmi_package_delete_prompt()
                 && prompt_pkg == pkg_id
             {
-                match prompt_stage {
+                inline_prompt = Some(match prompt_stage {
                     XxmiDeletePrompt::ChooseMode => {
-                        game_prompt_banners.push(
-                            self.render_xxmi_package_mode_picker_banner(pkg_id, t, cx),
-                        );
+                        self.render_xxmi_package_mode_picker_banner(pkg_id, t, cx)
                     }
                     XxmiDeletePrompt::Confirm(mode) => {
                         let (label, accent, msg) = match mode {
@@ -661,25 +662,86 @@ impl SettingsPanel {
                                 ),
                             ),
                         };
-                        game_prompt_banners.push(self.render_confirm_banner(
+                        self.render_xxmi_inline_confirm_banner(
                             SharedString::from(format!("gp_set_confirm_del_xxmi_pkg_{code}")),
+                            format!("xxmi_pkg_confirm_{code}_{mode:?}"),
                             msg,
                             label,
                             accent,
                             t,
                             cx,
-                        ));
+                        )
                     }
-                }
+                });
             }
 
             games_section = games_section.child(row);
+            if let Some(prompt) = inline_prompt {
+                games_section = games_section.child(prompt);
+            }
         }
 
         items.push(games_section.into_any_element());
-        items.extend(game_prompt_banners);
 
         items
+    }
+
+    /// Renders an inline destructive confirmation strip inside a `SettingsSection` with auto-scroll.
+    #[allow(clippy::too_many_arguments)]
+    fn render_xxmi_inline_confirm_banner(
+        &self,
+        id: impl Into<ElementId>,
+        prompt_key: String,
+        warning_msg: String,
+        confirm_label: impl Into<SharedString>,
+        border_accent: gpui::Hsla,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let actions = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(t.scale.space_xs())
+            .child(
+                Button::new(cx.tr("common.cancel"))
+                    .id("gp_set_confirm_cancel_btn")
+                    .focus_id("gp_set_confirm_cancel_btn")
+                    .tone(ButtonTone::Ghost)
+                    .size(ButtonSize::Sm)
+                    .sfx(Some(ComponentSfxEvent::Back))
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.cancel_inline_confirmation(cx);
+                    })),
+            )
+            .child(
+                Button::new(confirm_label)
+                    .id("gp_set_confirm_exec_btn")
+                    .focus_id("gp_set_confirm_exec_btn")
+                    .tone(ButtonTone::Danger)
+                    .size(ButtonSize::Sm)
+                    .on_activate(Self::bind_action(cx, |this, _, cx| {
+                        this.execute_inline_confirmation(cx);
+                    })),
+            );
+        let shell = Self::inline_section_prompt_shell(
+            id,
+            border_accent,
+            border_accent,
+            warning_msg,
+            actions,
+            t,
+        );
+        let weak = cx.entity().downgrade();
+        let scope = FocusScope::new("settings_inline_confirm", ScopeLayer::Dialog, shell)
+            .default_node("gp_set_confirm_cancel_btn")
+            .on_dismiss(move |_window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.cancel_inline_confirmation(cx);
+                });
+            })
+            .into_any_element();
+        self.wrap_prompt_auto_scroll(prompt_key, scope, t)
     }
 
     /// Renders the 2-step delete mode picker banner for global XXMI removal.
@@ -742,7 +804,7 @@ impl SettingsPanel {
             cx.tr("settings.xxmi_preserved_only_prompt")
         };
 
-        let shell = Self::inline_banner_shell(
+        let shell = Self::inline_section_prompt_shell(
             "gp_set_xxmi_mode_picker_banner",
             t.colors.warning,
             t.colors.text_secondary,
@@ -751,14 +813,15 @@ impl SettingsPanel {
             t,
         );
         let weak = cx.entity().downgrade();
-        FocusScope::new("settings_xxmi_mode_confirm", ScopeLayer::Dialog, shell)
+        let scope = FocusScope::new("settings_xxmi_mode_confirm", ScopeLayer::Dialog, shell)
             .default_node("gp_set_xxmi_mode_cancel_btn")
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.cancel_inline_confirmation(cx);
                 });
             })
-            .into_any_element()
+            .into_any_element();
+        self.wrap_prompt_auto_scroll("xxmi_core_mode_picker".to_string(), scope, t)
     }
 
     /// Renders the reinstall confirmation banner shown when old preserved mod data exists on disk.
@@ -811,7 +874,7 @@ impl SettingsPanel {
                     })),
             );
 
-        let shell = Self::inline_banner_shell(
+        let shell = Self::inline_section_prompt_shell(
             SharedString::from(format!("gp_set_xxmi_reinstall_banner_{}", pkg.short_code())),
             t.colors.warning,
             t.colors.warning,
@@ -823,14 +886,15 @@ impl SettingsPanel {
             t,
         );
         let weak = cx.entity().downgrade();
-        FocusScope::new("settings_xxmi_reinstall_confirm", ScopeLayer::Dialog, shell)
+        let scope = FocusScope::new("settings_xxmi_reinstall_confirm", ScopeLayer::Dialog, shell)
             .default_node("gp_set_xxmi_reinstall_cancel_btn")
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.cancel_inline_confirmation(cx);
                 });
             })
-            .into_any_element()
+            .into_any_element();
+        self.wrap_prompt_auto_scroll(format!("xxmi_reinstall_{}", pkg.short_code()), scope, t)
     }
 
     /// Renders the 2-step delete mode picker banner for a single game importer package.
@@ -893,7 +957,7 @@ impl SettingsPanel {
             &[("name", name), ("code", code)],
         );
 
-        let shell = Self::inline_banner_shell(
+        let shell = Self::inline_section_prompt_shell(
             SharedString::from(format!("gp_set_xxmi_pkg_mode_picker_{code}")),
             t.colors.warning,
             t.colors.text_secondary,
@@ -902,13 +966,14 @@ impl SettingsPanel {
             t,
         );
         let weak = cx.entity().downgrade();
-        FocusScope::new("settings_xxmi_pkg_mode_confirm", ScopeLayer::Dialog, shell)
+        let scope = FocusScope::new("settings_xxmi_pkg_mode_confirm", ScopeLayer::Dialog, shell)
             .default_node(cancel_id)
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.cancel_inline_confirmation(cx);
                 });
             })
-            .into_any_element()
+            .into_any_element();
+        self.wrap_prompt_auto_scroll(format!("xxmi_pkg_mode_{code}"), scope, t)
     }
 }

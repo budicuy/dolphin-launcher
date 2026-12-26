@@ -729,6 +729,95 @@ impl SettingsPanel {
             .into_any_element()
     }
 
+    /// Renders a borderless-outer inline confirmation strip nested inside a `SettingsSection`.
+    ///
+    /// Uses a top hairline divider and left accent bar instead of a full 4-sided border so prompts
+    /// sit directly beneath their owning row without double borders or clipped focus glows.
+    pub(super) fn inline_section_prompt_shell(
+        id: impl Into<ElementId>,
+        border_accent: gpui::Hsla,
+        text_color: gpui::Hsla,
+        message: impl IntoElement,
+        actions: gpui::Div,
+        t: &DesignTokens,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .w_full()
+            .px(t.scale.space_md())
+            .py(t.scale.space_sm())
+            .bg(t.colors.bg_surface_elevated)
+            .border_t(t.scale.border_thin())
+            .border_l(t.scale.pixels(3.0))
+            .border_color(border_accent)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_sm())
+            .child(
+                div()
+                    .font_family(t.typography.font_sans)
+                    .text_size(t.typography.xs())
+                    .text_color(text_color)
+                    .child(message),
+            )
+            .child(actions)
+            .into_any_element()
+    }
+
+    /// Scrolls an opened inline XXMI prompt banner into view once per distinct `prompt_key`.
+    ///
+    /// Needed because `ScopeLayer::Dialog` scopes do not inherit the enclosing `FocusScrollArea`
+    /// handle from `FocusEngine`.
+    pub(super) fn wrap_prompt_auto_scroll(
+        &self,
+        prompt_key: String,
+        shell: AnyElement,
+        t: &DesignTokens,
+    ) -> AnyElement {
+        let sh = self.scroll_handle.clone();
+        let scrolled_key = Rc::clone(&self.xxmi_prompt_scrolled_key);
+        let margin_px = f32::from(t.scale.space_lg());
+        div()
+            .id(SharedString::from(format!("xxmi_prompt_scroll_{prompt_key}")))
+            .w_full()
+            .on_prepaint(move |info, window, cx| {
+                let mut key_slot = scrolled_key.borrow_mut();
+                if key_slot.as_deref() == Some(prompt_key.as_str()) {
+                    return;
+                }
+                *key_slot = Some(prompt_key.clone());
+                drop(key_slot);
+                let bounds = info.bounds;
+                let sh_defer = sh.clone();
+                window.defer(cx, move |w, _| {
+                    let vp = sh_defer.bounds();
+                    let vp_top = f32::from(vp.origin.y);
+                    let vp_h = f32::from(vp.size.height);
+                    let cur_y = f32::from(sh_defer.offset().y);
+                    let max_y = f32::from(sh_defer.max_offset().y);
+                    let rect = dolphin_components::focus::FocusRect {
+                        x: f32::from(bounds.origin.x),
+                        y: f32::from(bounds.origin.y),
+                        w: f32::from(bounds.size.width),
+                        h: f32::from(bounds.size.height),
+                    };
+                    if let Some(next_y) =
+                        dolphin_components::focus::engine::compute_scroll_offset_for_rect(
+                            cur_y, max_y, vp_top, vp_h, rect, false, false, margin_px,
+                        )
+                        && (next_y - cur_y).abs() > 0.5
+                    {
+                        let mut offset = sh_defer.offset();
+                        offset.y = Pixels::from(next_y);
+                        sh_defer.set_offset(offset);
+                        w.refresh();
+                    }
+                });
+            })
+            .child(shell)
+            .into_any_element()
+    }
+
     pub(in crate::global_hud) fn render_confirm_banner(
         &self,
         id: impl Into<ElementId>,

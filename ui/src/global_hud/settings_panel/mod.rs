@@ -215,6 +215,9 @@ pub struct SettingsPanel {
     xxmi_master_toggle: Entity<ToggleSwitch>,
     xxmi_game_toggles: std::collections::HashMap<dolphin_domain::XxmiPackageId, Entity<ToggleSwitch>>,
     xxmi_del_tooltips: std::collections::HashMap<dolphin_domain::XxmiPackageId, Entity<TooltipWrapper>>,
+    xxmi_del_tooltip_state:
+        std::collections::HashMap<dolphin_domain::XxmiPackageId, (bool, bool, &'static str)>,
+    xxmi_prompt_scrolled_key: Rc<std::cell::RefCell<Option<String>>>,
     nrmm_auto_launch_toggle: Entity<ToggleSwitch>,
 
     scroll_handle: ScrollHandle,
@@ -635,6 +638,8 @@ impl SettingsPanel {
             xxmi_master_toggle,
             xxmi_game_toggles,
             xxmi_del_tooltips,
+            xxmi_del_tooltip_state: std::collections::HashMap::new(),
+            xxmi_prompt_scrolled_key: Rc::new(std::cell::RefCell::new(None)),
             nrmm_auto_launch_toggle,
             scroll_handle: ScrollHandle::new(),
             editing_text: false,
@@ -925,7 +930,9 @@ impl SettingsPanel {
             self.storage_menu_index = 0;
             self.storage_confirm_uninstall_id = None;
             self.inline_prompt_choice = 0;
+            *self.xxmi_prompt_scrolled_key.borrow_mut() = None;
             self.reset_content_scroll();
+            self.notify_xxmi_del_tooltips(cx);
             if category == SettingsCategory::LocalGame {
                 self.refresh_local_runtime_overview_async(cx);
             } else if category == SettingsCategory::Storage {
@@ -957,7 +964,9 @@ impl SettingsPanel {
             self.storage_menu_index = 0;
             self.storage_confirm_uninstall_id = None;
             self.inline_prompt_choice = 0;
+            *self.xxmi_prompt_scrolled_key.borrow_mut() = None;
             self.reset_content_scroll();
+            self.notify_xxmi_del_tooltips(cx);
             if next_cat == SettingsCategory::LocalGame {
                 self.refresh_local_runtime_overview_async(cx);
             } else if next_cat == SettingsCategory::Storage {
@@ -1498,18 +1507,42 @@ impl SettingsPanel {
         self.notify_xxmi_del_tooltips(cx);
     }
 
-    /// Synchronizes localized tooltip labels and triggers re-render for per-game XXMI trash buttons.
-    fn notify_xxmi_del_tooltips(&self, cx: &mut Context<Self>) {
-        let overview = self.session.read(cx).xxmi.clone();
+    /// Synchronizes localized tooltip labels and clears stale hover state when unmounted.
+    ///
+    /// Skips notifying hidden entities when leaving `SettingsCategory::Xxmi` and only notifies
+    /// packages whose `(installed, delete_disabled, tooltip_text)` tuple actually changed.
+    fn notify_xxmi_del_tooltips(&mut self, cx: &mut Context<Self>) {
+        if self.active_category != SettingsCategory::Xxmi {
+            for tooltip in self.xxmi_del_tooltips.values() {
+                tooltip.update(cx, |tip, cx| tip.clear_hover(cx));
+            }
+            return;
+        }
+        let (overview, running_state) = {
+            let sess = self.session.read(cx);
+            (sess.xxmi.clone(), sess.running_state)
+        };
+        let any_busy = overview.packages.iter().any(|p| p.busy) || overview.nrmm.busy;
+        let checking = self.checking_xxmi_updates || overview.checking_updates;
+        let delete_disabled = checking || any_busy || running_state != RunningState::Idle;
         let del_label = cx.tr("common.delete");
         let del_data_label = cx.tr("settings.prefixes_delete_data");
         for (&pkg_id, tooltip) in &self.xxmi_del_tooltips {
-            let installed = overview.package(pkg_id).is_some_and(|p| p.installed);
+            let state = overview.package(pkg_id);
+            let installed = state.is_some_and(|p| p.installed);
+            let has_old_data = !installed && state.is_some_and(|p| p.has_existing_user_data);
+            if !installed && !has_old_data {
+                tooltip.update(cx, |tip, cx| tip.clear_hover(cx));
+            }
             let next_text = if installed { del_label } else { del_data_label };
-            tooltip.update(cx, |tip, cx| {
-                tip.set_text(next_text, cx);
-                cx.notify();
-            });
+            let next_state = (installed, delete_disabled, next_text);
+            if self.xxmi_del_tooltip_state.get(&pkg_id) != Some(&next_state) {
+                self.xxmi_del_tooltip_state.insert(pkg_id, next_state);
+                tooltip.update(cx, |tip, cx| {
+                    tip.set_text(next_text, cx);
+                    cx.notify();
+                });
+            }
         }
     }
 

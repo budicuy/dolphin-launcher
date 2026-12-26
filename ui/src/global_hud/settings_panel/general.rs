@@ -155,13 +155,21 @@ impl SettingsPanel {
                     )),
             );
 
+        // Scale slider min/max bounds by font_scale/ui_scale so Reset + % never crush the track
+        // when Font Size exceeds UI Scale (for example 100% UI Scale with 200% Font Size).
+        let base_body = dolphin_components::TypographyTokens::default().body_px;
+        let font_over_ui =
+            (t.typography.body_px / f32::from(t.scale.pixels(base_body)).max(1.0)).max(1.0);
+        let slider_min_w = t.scale.pixels(280.0 * font_over_ui.min(1.5));
+        let slider_max_w = t.scale.pixels(360.0 * font_over_ui);
+
         let display_section = SettingsSection::new()
             .id("gp_set_section_general_display")
             .child(
                 SettingsRow::new(cx.tr("settings.general_ui_scale"))
                     .id("gp_set_row_ui_scale")
                     .subtitle(cx.tr("settings.general_ui_scale_desc"))
-                    .controls_flex(t.scale.pixels(280.0), Some(t.scale.pixels(360.0)))
+                    .controls_flex(slider_min_w, Some(slider_max_w))
                     .controls(div().w_full().child(self.ui_scale_slider.clone())),
             )
             .child(
@@ -169,7 +177,7 @@ impl SettingsPanel {
                     .id("gp_set_row_font_size")
                     .divider(true)
                     .subtitle(cx.tr("settings.general_font_size_desc"))
-                    .controls_flex(t.scale.pixels(280.0), Some(t.scale.pixels(360.0)))
+                    .controls_flex(slider_min_w, Some(slider_max_w))
                     .controls(div().w_full().child(self.font_size_slider.clone())),
             )
             .child(toggle_grid);

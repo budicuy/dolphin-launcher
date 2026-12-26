@@ -2564,3 +2564,229 @@ fn xxmi_redesign_single_row_per_game_no_duplicate_updates_or_dead_toggles() {
             .detach();
         });
 }
+
+#[test]
+fn xxmi_confirmation_banner_renders_directly_below_row_and_scrolls_into_view() {
+    use dolphin_components::focus::{FocusEngine, FocusScopeId, init_focus_engine};
+    use dolphin_components::init_design_system;
+    use dolphin_domain::{XxmiOverview, XxmiPackageId, XxmiPackageState};
+    use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    fn installed_pkg(id: XxmiPackageId) -> XxmiPackageState {
+        XxmiPackageState {
+            id,
+            game_id: id.game_id().map(ToString::to_string),
+            display_name: id.display_name().to_string(),
+            short_code: id.short_code().to_string(),
+            repo: id.repo().to_string(),
+            installed: true,
+            installed_version: Some("1.0.0".to_string()),
+            latest_version: Some("1.0.0".to_string()),
+            update_available: false,
+            enabled: true,
+            busy: false,
+            error: None,
+            has_existing_user_data: false,
+        }
+    }
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (window, panel) = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::default();
+                        let mut packages = vec![installed_pkg(XxmiPackageId::Libs)];
+                        for id in XxmiPackageId::GAME_PACKAGES {
+                            packages.push(installed_pkg(id));
+                        }
+                        s.0.xxmi = XxmiOverview {
+                            enabled: true,
+                            packages,
+                            ..Default::default()
+                        };
+                        s
+                    });
+                    let panel_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let panel_w = std::rc::Rc::clone(&panel_slot);
+                    let s = DesignTokens::default().scale;
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(s.pixels(1000.0), s.pixels(480.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                let p = cx.new(|cx| {
+                                    let mut panel =
+                                        SettingsPanel::new(backend, library, session.clone(), cx);
+                                    panel.select_category(SettingsCategory::Xxmi, cx);
+                                    panel
+                                });
+                                *panel_w.borrow_mut() = Some(p.clone());
+                                p
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    (window, panel_slot.borrow().clone().unwrap())
+                });
+
+                let base_scope = FocusScopeId::from("settings_panel");
+                let pkg_scope = FocusScopeId::from("settings_xxmi_pkg_mode_confirm");
+
+                // 1. Open GIMI (first game row) delete mode prompt: banner must sit above SRMI row.
+                cx.update(|cx| {
+                    panel.update(cx, |p, cx| {
+                        p.state.request_xxmi_package_delete_menu(XxmiPackageId::Gimi);
+                        cx.notify();
+                    });
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw gimi prompt");
+                    let gimi_cancel = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&pkg_scope)
+                        .iter()
+                        .find(|n| n.id.as_str() == "gp_set_xxmi_pkg_mode_cancel_GIMI")
+                        .expect("GIMI cancel btn")
+                        .rect;
+                    let srmi_mods = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&base_scope)
+                        .iter()
+                        .find(|n| n.id.as_str() == "gp_set_xxmi_mods_btn_SRMI")
+                        .expect("SRMI folder btn")
+                        .rect;
+                    assert!(
+                        gimi_cancel.bottom() < srmi_mods.y,
+                        "GIMI prompt must render inline directly beneath GIMI (above SRMI): gimi={gimi_cancel:?}, srmi={srmi_mods:?}"
+                    );
+                });
+
+                // 2. Open HIMI (last game row) delete mode prompt at 480px tall viewport:
+                //    after draw + defer refresh, HIMI prompt must auto-scroll into viewport.
+                cx.update(|cx| {
+                    panel.update(cx, |p, cx| {
+                        p.state.clear_all_delete_prompts();
+                        p.state.request_xxmi_package_delete_menu(XxmiPackageId::Himi);
+                        cx.notify();
+                    });
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw himi prompt 1");
+                });
+                cx.update(|cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw himi prompt 2");
+                    let vp = panel.read(cx).scroll_handle.bounds();
+                    let vp_top = f32::from(vp.origin.y);
+                    let vp_bottom = vp_top + f32::from(vp.size.height);
+                    let himi_cancel = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&pkg_scope)
+                        .iter()
+                        .find(|n| n.id.as_str() == "gp_set_xxmi_pkg_mode_cancel_HIMI")
+                        .expect("HIMI cancel btn")
+                        .rect;
+                    assert!(
+                        himi_cancel.y >= vp_top - 1.0 && himi_cancel.bottom() <= vp_bottom + 1.0,
+                        "HIMI prompt must auto-scroll inside viewport [{vp_top}, {vp_bottom}], got {himi_cancel:?}"
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn general_sliders_expand_controls_width_when_font_scale_exceeds_ui_scale() {
+    use dolphin_components::focus::{FocusEngine, FocusScopeId, init_focus_engine};
+    use dolphin_components::init_design_system;
+    use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let window = cx.update(|cx| {
+                    init_design_system(cx);
+                    init_focus_engine(cx);
+                    // Simulate UI Scale = 100% and Font Size = 200% with Reset visible.
+                    cx.set_global(DesignTokens::with_display_scale(1.0, 2.0));
+                    let backend: Arc<dyn LauncherBackend> = Arc::new(MockSettingsBackend::new());
+                    let library = cx.new(|_| LibraryEntity::default());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::default();
+                        s.0.global_settings.ui_scale = UiScale::from_percent(115);
+                        s.0.global_settings.font_size = FontSize::from_percent(200);
+                        s
+                    });
+                    let window: gpui::AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(gpui::Pixels::from(1100.0), gpui::Pixels::from(800.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                cx.new(|cx| {
+                                    let mut panel =
+                                        SettingsPanel::new(backend, library, session, cx);
+                                    panel.select_category(SettingsCategory::General, cx);
+                                    panel
+                                })
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    // Re-apply tokens after SettingsPanel::new preserves test display scale.
+                    cx.set_global(DesignTokens::with_display_scale(1.0, 2.0));
+                    window
+                        .update(cx, |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .expect("draw");
+                    window
+                });
+                let _ = window;
+                let scope = FocusScopeId::from("settings_panel");
+                cx.update(|cx| {
+                    let track = cx
+                        .global::<FocusEngine>()
+                        .scope_nodes(&scope)
+                        .iter()
+                        .find(|n| n.id.as_str() == "gp_set_ui_scale_track")
+                        .expect("ui scale track")
+                        .rect;
+                    assert!(
+                        track.w >= 140.0,
+                        "slider track must not collapse at ui_scale=100% font_size=200% with Reset visible, got w={}",
+                        track.w
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}

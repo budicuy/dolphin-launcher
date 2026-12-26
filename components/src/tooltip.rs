@@ -95,6 +95,14 @@ impl TooltipWrapper {
         self.is_hovered
     }
 
+    /// Cancels any pending hover debounce timer and hides the tooltip immediately.
+    ///
+    /// Call when a cached `TooltipWrapper` entity is unmounted while the pointer may still rest
+    /// over it so the bubble does not reappear on remount.
+    pub fn clear_hover(&mut self, cx: &mut Context<Self>) {
+        self.set_hovered(false, 0, cx);
+    }
+
     /// Transitions hover/visibility state cleanly and cancels pending debounce on exit.
     fn set_hovered(&mut self, hovered: bool, debounce_ms: u64, cx: &mut Context<Self>) {
         if hovered {

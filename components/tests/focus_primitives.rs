@@ -1399,3 +1399,87 @@ fn settings_section_and_row_are_passive_and_button_icon_only_registers_directly(
             .detach();
         });
 }
+
+#[test]
+fn tooltip_clear_hover_cancels_debounce_and_resets_visibility() {
+    use dolphin_components::TooltipWrapper;
+    use gpui::{MouseMoveEvent};
+
+    struct Host {
+        tip: Entity<TooltipWrapper>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().p(gpui::Pixels::from(20.0)).child(self.tip.clone())
+        }
+    }
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, tip) = cx.update(|cx| {
+                    init_design_system(cx);
+                    let slot = Rc::new(std::cell::RefCell::new(None));
+                    let slot_w = Rc::clone(&slot);
+                    let win: AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(gpui::Pixels::from(300.0), gpui::Pixels::from(200.0)),
+                                    cx,
+                                ))),
+                                ..Default::default()
+                            },
+                            |_, cx| {
+                                let t = cx.new(|_| {
+                                    TooltipWrapper::new(
+                                        |_, _| div().w(gpui::Pixels::from(40.0)).h(gpui::Pixels::from(40.0)),
+                                        "Delete",
+                                    )
+                                });
+                                *slot_w.borrow_mut() = Some(t.clone());
+                                cx.new(|_| Host { tip: t })
+                            },
+                        )
+                        .expect("open window")
+                        .into();
+                    let _ = cx.update_window(win, |_, window, cx| window.draw(cx));
+                    (win, slot.borrow().clone().unwrap())
+                });
+
+                // Hover inside tooltip bounds to start debounce task.
+                cx.update(|cx| {
+                    win.update(cx, |_, window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: point(gpui::Pixels::from(40.0), gpui::Pixels::from(40.0)),
+                                pressed_button: None,
+                                modifiers: gpui::Modifiers::default(),
+                            }),
+                            cx,
+                        );
+                    })
+                    .expect("mouse move");
+                    assert!(tip.read(cx).is_hovered(), "hover must arm tooltip");
+                    tip.update(cx, |tw, cx| tw.clear_hover(cx));
+                    assert!(!tip.read(cx).is_hovered());
+                    assert!(!tip.read(cx).is_visible());
+                });
+                let wait_ms = DesignTokens::default().motion.fast_ms + 50;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(wait_ms))
+                    .await;
+                cx.update(|cx| {
+                    assert!(
+                        !tip.read(cx).is_visible(),
+                        "debounce timer must not pop tooltip after clear_hover"
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
