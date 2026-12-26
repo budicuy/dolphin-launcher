@@ -4,7 +4,7 @@ All notable changes to Dolphin Launcher are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.18.0] - 2026-12-26
 
 ### Added
 - **Isolated per-game prefixes:** Every game now runs in its own isolated prefix so you can launch multiple games simultaneously and switch Proton runners freely without cross-game conflicts. Old shared prefixes can still be removed safely from **Settings → Prefix Management**.
@@ -24,6 +24,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Simplified launch settings for *Neverness to Everness*:** Removed the **Graphics API** dropdown for *Neverness to Everness*, since DirectX compatibility is managed directly inside the game's official launcher settings.
 - **Consistent dropdowns & menus:** Unified all dropdowns and `⋯` menus so they behave the same way — pressing `Esc` or clicking outside always closes them cleanly, and menus near the bottom flip upward instead of getting cut off.
 - **Cleaner focus highlights & layout:** Updated keyboard/controller focus highlights so glows no longer bleed into card content, widened the **Graphics API** and **Shader Cache** dropdowns, and simplified prefix controls in **Game Settings → Manage** to **Open Folder** and **Change**.
+- **Simpler `General & UI` settings:** Reorganized into three sections (**Interface**, **Display & Sound**, and **Behavior & Artwork**) with a compact 2×2 toggle grid, inline sliders, and cleaner rows without extra descriptions (keeping only the SteamGridDB API help note).
+- **Streamlined `XXMI Mods` settings:** Grouped into **Core Runtime & Manager** and **Game Importers** with one row per game, inline confirmation prompts, and no duplicate update rows or disabled toggles for uninstalled packages. The original experimental warning banner remains.
+- **Simplified `Configure Local Game` layout:** Reorganized into three flat tabs (**General**, **Proton**, and **Add-ons**) with a clear list of required components when setup is incomplete, plus **Download** buttons that jump straight to the right tab if Proton or SteamRT isn't installed yet.
+- **Single-row update actions:** Placed **Check Update**, **Update**, and **Repair** buttons on one row in **Dolphin Proton**, **Dolphin HUD**, and **Launcher Updates**.
+- **Unified navigation, auto-scrolling & UI sounds:** Reworked keyboard and controller navigation across the app so focus lands directly on controls (not outer cards), scrolls focused items into view automatically, and plays consistent sound cues across mouse, keyboard, and gamepad.
+- **Consistent `Open Shader Folder` button:** Styled the **Open Shader Folder** button in **Game Settings → Shader** to match the other action buttons.
 
 ### Fixed
 - **Proton-Wineland & runtime archive extraction:** Fixed installation failures on archives containing system symlinks (such as `/etc/drirc`) and resolved progress bars that stayed stalled while extracting.
@@ -31,6 +37,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Dropdown scrolling & scrollbar:** Fixed scrolling inside dropdown menus from also scrolling the page behind them, added a visible scrollbar for long lists, and kept long option labels neatly truncated.
 - **Uninstall prompts & cache notices:** Removed the duplicate confirmation question when uninstalling local runtime components (SteamRT, Proton, add-ons) and removed the stale offline/rate-limit notice banner.
 - **GitHub rate-limit errors:** Fixed update check failures caused by rate limits in **XXMI Mods** and **Launcher Updates**.
+- **Missing checking state on update buttons:** Fixed **Check Update** buttons in **Dolphin Proton**, **Dolphin HUD**, **Launcher Updates**, and **XXMI Mods** so they clearly show when a check is in progress.
+- **XXMI downloads during GitHub rate limits:** Fixed **XXMI Mods** downloads failing when GitHub's request limit is reached by reusing cached release data when available and reducing redundant update checks.
+- **Navigation & slider quirks:** Fixed vertical navigation skipping over nearby rows, fixed left/right keyboard adjustment on sliders, made **Release Changelog** rows focusable, allowed pressing **Left** from the Classic Mode top bar to jump back to the sidebar, and fixed unreachable controls in **Manage**, **Add-ons**, and **SteamRT**.
+- **Gamepad Mode crash:** Fixed a crash when interacting with the Gamepad Mode carousel.
 
 ## [0.17.0] - 2026-12-23
 

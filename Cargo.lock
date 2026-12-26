@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-app-state"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
  "dolphin-notifications",
@@ -1650,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-archive"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "flate2",
  "lzma-rust2",
@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-backend-api"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "async-channel",
  "dolphin-domain",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-backend-linux"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "async-channel",
  "dolphin-archive",
@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-components"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
  "dolphin-i18n",
@@ -1717,14 +1717,14 @@ dependencies = [
 
 [[package]]
 name = "dolphin-domain"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
 ]
 
 [[package]]
 name = "dolphin-game-cdn"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-game-downloader"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
  "dolphin-game-cdn",
@@ -1775,7 +1775,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-game-import"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
  "dolphin-game-cdn",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-game-launcher"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "async-channel",
  "dolphin-domain",
@@ -1801,14 +1801,14 @@ dependencies = [
 
 [[package]]
 name = "dolphin-game-manifest"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
 ]
 
 [[package]]
 name = "dolphin-gamepad"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "async-channel",
  "gilrs",
@@ -1817,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-hdiffpatch"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-storage",
  "hex",
@@ -1828,7 +1828,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-home-stage"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-app-state",
  "dolphin-domain",
@@ -1836,14 +1836,14 @@ dependencies = [
 
 [[package]]
 name = "dolphin-i18n"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "dolphin-launcher"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "async-channel",
  "dolphin-app-state",
@@ -1865,7 +1865,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-local-game"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
  "dolphin-storage",
@@ -1881,7 +1881,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-local-runtime"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-archive",
  "dolphin-domain",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-media-cache"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
  "dolphin-game-cdn",
@@ -1918,7 +1918,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-notifications"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "chrono",
  "dolphin-domain",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-queue-engine"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
  "tokio",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-self-updater"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "chrono",
  "dolphin-archive",
@@ -1955,7 +1955,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-storage"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
  "reqwest",
@@ -1967,7 +1967,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-system-tray"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-app-state",
  "dolphin-domain",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-ui"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "async-channel",
  "chrono",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-ui-controllers"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
  "dolphin-gamepad",
@@ -2015,14 +2015,14 @@ dependencies = [
 
 [[package]]
 name = "dolphin-ui-sfx"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "rodio",
 ]
 
 [[package]]
 name = "dolphin-video-player"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "image",
  "rodio",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-win32-bridges"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -2050,7 +2050,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-wine-prefix"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "dolphin-domain",
  "dolphin-storage",
