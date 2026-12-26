@@ -2,12 +2,49 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use gilrs::{Axis, Button, Event, EventType, Gilrs, MappingSource};
+use gilrs::{Axis, Button, Event, EventType, Gilrs, GilrsBuilder, MappingSource};
 
 use crate::GamepadFocusGate;
 use crate::config::GamepadConfig;
 use crate::state_machine::GamepadStateMachine;
 use crate::types::{GamepadAxis, GamepadButton, GamepadServiceEvent};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrainedEventKind {
+    Connected,
+    Disconnected,
+    Ignored,
+}
+
+fn classify_drained_event(event: &EventType) -> DrainedEventKind {
+    match event {
+        EventType::Connected => DrainedEventKind::Connected,
+        EventType::Disconnected => DrainedEventKind::Disconnected,
+        _ => DrainedEventKind::Ignored,
+    }
+}
+
+/// Forwards controller connection-count updates while discarding all stale button/axis
+/// events buffered while the gamepad worker was parked behind a running game or unfocused window.
+fn process_drained_event(
+    kind: DrainedEventKind,
+    connected_count: usize,
+    sender: &async_channel::Sender<GamepadServiceEvent>,
+) {
+    match kind {
+        DrainedEventKind::Connected => {
+            let _ = sender.try_send(GamepadServiceEvent::Connected {
+                count: connected_count,
+            });
+        }
+        DrainedEventKind::Disconnected => {
+            let _ = sender.try_send(GamepadServiceEvent::Disconnected {
+                count: connected_count,
+            });
+        }
+        DrainedEventKind::Ignored => {}
+    }
+}
 
 pub fn run_worker(
     config: GamepadConfig,
@@ -15,7 +52,8 @@ pub fn run_worker(
     gate: Arc<GamepadFocusGate>,
     stop_flag: Arc<AtomicBool>,
 ) {
-    let mut gilrs = match Gilrs::new() {
+    // Disable gilrs's 20 Hz force-feedback server thread because the launcher never uses rumble.
+    let mut gilrs = match GilrsBuilder::new().with_force_feedback(false).build() {
         Ok(g) => g,
         Err(err) => {
             tracing::warn!("gilrs init failed (degrading to no-op): {err}");
@@ -27,6 +65,23 @@ pub fn run_worker(
     let mut was_allowed = gate.is_input_allowed();
 
     while !stop_flag.load(Ordering::Acquire) {
+        if !gate.is_input_allowed() {
+            sm.reset_held_inputs();
+            if !gate.wait_until_allowed_or_stopped(&stop_flag) {
+                break;
+            }
+            while let Some(ev) = gilrs.next_event() {
+                let kind = classify_drained_event(&ev.event);
+                if kind != DrainedEventKind::Ignored {
+                    let count = gilrs.gamepads().filter(|(_, g)| g.is_connected()).count();
+                    process_drained_event(kind, count, &sender);
+                }
+            }
+            sm.reset_held_inputs();
+            was_allowed = true;
+            continue;
+        }
+
         let now = Instant::now();
         let wait_timeout = sm
             .next_repeat_deadline()
@@ -193,6 +248,36 @@ mod tests {
         assert_eq!(
             map_button(Button::East, MappingSource::Driver),
             Some(GamepadButton::East)
+        );
+    }
+
+    #[test]
+    fn drain_stale_events_drops_buttons_and_axes_but_forwards_connection_changes() {
+        let (tx, rx) = async_channel::bounded(8);
+        process_drained_event(DrainedEventKind::Ignored, 1, &tx);
+        assert!(
+            rx.try_recv().is_err(),
+            "stale buttons and axes queued while parked must be dropped"
+        );
+
+        let conn_kind = classify_drained_event(&EventType::Connected);
+        let disc_kind = classify_drained_event(&EventType::Disconnected);
+        assert_eq!(conn_kind, DrainedEventKind::Connected);
+        assert_eq!(disc_kind, DrainedEventKind::Disconnected);
+        assert_eq!(
+            classify_drained_event(&EventType::Dropped),
+            DrainedEventKind::Ignored
+        );
+
+        process_drained_event(conn_kind, 2, &tx);
+        process_drained_event(disc_kind, 1, &tx);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            GamepadServiceEvent::Connected { count: 2 }
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            GamepadServiceEvent::Disconnected { count: 1 }
         );
     }
 }

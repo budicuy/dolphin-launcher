@@ -5,8 +5,8 @@ mod gilrs_worker;
 pub mod state_machine;
 pub mod types;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 pub use config::GamepadConfig;
@@ -47,21 +47,55 @@ pub struct GamepadFocusGate {
     game_focus_active: AtomicBool,
     allow_before_first_activation: AtomicBool,
     seen_window_active: AtomicBool,
+    wake_lock: Mutex<()>,
+    wake_cv: Condvar,
 }
 
 impl GamepadFocusGate {
+    /// Creates a new gate controlling whether gamepad events reach the UI.
     pub fn new(window_active: bool, game_focus_active: bool) -> Self {
         Self {
             window_active: AtomicBool::new(window_active),
             game_focus_active: AtomicBool::new(game_focus_active),
             allow_before_first_activation: AtomicBool::new(false),
             seen_window_active: AtomicBool::new(false),
+            wake_lock: Mutex::new(()),
+            wake_cv: Condvar::new(),
         }
+    }
+
+    /// Wakes a worker thread currently parked in [`Self::wait_until_allowed_or_stopped`].
+    ///
+    /// Acquires `wake_lock` briefly before notifying so updates made after a waiter's
+    /// predicate check cannot suffer a lost wakeup.
+    pub fn notify_wake(&self) {
+        let _guard = self
+            .wake_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.wake_cv.notify_all();
+    }
+
+    /// Parks the calling thread on a condition variable until input becomes allowed
+    /// or `stop_flag` is set, consuming zero periodic CPU wakeups while gated.
+    pub fn wait_until_allowed_or_stopped(&self, stop_flag: &AtomicBool) -> bool {
+        let mut guard = self
+            .wake_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !stop_flag.load(Ordering::Acquire) && !self.is_input_allowed() {
+            guard = self
+                .wake_cv
+                .wait(guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        !stop_flag.load(Ordering::Acquire)
     }
 
     pub fn set_allow_before_first_activation(&self, allow: bool) {
         self.allow_before_first_activation
             .store(allow, Ordering::Release);
+        self.notify_wake();
     }
 
     pub fn set_window_active(&self, active: bool) {
@@ -69,10 +103,12 @@ impl GamepadFocusGate {
             self.seen_window_active.store(true, Ordering::Release);
         }
         self.window_active.store(active, Ordering::Release);
+        self.notify_wake();
     }
 
     pub fn set_game_focus_active(&self, active: bool) {
         self.game_focus_active.store(active, Ordering::Release);
+        self.notify_wake();
     }
 
     pub fn is_input_allowed(&self) -> bool {
@@ -85,12 +121,14 @@ impl GamepadFocusGate {
 
 pub struct GamepadServiceHandle {
     stop_flag: Arc<AtomicBool>,
+    gate: Arc<GamepadFocusGate>,
     join_handle: Option<JoinHandle<()>>,
 }
 
 impl Drop for GamepadServiceHandle {
     fn drop(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
+        self.gate.notify_wake();
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
         }
@@ -122,6 +160,7 @@ impl GamepadService {
 
         let handle = GamepadServiceHandle {
             stop_flag,
+            gate: Arc::clone(&gate),
             join_handle,
         };
         (handle, receiver, gate)
@@ -236,5 +275,43 @@ mod tests {
 
         service_gate.set_window_active(false);
         assert!(!service_gate.is_input_allowed());
+    }
+
+    #[test]
+    fn focus_gate_wait_parks_when_disallowed_and_wakes_on_allow_or_stop() {
+        let gate = Arc::new(GamepadFocusGate::new(true, true));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let g1 = Arc::clone(&gate);
+        let s1 = Arc::clone(&stop);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let t1 = std::thread::spawn(move || {
+            let allowed = g1.wait_until_allowed_or_stopped(&s1);
+            done_tx.send(allowed).unwrap();
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(30)).is_err(),
+            "worker must stay parked while game focus is active"
+        );
+        gate.set_game_focus_active(false);
+        assert!(done_rx.recv_timeout(Duration::from_secs(1)).unwrap());
+        t1.join().unwrap();
+
+        gate.set_window_active(false);
+        let g2 = Arc::clone(&gate);
+        let s2 = Arc::clone(&stop);
+        let (done_tx2, done_rx2) = std::sync::mpsc::channel();
+        let t2 = std::thread::spawn(move || {
+            let allowed = g2.wait_until_allowed_or_stopped(&s2);
+            done_tx2.send(allowed).unwrap();
+        });
+        assert!(
+            done_rx2.recv_timeout(Duration::from_millis(30)).is_err(),
+            "worker must stay parked while window is inactive"
+        );
+        stop.store(true, Ordering::Release);
+        gate.notify_wake();
+        assert!(!done_rx2.recv_timeout(Duration::from_secs(1)).unwrap());
+        t2.join().unwrap();
     }
 }
