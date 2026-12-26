@@ -671,11 +671,10 @@ impl GameSettingsModal {
         }
     }
 
+    /// Restores GPUI window focus to the modal root while preserving the active `FocusEngine` node
+    /// (for example after blurring a text input, closing a dropdown, or reactivating the window).
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
-        self.pending_focus_node = Some(FocusNodeId::from(game_setting_tab_focus_id(
-            self.ctrl.active_tab,
-        )));
         cx.notify();
     }
 
@@ -1134,16 +1133,28 @@ impl Render for GameSettingsModal {
                 );
             }
 
+            // Overview has no focusable controls in its body, so spill directly to the footer.
+            let body_has_controls = active_tab != GameSettingTab::Overview;
             let tab_bar = FocusGroup::new("game_settings.tabs", tab_bar_inner).spillover(
                 FocusDirection::Down,
-                "game_settings.body",
+                if body_has_controls {
+                    "game_settings.body"
+                } else {
+                    "game_settings.footer"
+                },
                 dolphin_components::focus::SpilloverPolicy::LastFocusedOrNearest,
             );
-            let body_group = FocusGroup::new("game_settings.body", tab_content).spillover(
-                FocusDirection::Up,
-                "game_settings.tabs",
-                dolphin_components::focus::SpilloverPolicy::LastFocusedOrNearest,
-            );
+            let body_group = FocusGroup::new("game_settings.body", tab_content)
+                .spillover(
+                    FocusDirection::Up,
+                    "game_settings.tabs",
+                    dolphin_components::focus::SpilloverPolicy::LastFocusedOrNearest,
+                )
+                .spillover(
+                    FocusDirection::Down,
+                    "game_settings.footer",
+                    dolphin_components::focus::SpilloverPolicy::NearestSpatial,
+                );
 
             let body = div()
                 .flex()
@@ -1163,13 +1174,25 @@ impl Render for GameSettingsModal {
                     this.close(cx);
                 }));
 
-            let footer = div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(t.scale.space_sm())
-                .w_full()
-                .child(close_btn);
+            let footer = FocusGroup::new(
+                "game_settings.footer",
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(t.scale.space_sm())
+                    .w_full()
+                    .child(close_btn),
+            )
+            .spillover(
+                FocusDirection::Up,
+                if body_has_controls {
+                    "game_settings.body"
+                } else {
+                    "game_settings.tabs"
+                },
+                dolphin_components::focus::SpilloverPolicy::LastFocusedOrNearest,
+            );
 
             let entity_frame_close = cx.entity().clone();
             let entity_backdrop_close = cx.entity().clone();
@@ -1270,7 +1293,14 @@ impl Render for GameSettingsModal {
             })
             .on_dismiss(move |_window, cx| {
                 let _ = weak_dismiss.update(cx, |this, cx| {
-                    this.close(cx);
+                    // Close the nested Appearance artwork search panel before dismissing the modal.
+                    if this.ctrl.active_tab == GameSettingTab::Appearance
+                        && this.appearance_search_kind.is_some()
+                    {
+                        this.close_appearance_search(cx);
+                    } else {
+                        this.close(cx);
+                    }
                 });
             });
 

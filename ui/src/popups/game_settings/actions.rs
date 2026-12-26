@@ -600,6 +600,13 @@ impl GameSettingsModal {
         self.appearance_search_error = None;
         self.appearance_search_results.clear();
         self.close_all_dropdowns(cx);
+        // Unmount the standalone modal scope immediately so reopening on another initial tab
+        // starts fresh from `default_node` and return focus restores cleanly to `classic_home`.
+        if !self.embedded_mode && cx.try_global::<FocusEngine>().is_some() {
+            cx.global_mut::<FocusEngine>().unmount_scope(
+                &dolphin_components::focus::FocusScopeId::from(super::GAME_SETTINGS_MODAL_SCOPE),
+            );
+        }
         self.navigation.update(cx, |nav, cx| {
             nav.close_popup();
             cx.notify();

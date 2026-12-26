@@ -264,6 +264,9 @@ impl TextInput {
                     && engine.is_editing(&fid)
                 {
                     cx.global_mut::<FocusEngine>().exit_text_edit(Some(&fid));
+                    // Blur GPUI focus immediately so subsequent arrow keys navigate FocusEngine
+                    // instead of moving the text caret.
+                    window.blur(cx);
                     crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Back);
                     cx.stop_propagation();
                     cx.notify();
@@ -277,6 +280,9 @@ impl TextInput {
                     && engine.is_editing(&fid)
                 {
                     cx.global_mut::<FocusEngine>().exit_text_edit(Some(&fid));
+                    // Blur GPUI focus immediately so subsequent arrow keys navigate FocusEngine
+                    // instead of moving the text caret.
+                    window.blur(cx);
                     crate::emit_component_sfx(cx, crate::ComponentSfxEvent::Confirm);
                     cx.stop_propagation();
                     cx.notify();

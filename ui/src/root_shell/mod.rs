@@ -1374,10 +1374,13 @@ impl RootShell {
             | ActivePopup::LocalRuntimeRequired
             | ActivePopup::AddLocalGame => {
                 if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
-                    return dolphin_components::focus::FocusEngine::dispatch_command(
+                    let res = dolphin_components::focus::FocusEngine::dispatch_command(
                         focus_cmd, input_mode, window, cx,
-                    )
-                    .handled;
+                    );
+                    if res.handled {
+                        cx.notify();
+                    }
+                    return res.handled;
                 }
                 return false;
             }
@@ -2116,13 +2119,34 @@ impl Render for RootShell {
                     }
                 }
             }))
-            // Global keyboard dismiss dispatcher
+            // Global keyboard dismiss and modal/dialog navigation dispatcher
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.video_overlay.is_active() {
                     cx.stop_propagation();
                     return;
                 }
+                let top_scope_layer = cx
+                    .try_global::<dolphin_components::focus::FocusEngine>()
+                    .and_then(|e| e.top_scope_layer());
+                let modal_or_dialog_active = top_scope_layer
+                    .is_some_and(|layer| layer >= dolphin_components::focus::ScopeLayer::Modal);
                 if event.keystroke.key == "escape" {
+                    // Route Escape through FocusEngine first while a Modal or Dialog scope is
+                    // mounted so nested overlays, confirm dialogs, and modal cleanup run before
+                    // any fallback NavigationEntity dismissal.
+                    if modal_or_dialog_active {
+                        let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                            dolphin_components::focus::FocusCommand::Back,
+                            dolphin_components::focus::FocusInputMode::Keyboard,
+                            window,
+                            cx,
+                        );
+                        if res.handled {
+                            cx.notify();
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
                     if this.is_gamepad_mode_ui(cx) {
                         let has_top_modal = is_gamepad_top_modal(this.navigation.read(cx));
                         if !has_top_modal
@@ -2179,6 +2203,59 @@ impl Render for RootShell {
                             });
                             if closed_library {
                                 dolphin_components::emit_component_sfx(cx, ComponentSfxEvent::Back);
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                // Route directional and activation keys directly to the active Modal/Dialog scope
+                // while blocking global shortcuts and underlying shells from seeing those keys.
+                if modal_or_dialog_active {
+                    let has_modifiers = event.keystroke.modifiers.control
+                        || event.keystroke.modifiers.alt
+                        || event.keystroke.modifiers.platform;
+                    let is_editing_modal_text = cx
+                        .try_global::<dolphin_components::focus::FocusEngine>()
+                        .is_some_and(|e| e.is_capturing_text())
+                        || (matches!(this.navigation.read(cx).popup, ActivePopup::AddLocalGame)
+                            && this
+                                .add_local_game_modal
+                                .read(cx)
+                                .is_editing_text(window, cx))
+                        || (matches!(
+                            this.navigation.read(cx).popup,
+                            ActivePopup::GameSettings { .. }
+                        ) && this.game_settings_modal.read(cx).is_editing_text(cx));
+                    if !has_modifiers && !is_editing_modal_text {
+                        let cmd = match event.keystroke.key.as_str() {
+                            "up" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                                dolphin_components::focus::FocusDirection::Up,
+                            )),
+                            "down" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                                dolphin_components::focus::FocusDirection::Down,
+                            )),
+                            "left" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                                dolphin_components::focus::FocusDirection::Left,
+                            )),
+                            "right" => Some(dolphin_components::focus::FocusCommand::Navigate(
+                                dolphin_components::focus::FocusDirection::Right,
+                            )),
+                            "enter" | "space" => {
+                                Some(dolphin_components::focus::FocusCommand::Activate)
+                            }
+                            _ => None,
+                        };
+                        if let Some(cmd) = cmd {
+                            let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                                cmd,
+                                dolphin_components::focus::FocusInputMode::Keyboard,
+                                window,
+                                cx,
+                            );
+                            if res.handled {
+                                cx.notify();
+                                cx.stop_propagation();
                             }
                         }
                     }
@@ -3120,6 +3197,430 @@ mod tests {
                         assert!(
                             sfx_check.is_suspended(),
                             "session observer must keep SFX suspended while window_active is false even when was_window_active is stale true"
+                        );
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
+    }
+
+    /// Verifies Classic Mode keyboard navigation through `GameSettingsModal` tabs, body controls,
+    /// text edit enter/exit without focus teleport, footer spillover, Overview empty-body
+    /// spillover, and global shortcut blocking while the modal is open.
+    #[test]
+    fn classic_mode_game_settings_modal_keyboard_navigation_tabs_body_footer_and_shortcuts_blocked()
+    {
+        use dolphin_components::focus::{FocusEngine, FocusNodeId, FocusScopeId};
+        use dolphin_domain::{GameSettingTab, InstallCard};
+        use gpui::{Bounds, Keystroke, QuitMode, WindowBounds, WindowOptions, size};
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.spawn(async move |cx| {
+                    let (win, navigation, shell) = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| {
+                            let mut lib = LibraryEntity::new();
+                            lib.0.installs = vec![InstallCard {
+                                id: "inst-1".to_string(),
+                                game_id: "game-1".to_string(),
+                                display_name: "Alpha".to_string(),
+                                installed_version: "1.0.0".to_string(),
+                                latest_version: "1.0.0".to_string(),
+                                icon_path: None,
+                                background_image_path: None,
+                                has_custom_background: false,
+                                sort_order: 0,
+                                is_local_game: false,
+                                last_played_at: None,
+                            }];
+                            lib.0.active_install_id = Some("inst-1".to_string());
+                            lib
+                        });
+                        let navigation = cx.new(|_| NavigationEntity::new());
+                        let queue = cx.new(|_| QueueUiEntity::new());
+                        let session = cx.new(|_| {
+                            let mut sess = SessionEntity::new();
+                            sess.0.global_settings.setup_completed = true;
+                            sess.0.global_settings.gamepad_mode_ui = false;
+                            sess
+                        });
+                        let nav_c = navigation.clone();
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(t.scale.pixels(1280.0), t.scale.pixels(800.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|cx| {
+                                        RootShell::new(
+                                            backend,
+                                            nav_c,
+                                            library,
+                                            queue,
+                                            session,
+                                            cx,
+                                        )
+                                    })
+                                },
+                            )
+                            .expect("open headless window");
+                        let shell = win.entity(cx).expect("root shell entity");
+                        (win, navigation, shell)
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+                    let modal_scope =
+                        FocusScopeId::from(crate::popups::game_settings::GAME_SETTINGS_MODAL_SCOPE);
+                    let modal_entity = cx.update(|cx| shell.read(cx).game_settings_modal().clone());
+
+                    let draw_once = |cx: &mut gpui::AsyncApp| {
+                        cx.update(|cx| {
+                            let _ = cx.update_window(any_win, |_, win, app| {
+                                let _ = win.draw(app);
+                            });
+                        });
+                    };
+                    let press = |cx: &mut gpui::AsyncApp, key: &str| {
+                        let key = key.to_string();
+                        cx.update(|cx| {
+                            let _ = cx.update_window(any_win, |_, win, app| {
+                                win.dispatch_keystroke(Keystroke::parse(&key).unwrap(), app);
+                            });
+                        });
+                    };
+
+                    cx.update(|cx| {
+                        navigation.update(cx, |nav, cx| {
+                            nav.open_popup(ActivePopup::GameSettings {
+                                install_id: "inst-1".to_string(),
+                                initial_tab: GameSettingTab::Launch,
+                            });
+                            cx.notify();
+                        });
+                    });
+                    draw_once(cx);
+                    draw_once(cx);
+
+                    cx.update(|cx| {
+                        let engine = cx.global::<FocusEngine>();
+                        assert_eq!(engine.top_scope_id(), Some(&modal_scope));
+                        assert_eq!(
+                            engine.active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_tab_launch"))
+                        );
+                    });
+
+                    // Tab bar Left/Right navigation switches active tab.
+                    press(cx, "right");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            modal_entity.read(cx).active_tab(),
+                            GameSettingTab::Compat,
+                            "Right from gs_tab_launch must switch to Compat tab"
+                        );
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_tab_compat"))
+                        );
+                    });
+
+                    press(cx, "left");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(modal_entity.read(cx).active_tab(), GameSettingTab::Launch);
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_tab_launch"))
+                        );
+                    });
+
+                    // Down enters body and Enter toggles Enable Wayland.
+                    press(cx, "down");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_enable_wayland_toggle"))
+                        );
+                    });
+                    press(cx, "enter");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert!(
+                            modal_entity.read(cx).enable_wayland_toggle().read(cx).checked,
+                            "Enter on gs_enable_wayland_toggle must toggle it on"
+                        );
+                    });
+
+                    // Down moves to launch args input; Enter enters/exits text edit without resetting focus to tab bar.
+                    press(cx, "down");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_launch_args_input"))
+                        );
+                    });
+                    press(cx, "enter");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert!(
+                            cx.global::<FocusEngine>().is_capturing_text(),
+                            "Enter on gs_launch_args_input must enter text edit mode"
+                        );
+                    });
+                    press(cx, "enter");
+                    draw_once(cx);
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        let engine = cx.global::<FocusEngine>();
+                        assert!(
+                            !engine.is_capturing_text(),
+                            "Second Enter must exit text edit mode"
+                        );
+                        assert_eq!(
+                            engine.active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_launch_args_input")),
+                            "Exiting text edit must keep focus on gs_launch_args_input"
+                        );
+                    });
+
+                    // Down continues to env vars input, then footer close button, and Up returns.
+                    press(cx, "down");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_env_vars_input"))
+                        );
+                    });
+                    press(cx, "down");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_close_btn"))
+                        );
+                    });
+                    press(cx, "up");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_env_vars_input"))
+                        );
+                    });
+
+                    // Global shortcuts must stay blocked while the modal is open.
+                    for key in ["tab", "d", "n", "l"] {
+                        press(cx, key);
+                        draw_once(cx);
+                    }
+                    cx.update(|cx| {
+                        assert!(!shell.read(cx).global_hud.read(cx).is_drawer_open());
+                        assert_ne!(navigation.read(cx).main_view, MainView::Library);
+                    });
+
+                    // Navigate to Overview (no focusable body nodes): Down lands on footer, Up returns to Overview tab.
+                    cx.update(|cx| {
+                        modal_entity.update(cx, |m, cx| {
+                            m.set_active_tab(GameSettingTab::Overview, cx);
+                        });
+                        let _ = cx
+                            .global_mut::<FocusEngine>()
+                            .set_active_node(&modal_scope, &FocusNodeId::from("gs_tab_overview"));
+                    });
+                    draw_once(cx);
+                    press(cx, "down");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_close_btn"))
+                        );
+                    });
+                    press(cx, "up");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&modal_scope),
+                            Some(&FocusNodeId::from("gs_tab_overview"))
+                        );
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
+    }
+
+    /// Verifies that pressing arrow keys navigates `gs_confirm_overlay` and that the first Escape
+    /// dismisses the confirmation dialog before a second Escape closes `GameSettingsModal`.
+    #[test]
+    fn classic_mode_game_settings_modal_escape_respects_confirm_overlay_before_closing_modal() {
+        use dolphin_components::focus::{FocusEngine, FocusNodeId, FocusScopeId};
+        use dolphin_domain::{GameSettingTab, InstallCard};
+        use gpui::{Bounds, Keystroke, QuitMode, WindowBounds, WindowOptions, size};
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.spawn(async move |cx| {
+                    let (win, navigation, shell) = cx.update(|cx| {
+                        let t = DesignTokens::default();
+                        cx.set_global(t);
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| {
+                            let mut lib = LibraryEntity::new();
+                            lib.0.installs = vec![InstallCard {
+                                id: "inst-1".to_string(),
+                                game_id: "game-1".to_string(),
+                                display_name: "Alpha".to_string(),
+                                installed_version: "1.0.0".to_string(),
+                                latest_version: "1.0.0".to_string(),
+                                icon_path: None,
+                                background_image_path: None,
+                                has_custom_background: false,
+                                sort_order: 0,
+                                is_local_game: false,
+                                last_played_at: None,
+                            }];
+                            lib.0.active_install_id = Some("inst-1".to_string());
+                            lib
+                        });
+                        let navigation = cx.new(|_| NavigationEntity::new());
+                        let queue = cx.new(|_| QueueUiEntity::new());
+                        let session = cx.new(|_| {
+                            let mut sess = SessionEntity::new();
+                            sess.0.global_settings.setup_completed = true;
+                            sess.0.global_settings.gamepad_mode_ui = false;
+                            sess
+                        });
+                        let nav_c = navigation.clone();
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                        None,
+                                        size(t.scale.pixels(1280.0), t.scale.pixels(800.0)),
+                                        cx,
+                                    ))),
+                                    ..Default::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|cx| {
+                                        RootShell::new(
+                                            backend,
+                                            nav_c,
+                                            library,
+                                            queue,
+                                            session,
+                                            cx,
+                                        )
+                                    })
+                                },
+                            )
+                            .expect("open headless window");
+                        let shell = win.entity(cx).expect("root shell entity");
+                        (win, navigation, shell)
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+                    let confirm_scope = FocusScopeId::from("gs_confirm_overlay");
+                    let modal_entity = cx.update(|cx| shell.read(cx).game_settings_modal().clone());
+
+                    let draw_once = |cx: &mut gpui::AsyncApp| {
+                        cx.update(|cx| {
+                            let _ = cx.update_window(any_win, |_, win, app| {
+                                let _ = win.draw(app);
+                            });
+                        });
+                    };
+                    let press = |cx: &mut gpui::AsyncApp, key: &str| {
+                        let key = key.to_string();
+                        cx.update(|cx| {
+                            let _ = cx.update_window(any_win, |_, win, app| {
+                                win.dispatch_keystroke(Keystroke::parse(&key).unwrap(), app);
+                            });
+                        });
+                    };
+
+                    cx.update(|cx| {
+                        navigation.update(cx, |nav, cx| {
+                            nav.open_popup(ActivePopup::GameSettings {
+                                install_id: "inst-1".to_string(),
+                                initial_tab: GameSettingTab::Shader,
+                            });
+                            cx.notify();
+                        });
+                    });
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        modal_entity.update(cx, |m, cx| {
+                            m.request_clear_shader_cache(cx);
+                        });
+                    });
+                    draw_once(cx);
+
+                    cx.update(|cx| {
+                        let engine = cx.global::<FocusEngine>();
+                        assert_eq!(engine.top_scope_id(), Some(&confirm_scope));
+                        assert_eq!(
+                            engine.active_node(&confirm_scope),
+                            Some(&FocusNodeId::from("gs_confirm_cancel_btn"))
+                        );
+                    });
+
+                    press(cx, "right");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&confirm_scope),
+                            Some(&FocusNodeId::from("gs_confirm_exec_btn"))
+                        );
+                    });
+                    press(cx, "left");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            cx.global::<FocusEngine>().active_node(&confirm_scope),
+                            Some(&FocusNodeId::from("gs_confirm_cancel_btn"))
+                        );
+                    });
+
+                    // First Escape closes only the confirmation overlay, keeping GameSettingsModal open.
+                    press(cx, "escape");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert!(
+                            !modal_entity.read(cx).has_confirmation_overlay(),
+                            "First Escape must dismiss the shader clear confirmation overlay"
+                        );
+                        assert!(
+                            matches!(
+                                navigation.read(cx).popup,
+                                ActivePopup::GameSettings { .. }
+                            ),
+                            "First Escape must NOT close GameSettingsModal while confirm overlay is active"
+                        );
+                    });
+
+                    // Second Escape closes GameSettingsModal.
+                    press(cx, "escape");
+                    draw_once(cx);
+                    cx.update(|cx| {
+                        assert_eq!(
+                            navigation.read(cx).popup,
+                            ActivePopup::None,
+                            "Second Escape must close GameSettingsModal"
                         );
                         cx.quit();
                     });

@@ -36,7 +36,8 @@ impl ModalBackdrop {
         self
     }
 
-    /// Attaches close callback triggered by click-outside or Esc key press.
+    /// Attaches close callback triggered by click-outside or fallback Esc key press when no
+    /// `FocusEngine` modal/dialog/popup scope is active above the backdrop.
     pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(handler));
         self
@@ -79,8 +80,15 @@ impl RenderOnce for ModalBackdrop {
                     on_close_click(window, cx);
                 })
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
+                    // Defer Escape to FocusEngine whenever a Modal or higher scope is mounted so
+                    // nested confirmation dialogs, dropdowns, and scoped dismiss handlers run first.
+                    let handled_by_focus_engine = cx
+                        .try_global::<crate::focus::FocusEngine>()
+                        .and_then(|e| e.top_scope_layer())
+                        .is_some_and(|layer| layer >= crate::focus::ScopeLayer::Modal);
+                    if event.keystroke.key == "escape" && !handled_by_focus_engine {
                         on_close_esc(window, cx);
+                        cx.stop_propagation();
                     }
                 });
         }
