@@ -1859,6 +1859,7 @@ dependencies = [
  "dolphin-ui",
  "gpui-ce",
  "gpui_ce_platform",
+ "libc",
  "tempfile",
  "tracing",
 ]
@@ -2000,6 +2001,7 @@ dependencies = [
  "gpui-ce",
  "gpui_ce_platform",
  "image",
+ "libc",
  "rust-embed",
  "tempfile",
 ]

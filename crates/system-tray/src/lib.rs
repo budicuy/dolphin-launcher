@@ -4,6 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::TryRecvError;
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -311,6 +315,8 @@ impl AfterLaunchController {
 /// `ksni::Tray` implementation for the Dolphin Launcher tray supervisor.
 pub struct DolphinTray {
     tx: Mutex<mpsc::Sender<TrayCommand>>,
+    #[cfg(target_os = "linux")]
+    wake_fd: Option<Arc<EventFd>>,
     game_running: bool,
     icon: Vec<ksni::Icon>,
 }
@@ -320,14 +326,26 @@ impl DolphinTray {
     pub fn new(tx: mpsc::Sender<TrayCommand>, game_running: bool, icon: Vec<ksni::Icon>) -> Self {
         Self {
             tx: Mutex::new(tx),
+            #[cfg(target_os = "linux")]
+            wake_fd: None,
             game_running,
             icon,
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn with_wake_fd(mut self, wake_fd: Arc<EventFd>) -> Self {
+        self.wake_fd = Some(wake_fd);
+        self
+    }
+
     fn send(&self, cmd: TrayCommand) {
         if let Ok(tx) = self.tx.lock() {
             let _ = tx.send(cmd);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(ref wake_fd) = self.wake_fd {
+            wake_fd.signal();
         }
     }
 }
@@ -581,6 +599,278 @@ fn poll_tray_sessions(
     !tracked.is_empty()
 }
 
+#[cfg(target_os = "linux")]
+const TRAY_FALLBACK_POLL_TIMEOUT_MS: libc::c_int = 1000;
+
+/// RAII wrapper around a non-blocking, close-on-exec Linux `eventfd`.
+#[cfg(target_os = "linux")]
+struct EventFd(libc::c_int);
+
+#[cfg(target_os = "linux")]
+impl EventFd {
+    fn new() -> Option<Self> {
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        (fd >= 0).then_some(Self(fd))
+    }
+
+    fn raw_fd(&self) -> libc::c_int {
+        self.0
+    }
+
+    fn signal(&self) {
+        let val: u64 = 1;
+        let _ = unsafe {
+            libc::write(
+                self.0,
+                (&val as *const u64).cast::<libc::c_void>(),
+                std::mem::size_of::<u64>(),
+            )
+        };
+    }
+
+    fn drain(&self) {
+        let mut val: u64 = 0;
+        let _ = unsafe {
+            libc::read(
+                self.0,
+                (&mut val as *mut u64).cast::<libc::c_void>(),
+                std::mem::size_of::<u64>(),
+            )
+        };
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for EventFd {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.0);
+        }
+    }
+}
+
+/// RAII wrapper around a close-on-exec Linux `pidfd` opened via `SYS_pidfd_open`.
+#[cfg(target_os = "linux")]
+struct PidFd(libc::c_int);
+
+#[cfg(target_os = "linux")]
+impl PidFd {
+    fn open(pid: u32) -> Option<Self> {
+        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0 as libc::c_uint) };
+        if raw < 0 {
+            return None;
+        }
+        let fd = Self(raw as libc::c_int);
+        unsafe {
+            let flags = libc::fcntl(fd.0, libc::F_GETFD);
+            if flags >= 0 {
+                libc::fcntl(fd.0, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+        // Re-check liveness after opening to close the PID-reuse window.
+        if !is_pid_alive_non_zombie(pid) {
+            return None;
+        }
+        Some(fd)
+    }
+
+    fn raw_fd(&self) -> libc::c_int {
+        self.0
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PidFd {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.0);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sync_pidfd_cache(
+    tracked: &HashMap<PathBuf, TrackedTraySession>,
+    pidfds: &mut HashMap<u32, PidFd>,
+) {
+    let needed: HashSet<u32> = tracked
+        .values()
+        .filter(|entry| entry.child_monitor.is_none())
+        .filter_map(|entry| entry.tracked_pid)
+        .collect();
+    pidfds.retain(|pid, _| needed.contains(pid));
+    for pid in needed {
+        if !pidfds.contains_key(&pid)
+            && let Some(fd) = PidFd::open(pid)
+        {
+            pidfds.insert(pid, fd);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn compute_tray_poll_timeout_ms(
+    tracked: &HashMap<PathBuf, TrackedTraySession>,
+    pidfds: &HashMap<u32, PidFd>,
+) -> libc::c_int {
+    if tracked.is_empty() {
+        return TRAY_FALLBACK_POLL_TIMEOUT_MS;
+    }
+    let all_event_driven = tracked.values().all(|entry| {
+        entry.child_monitor.is_none()
+            && entry
+                .tracked_pid
+                .is_some_and(|pid| pidfds.contains_key(&pid))
+    });
+    if all_event_driven {
+        -1
+    } else {
+        TRAY_FALLBACK_POLL_TIMEOUT_MS
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_in_tray_until_restore(sessions_dir: &Path, legacy_file: &Path) -> TrayStandbyOutcome {
+    let initial_sessions = load_all_live_sessions(sessions_dir, legacy_file);
+    if initial_sessions.is_empty() {
+        return TrayStandbyOutcome::RespawnUi { skip_token: None };
+    }
+
+    let mut tracked: HashMap<PathBuf, TrackedTraySession> = initial_sessions
+        .into_iter()
+        .map(|(path, info)| (path, TrackedTraySession::from_info(info)))
+        .collect();
+
+    let (tx, rx) = mpsc::channel::<TrayCommand>();
+    let wake_fd = EventFd::new().map(Arc::new);
+    let tray = match wake_fd.as_ref() {
+        Some(fd) => DolphinTray::new(tx, true, build_tray_icon_pixmap()).with_wake_fd(Arc::clone(fd)),
+        None => DolphinTray::new(tx, true, build_tray_icon_pixmap()),
+    };
+    let tray_handle = match tray.spawn() {
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            tracing::warn!("Failed to initialize system tray icon: {err}");
+            None
+        }
+    };
+
+    let outcome = if let Some(wake_fd) = wake_fd {
+        let mut pidfds: HashMap<u32, PidFd> = HashMap::new();
+        let mut rx_disconnected = false;
+        let mut fds: Vec<libc::pollfd> = Vec::new();
+        loop {
+            if !rx_disconnected {
+                match rx.try_recv() {
+                    Ok(cmd) => break handle_tray_command(cmd, sessions_dir, legacy_file),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => rx_disconnected = true,
+                }
+            }
+
+            sync_pidfd_cache(&tracked, &mut pidfds);
+            let timeout_ms = compute_tray_poll_timeout_ms(&tracked, &pidfds);
+
+            fds.clear();
+            if !rx_disconnected {
+                fds.push(libc::pollfd {
+                    fd: wake_fd.raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+            for fd in pidfds.values() {
+                fds.push(libc::pollfd {
+                    fd: fd.raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+
+            if fds.is_empty() {
+                std::thread::sleep(Duration::from_millis(
+                    TRAY_FALLBACK_POLL_TIMEOUT_MS as u64,
+                ));
+                if !poll_tray_sessions(sessions_dir, legacy_file, &mut tracked) {
+                    break TrayStandbyOutcome::RespawnUi { skip_token: None };
+                }
+                continue;
+            }
+
+            let rc = unsafe {
+                libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms)
+            };
+            if rc < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                std::thread::sleep(Duration::from_millis(
+                    TRAY_FALLBACK_POLL_TIMEOUT_MS as u64,
+                ));
+            }
+
+            // Prioritize tray commands signaled via eventfd before checking session liveness.
+            let mut saw_event_fd = false;
+            if !rx_disconnected && (fds[0].revents & libc::POLLIN) != 0 {
+                wake_fd.drain();
+                saw_event_fd = true;
+                match rx.try_recv() {
+                    Ok(cmd) => break handle_tray_command(cmd, sessions_dir, legacy_file),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => rx_disconnected = true,
+                }
+            }
+
+            let pidfd_offset = usize::from(!rx_disconnected);
+            let pidfd_ready = fds[pidfd_offset..]
+                .iter()
+                .any(|pfd| (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0);
+            if (rc == 0 || pidfd_ready || rx_disconnected || !saw_event_fd)
+                && !poll_tray_sessions(sessions_dir, legacy_file, &mut tracked)
+            {
+                break TrayStandbyOutcome::RespawnUi { skip_token: None };
+            }
+        }
+    } else {
+        wait_in_tray_polling_fallback(rx, sessions_dir, legacy_file, &mut tracked)
+    };
+
+    if let Some(handle) = tray_handle {
+        handle.shutdown().wait();
+    }
+    outcome
+}
+
+fn wait_in_tray_polling_fallback(
+    rx: mpsc::Receiver<TrayCommand>,
+    sessions_dir: &Path,
+    legacy_file: &Path,
+    tracked: &mut HashMap<PathBuf, TrackedTraySession>,
+) -> TrayStandbyOutcome {
+    let poll_interval = Duration::from_millis(1000);
+    loop {
+        match rx.recv_timeout(poll_interval) {
+            Ok(cmd) => break handle_tray_command(cmd, sessions_dir, legacy_file),
+            Err(RecvTimeoutError::Timeout) => {
+                if !poll_tray_sessions(sessions_dir, legacy_file, tracked) {
+                    break TrayStandbyOutcome::RespawnUi { skip_token: None };
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                loop {
+                    std::thread::sleep(poll_interval);
+                    if !poll_tray_sessions(sessions_dir, legacy_file, tracked) {
+                        break;
+                    }
+                }
+                break TrayStandbyOutcome::RespawnUi { skip_token: None };
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 fn wait_in_tray_until_restore(sessions_dir: &Path, legacy_file: &Path) -> TrayStandbyOutcome {
     let initial_sessions = load_all_live_sessions(sessions_dir, legacy_file);
     if initial_sessions.is_empty() {
@@ -602,27 +892,7 @@ fn wait_in_tray_until_restore(sessions_dir: &Path, legacy_file: &Path) -> TraySt
         }
     };
 
-    let poll_interval = Duration::from_millis(1000);
-
-    let outcome = loop {
-        match rx.recv_timeout(poll_interval) {
-            Ok(cmd) => break handle_tray_command(cmd, sessions_dir, legacy_file),
-            Err(RecvTimeoutError::Timeout) => {
-                if !poll_tray_sessions(sessions_dir, legacy_file, &mut tracked) {
-                    break TrayStandbyOutcome::RespawnUi { skip_token: None };
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                loop {
-                    std::thread::sleep(poll_interval);
-                    if !poll_tray_sessions(sessions_dir, legacy_file, &mut tracked) {
-                        break;
-                    }
-                }
-                break TrayStandbyOutcome::RespawnUi { skip_token: None };
-            }
-        }
-    };
+    let outcome = wait_in_tray_polling_fallback(rx, sessions_dir, legacy_file, &mut tracked);
 
     if let Some(handle) = tray_handle {
         handle.shutdown().wait();
@@ -1346,6 +1616,223 @@ mod tests {
             "TrayCommand::StopGame must remove PersistedSessionInfo"
         );
 
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pidfd_wait_wakes_immediately_when_child_exits_and_on_eventfd_signal() {
+        use std::process::{Command, Stdio};
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        // 1. Short-lived child exits -> pidfd poll wakes well before 5000ms timeout.
+        let mut short_child = Command::new("sh")
+            .args(["-c", "sleep 0.15"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn short child");
+        let pidfd = PidFd::open(short_child.id()).expect("open pidfd for short child");
+        let event_fd = EventFd::new().expect("create eventfd");
+        let mut fds = [
+            libc::pollfd {
+                fd: event_fd.raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: pidfd.raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let t0 = Instant::now();
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 5000) };
+        let elapsed = t0.elapsed();
+        assert!(rc > 0, "poll should wake on child exit, rc={rc}");
+        assert!(
+            elapsed < Duration::from_millis(1000),
+            "pidfd wait should wake promptly, took {elapsed:?}"
+        );
+        assert_ne!(fds[1].revents & (libc::POLLIN | libc::POLLHUP), 0);
+        let _ = short_child.wait();
+
+        // 2. Longer child stays alive -> eventfd signal wakes poll well before child exits.
+        let mut long_child = Command::new("sh")
+            .args(["-c", "sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn long child");
+        let long_pidfd = PidFd::open(long_child.id()).expect("open pidfd for long child");
+        let wake_fd = Arc::new(EventFd::new().expect("create wake eventfd"));
+        let wake_fd_thread = Arc::clone(&wake_fd);
+        let signaler = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            wake_fd_thread.signal();
+        });
+        let mut fds2 = [
+            libc::pollfd {
+                fd: wake_fd.raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: long_pidfd.raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let t1 = Instant::now();
+        let rc2 = unsafe { libc::poll(fds2.as_mut_ptr(), fds2.len() as libc::nfds_t, 5000) };
+        let elapsed2 = t1.elapsed();
+        assert!(rc2 > 0, "poll should wake on eventfd signal, rc={rc2}");
+        assert!(
+            elapsed2 < Duration::from_millis(1000),
+            "eventfd wait should wake promptly, took {elapsed2:?}"
+        );
+        assert_ne!(fds2[0].revents & libc::POLLIN, 0);
+        wake_fd.drain();
+        let _ = signaler.join();
+        let _ = long_child.kill();
+        let _ = long_child.wait();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compute_tray_poll_timeout_is_infinite_only_when_all_sessions_have_pidfd_without_child_monitor()
+    {
+        let make_info = || PersistedSessionInfo {
+            install_id: "g".to_string(),
+            session_token: "t".to_string(),
+            pgid: None,
+            wineprefix: PathBuf::new(),
+            proton_path: PathBuf::new(),
+            executable: PathBuf::from("/game.exe"),
+            tracked_child_exe: None,
+        };
+
+        // Empty sessions -> 1000ms fallback
+        let empty: HashMap<PathBuf, TrackedTraySession> = HashMap::new();
+        let pidfds: HashMap<u32, PidFd> = HashMap::new();
+        assert_eq!(compute_tray_poll_timeout_ms(&empty, &pidfds), 1000);
+
+        // 1 session with valid pidfd and no child_monitor -> -1 (infinite wait)
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 5"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        let pidfd = PidFd::open(pid).expect("open pidfd");
+        let mut tracked_ok = HashMap::new();
+        tracked_ok.insert(
+            PathBuf::from("a.json"),
+            TrackedTraySession {
+                info: make_info(),
+                tracked_pid: Some(pid),
+                child_monitor: None,
+            },
+        );
+        let mut pidfds_ok = HashMap::new();
+        pidfds_ok.insert(pid, pidfd);
+        assert_eq!(compute_tray_poll_timeout_ms(&tracked_ok, &pidfds_ok), -1);
+
+        // 1 session with pidfd=None -> 1000ms
+        assert_eq!(compute_tray_poll_timeout_ms(&tracked_ok, &HashMap::new()), 1000);
+
+        // 1 session with pidfd=Some and child_monitor=Some -> 1000ms
+        tracked_ok.get_mut(&PathBuf::from("a.json")).unwrap().child_monitor =
+            Some(TrackedChildExitMonitor::new("game.exe", 3));
+        assert_eq!(compute_tray_poll_timeout_ms(&tracked_ok, &pidfds_ok), 1000);
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pidfd_re_resolves_to_surviving_session_pid_when_initial_pid_exits() {
+        use std::process::{Command, Stdio};
+
+        let test_dir = std::env::temp_dir().join(format!(
+            "dolphin-tray-pidfd-reresolve-{}",
+            std::process::id()
+        ));
+        let sessions_dir = test_dir.join("active-sessions");
+        let legacy_file = test_dir.join("active-session.json");
+        std::fs::create_dir_all(&sessions_dir).expect("create sessions_dir");
+
+        let token = format!("tok-reresolve-{}", std::process::id());
+        let mut short_proc = Command::new("sh")
+            .args(["-c", "sleep 0.1"])
+            .env("DOLPHIN_SESSION_ID", &token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn short_proc");
+        let mut sibling_proc = Command::new("sh")
+            .args(["-c", "sleep 5"])
+            .env("DOLPHIN_SESSION_ID", &token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sibling_proc");
+
+        let session_file = sessions_dir.join("game-reresolve.json");
+        let info = PersistedSessionInfo {
+            install_id: "game-reresolve".to_string(),
+            session_token: token,
+            pgid: None,
+            wineprefix: test_dir.join("pfx"),
+            proton_path: PathBuf::new(),
+            executable: PathBuf::from("/runtime/game.exe"),
+            tracked_child_exe: None,
+        };
+        info.save_to_file(&session_file);
+
+        let short_pid = short_proc.id();
+        let sibling_pid = sibling_proc.id();
+        let short_pidfd = PidFd::open(short_pid).expect("open short pidfd");
+        let mut tracked = HashMap::new();
+        tracked.insert(
+            session_file,
+            TrackedTraySession {
+                info,
+                tracked_pid: Some(short_pid),
+                child_monitor: None,
+            },
+        );
+
+        let mut fds = [libc::pollfd {
+            fd: short_pidfd.raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 1, 2000) };
+        assert!(rc > 0, "poll should wake when initial pid exits");
+        let _ = short_proc.wait();
+
+        assert!(poll_tray_sessions(&sessions_dir, &legacy_file, &mut tracked));
+        let updated_pid = tracked
+            .values()
+            .next()
+            .and_then(|e| e.tracked_pid);
+        assert_eq!(
+            updated_pid,
+            Some(sibling_pid),
+            "poll_tray_sessions must re-resolve to surviving sibling PID"
+        );
+
+        let _ = sibling_proc.kill();
+        let _ = sibling_proc.wait();
         let _ = std::fs::remove_dir_all(&test_dir);
     }
 }
