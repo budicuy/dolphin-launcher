@@ -166,6 +166,22 @@ pub enum XxmiDeleteMode {
     CleanRemove,
 }
 
+/// Live download or extraction phase for an XXMI package or NRMM companion utility.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum XxmiOperationState {
+    #[default]
+    Idle,
+    Downloading {
+        bytes_downloaded: u64,
+        total_bytes: u64,
+        speed_bps: u64,
+    },
+    Extracting {
+        bytes_done: u64,
+        total_bytes: u64,
+    },
+}
+
 /// Live UI/backend status of a single XXMI package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XxmiPackageState {
@@ -177,9 +193,13 @@ pub struct XxmiPackageState {
     pub installed: bool,
     pub installed_version: Option<String>,
     pub latest_version: Option<String>,
+    /// Cached release archive download size in bytes, when available from GitHub metadata.
+    pub latest_download_size_bytes: Option<u64>,
     pub update_available: bool,
     pub enabled: bool,
     pub busy: bool,
+    /// Active download or ZIP extraction progress for this package.
+    pub operation: XxmiOperationState,
     pub error: Option<String>,
     pub has_existing_user_data: bool,
 }
@@ -193,9 +213,13 @@ pub struct NrmmState {
     pub installed: bool,
     pub installed_version: Option<String>,
     pub latest_version: Option<String>,
+    /// Cached Linux AppImage download size in bytes, when available from GitHub metadata.
+    pub latest_download_size_bytes: Option<u64>,
     pub update_available: bool,
     pub auto_launch: bool,
     pub busy: bool,
+    /// Active download progress for the NRMM AppImage.
+    pub operation: XxmiOperationState,
     pub error: Option<String>,
 }
 
@@ -348,9 +372,11 @@ mod tests {
             installed,
             installed_version: installed.then(|| "1.0.0".to_string()),
             latest_version: None,
+            latest_download_size_bytes: None,
             update_available: false,
             enabled: false,
             busy: false,
+            operation: XxmiOperationState::Idle,
             error: None,
             has_existing_user_data,
         }
@@ -397,5 +423,18 @@ mod tests {
         assert!(!installed_with_data.has_any_preserved_user_data());
         assert!(installed_with_data.preserved_user_data_codes().is_empty());
         assert!(installed_with_data.can_delete_anything());
+    }
+
+    #[test]
+    fn xxmi_operation_state_defaults_to_idle_and_fields_exist() {
+        assert_eq!(XxmiOperationState::default(), XxmiOperationState::Idle);
+
+        let nrmm = NrmmState::default();
+        assert_eq!(nrmm.latest_download_size_bytes, None);
+        assert_eq!(nrmm.operation, XxmiOperationState::Idle);
+
+        let pkg = make_pkg(XxmiPackageId::Gimi, false, false);
+        assert_eq!(pkg.latest_download_size_bytes, None);
+        assert_eq!(pkg.operation, XxmiOperationState::Idle);
     }
 }
