@@ -2860,6 +2860,10 @@ fn general_vertical_nav_visits_language_and_toggle_grid_without_skipping() {
                         .expect("gamepad card")
                         .rect;
                     assert!(
+                        (classic.w - gamepad.w).abs() <= 2.0,
+                        "Classic and Gamepad mode cards must stay equal width: classic={classic:?}, gamepad={gamepad:?}"
+                    );
+                    assert!(
                         (classic.h - gamepad.h).abs() <= 2.0,
                         "Classic and Gamepad mode cards must stay equal height without wrapping: classic={classic:?}, gamepad={gamepad:?}"
                     );

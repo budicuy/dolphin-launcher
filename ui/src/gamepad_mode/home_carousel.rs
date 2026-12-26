@@ -46,6 +46,12 @@ pub struct CarouselCardItem {
     pub is_local_game: bool,
 }
 
+/// Returns the vertical bleed padding (`px`) reserved inside the carousel viewport so
+/// `focus_glow_shadow` is never clipped at the top or bottom card edges.
+pub(crate) fn carousel_viewport_glow_pad(t: &DesignTokens) -> gpui::Pixels {
+    t.scale.space_xl()
+}
+
 /// Returns the horizontal stride (`px`) between adjacent cards in the Gamepad Mode carousel.
 pub fn carousel_step_px(t: &DesignTokens) -> f32 {
     f32::from(t.scale.gamepad_card_width()) + f32::from(t.scale.gamepad_card_gap())
@@ -405,10 +411,14 @@ pub fn render_home_carousel(
                 )))
                 // Full-bleed carousel viewport allowing cards to slide smoothly off left/right screen edges
                 // with direct mouse grab-drag, wheel scroll, and touchscreen horizontal swipe.
+                // Vertical padding + canceling negative margin keep focus glow shadows unclipped above/below.
                 .child({
+                    let glow_pad = carousel_viewport_glow_pad(t);
                     let viewport = div()
                         .id("gamepad-carousel-viewport")
                         .w_full()
+                        .py(glow_pad)
+                        .my(-glow_pad)
                         .overflow_hidden()
                         .cursor(if is_dragging {
                             CursorStyle::ClosedHand
@@ -638,5 +648,19 @@ use dolphin_ui_controllers::gamepad_ui::CardMorphPhase;
         assert!((carousel_card_focus_weight(1, 0.5) - 0.5).abs() < 1e-5);
         // Distant cards stay at 0.0
         assert!((carousel_card_focus_weight(3, 0.5) - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn carousel_viewport_glow_pad_clears_focus_shadow_bleed() {
+        let t = DesignTokens::default();
+        let pad = f32::from(carousel_viewport_glow_pad(&t));
+        let max_bleed = focus_glow_shadow(&t)
+            .into_iter()
+            .map(|s| f32::from(s.blur_radius) + f32::from(s.spread_radius))
+            .fold(0.0f32, f32::max);
+        assert!(
+            pad > max_bleed,
+            "carousel glow pad ({pad}) must exceed max focus shadow bleed ({max_bleed})"
+        );
     }
 }

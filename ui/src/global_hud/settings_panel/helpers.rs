@@ -288,15 +288,23 @@ impl SettingsPanel {
                             ),
                     )
                     .child(
+                        // Wrap the truncated title inside a flex_col container so GPUI's Taffy pass
+                        // resolves definite full-row width instead of shrinking under flex_1().truncate().
                         div()
                             .flex_1()
                             .min_w_0()
-                            .font_family(t.typography.font_sans)
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .truncate()
-                            .child(title),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .font_family(t.typography.font_sans)
+                                    .text_size(t.typography.sm())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .truncate()
+                                    .child(title),
+                            ),
                     ),
             );
         div().flex_1().min_w_0().child(card).into_any_element()
