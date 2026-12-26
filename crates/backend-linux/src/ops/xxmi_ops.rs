@@ -63,8 +63,18 @@ struct CachedXxmiRelease {
     failure_backoff_until_unix: u64,
     #[serde(default)]
     assets: Vec<CachedXxmiAsset>,
+    /// Optional HTTP `ETag` returned by GitHub for conditional `If-None-Match` revalidation.
     #[serde(default)]
     etag: Option<String>,
+}
+
+/// Conditional `304 Not Modified` update applied directly against the latest on-disk entry.
+#[derive(Debug, Clone)]
+struct XxmiNotModifiedUpdate {
+    validated_tag: String,
+    validated_etag: Option<String>,
+    fetched_at_unix: u64,
+    next_etag: Option<String>,
 }
 
 impl CachedXxmiRelease {
@@ -77,6 +87,7 @@ impl CachedXxmiRelease {
 #[derive(Debug)]
 enum XxmiFetchResult {
     Fetched(CachedXxmiRelease),
+    /// Server returned `304 Not Modified`, consuming zero GitHub REST API quota.
     NotModified {
         fetched_at_unix: u64,
         etag: Option<String>,
@@ -111,6 +122,20 @@ fn save_xxmi_release_cache(path: &Path, cache: &XxmiReleaseCacheFile) {
 /// an in-process mutex so concurrent update checks and installs never clobber each other's
 /// fresher `assets` or active cooldown timestamps.
 fn merge_and_save_xxmi_cache(path: &Path, incoming: &XxmiReleaseCacheFile) {
+    let empty_nm = HashMap::new();
+    let _ = merge_and_save_xxmi_cache_with_revalidations(path, incoming, &empty_nm);
+}
+
+/// Applies full/cooldown updates and conditional `304 Not Modified` revalidations atomically
+/// against the latest on-disk `xxmi-latest-cache.json`.
+///
+/// Revalidations only update `fetched_at_unix` and `etag` when the on-disk entry still matches
+/// the `(tag, etag)` pair that was sent, and preserve any future active cooldown timestamps.
+fn merge_and_save_xxmi_cache_with_revalidations(
+    path: &Path,
+    incoming: &XxmiReleaseCacheFile,
+    not_modified: &HashMap<String, XxmiNotModifiedUpdate>,
+) -> XxmiReleaseCacheFile {
     static CACHE_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = CACHE_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut disk = load_xxmi_release_cache(path);
@@ -140,7 +165,29 @@ fn merge_and_save_xxmi_cache(path: &Path, incoming: &XxmiReleaseCacheFile) {
                 .max(inc.failure_backoff_until_unix);
         }
     }
+    for (repo, nm) in not_modified {
+        let Some(cur) = disk.entries.get_mut(repo) else {
+            continue;
+        };
+        if !cur.has_usable_assets()
+            || cur.tag != nm.validated_tag
+            || cur.etag != nm.validated_etag
+        {
+            continue;
+        }
+        cur.fetched_at_unix = cur.fetched_at_unix.max(nm.fetched_at_unix);
+        if nm.next_etag.is_some() {
+            cur.etag = nm.next_etag.clone();
+        }
+        if cur.rate_limited_until_unix <= nm.fetched_at_unix {
+            cur.rate_limited_until_unix = 0;
+        }
+        if cur.failure_backoff_until_unix <= nm.fetched_at_unix {
+            cur.failure_backoff_until_unix = 0;
+        }
+    }
     save_xxmi_release_cache(path, &disk);
+    disk
 }
 
 fn latest_release_api_url(repo: &str) -> String {
@@ -1207,15 +1254,31 @@ async fn resolve_xxmi_release_for_install(
             fetched_at_unix,
             etag,
         } => {
-            if let Some(mut refreshed) = existing.filter(|e| e.has_usable_assets()).cloned() {
-                refreshed.fetched_at_unix = fetched_at_unix;
-                refreshed.etag = etag;
-                refreshed.rate_limited_until_unix = 0;
-                refreshed.failure_backoff_until_unix = 0;
-                let mut update = XxmiReleaseCacheFile::default();
-                update.entries.insert(repo.to_string(), refreshed.clone());
-                merge_and_save_xxmi_cache(&cache_path, &update);
-                Ok(refreshed)
+            if let Some(prev) = existing.filter(|e| e.has_usable_assets()) {
+                let mut nm_map = HashMap::new();
+                nm_map.insert(
+                    repo.to_string(),
+                    XxmiNotModifiedUpdate {
+                        validated_tag: prev.tag.clone(),
+                        validated_etag: prev.etag.clone(),
+                        fetched_at_unix,
+                        next_etag: etag,
+                    },
+                );
+                let merged = merge_and_save_xxmi_cache_with_revalidations(
+                    &cache_path,
+                    &XxmiReleaseCacheFile::default(),
+                    &nm_map,
+                );
+                if let Some(cur) = merged
+                    .entries
+                    .get(repo)
+                    .filter(|e| e.has_usable_assets())
+                {
+                    Ok(cur.clone())
+                } else {
+                    Ok(prev.clone())
+                }
             } else {
                 Err(BackendError::Network(format!(
                     "GitHub returned 304 Not Modified for {repo} without cached assets"
@@ -1832,6 +1895,7 @@ impl LinuxBackend {
             }
 
             let mut cache_updates = XxmiReleaseCacheFile::default();
+            let mut not_modified_updates: HashMap<String, XxmiNotModifiedUpdate> = HashMap::new();
             let mut any_error: Option<String> = None;
             while let Some(joined) = tasks.join_next().await {
                 if let Ok((pkg_opt, outcome)) = joined {
@@ -1869,13 +1933,12 @@ impl LinuxBackend {
                             fetched_at_unix,
                             etag,
                         }) => {
-                            if let Some(mut refreshed) = disk_cache
+                            if let Some(prev) = disk_cache
                                 .entries
                                 .get(repo)
                                 .filter(|e| e.has_usable_assets())
-                                .cloned()
                             {
-                                let normalized = normalize_version_tag(&refreshed.tag);
+                                let normalized = normalize_version_tag(&prev.tag);
                                 match pkg_opt {
                                     Some(pkg) => {
                                         rt.latest_versions.insert(pkg, normalized);
@@ -1886,11 +1949,15 @@ impl LinuxBackend {
                                         rt.nrmm_error = None;
                                     }
                                 }
-                                refreshed.fetched_at_unix = fetched_at_unix;
-                                refreshed.etag = etag;
-                                refreshed.rate_limited_until_unix = 0;
-                                refreshed.failure_backoff_until_unix = 0;
-                                cache_updates.entries.insert(repo.to_string(), refreshed);
+                                not_modified_updates.insert(
+                                    repo.to_string(),
+                                    XxmiNotModifiedUpdate {
+                                        validated_tag: prev.tag.clone(),
+                                        validated_etag: prev.etag.clone(),
+                                        fetched_at_unix,
+                                        next_etag: etag,
+                                    },
+                                );
                             }
                         }
                         XxmiTaskOutcome::Live(XxmiFetchResult::RateLimited { until, message }) => {
@@ -1959,8 +2026,12 @@ impl LinuxBackend {
                 }
             }
 
-            if !cache_updates.entries.is_empty() {
-                merge_and_save_xxmi_cache(&cache_path, &cache_updates);
+            if !cache_updates.entries.is_empty() || !not_modified_updates.is_empty() {
+                let _ = merge_and_save_xxmi_cache_with_revalidations(
+                    &cache_path,
+                    &cache_updates,
+                    &not_modified_updates,
+                );
             }
 
             {
@@ -3346,6 +3417,7 @@ mod tests {
                     "fetched_at_unix": now.saturating_sub(4000),
                     "rate_limited_until_unix": now + 600,
                     "failure_backoff_until_unix": 0,
+                    "etag": "\"wwmi-etag-1\"",
                     "assets": [{
                         "name": "WWMI-PACKAGE-v1.2.2.zip",
                         "browser_download_url": "https://github.com/SpectrumQT/WWMI-Package/releases/download/v1.2.2/WWMI-PACKAGE-v1.2.2.zip",
@@ -3370,9 +3442,10 @@ mod tests {
             .expect("cooldown must fall back to stale assets");
         assert_eq!(cached.tag, "v1.2.2");
         assert_eq!(cached.assets.len(), 1);
+        assert_eq!(cached.etag.as_deref(), Some("\"wwmi-etag-1\""));
         assert_eq!(hits.load(Ordering::SeqCst), 0);
 
-        // Expired cooldown hitting live 429 records cooldown, keeps assets, and returns stale entry.
+        // Expired cooldown hitting live 429 records cooldown, keeps assets + etag, and returns stale entry.
         let expired_cd_json = serde_json::json!({
             "entries": {
                 "SpectrumQT/WWMI-Package": {
@@ -3380,6 +3453,7 @@ mod tests {
                     "fetched_at_unix": now.saturating_sub(4000),
                     "rate_limited_until_unix": 0,
                     "failure_backoff_until_unix": 0,
+                    "etag": "\"wwmi-etag-1\"",
                     "assets": [{
                         "name": "WWMI-PACKAGE-v1.2.2.zip",
                         "browser_download_url": "https://github.com/SpectrumQT/WWMI-Package/releases/download/v1.2.2/WWMI-PACKAGE-v1.2.2.zip",
@@ -3400,9 +3474,24 @@ mod tests {
         let entry = persisted.entries.get(XxmiPackageId::Wwmi.repo()).unwrap();
         assert_eq!(entry.tag, "v1.2.2");
         assert_eq!(entry.assets.len(), 1);
+        assert_eq!(entry.etag.as_deref(), Some("\"wwmi-etag-1\""));
         assert!(entry.rate_limited_until_unix > now);
 
-        // Active failure backoff with usable cached assets also returns stale entry with 0 extra hits.
+        // Live 500 (Failed) also preserves tag/assets/etag, records failure backoff, and returns stale entry.
+        let (err_url, err_hits) = spawn_xxmi_mock_server(500, vec![], "boom".into()).await;
+        std::fs::write(&cache_path, serde_json::to_vec(&expired_cd_json).unwrap()).unwrap();
+        let failed_fb = resolve_xxmi_release_for_install(&http, &dirs, XxmiPackageId::Wwmi.repo(), &err_url)
+            .await
+            .expect("live 500 must fall back to stale assets");
+        assert_eq!(failed_fb.tag, "v1.2.2");
+        assert_eq!(err_hits.load(Ordering::SeqCst), 1);
+        let persisted_err = load_xxmi_release_cache(&cache_path);
+        let err_entry = persisted_err.entries.get(XxmiPackageId::Wwmi.repo()).unwrap();
+        assert_eq!(err_entry.etag.as_deref(), Some("\"wwmi-etag-1\""));
+        assert_eq!(err_entry.assets.len(), 1);
+        assert!(err_entry.failure_backoff_until_unix > now);
+
+        // Active failure backoff with usable cached assets returns stale entry with 0 extra hits.
         let backoff_json = serde_json::json!({
             "entries": {
                 "SpectrumQT/WWMI-Package": {
@@ -3410,6 +3499,7 @@ mod tests {
                     "fetched_at_unix": now.saturating_sub(4000),
                     "rate_limited_until_unix": 0,
                     "failure_backoff_until_unix": now + 300,
+                    "etag": "\"wwmi-etag-1\"",
                     "assets": [{
                         "name": "WWMI-PACKAGE-v1.2.2.zip",
                         "browser_download_url": "https://github.com/SpectrumQT/WWMI-Package/releases/download/v1.2.2/WWMI-PACKAGE-v1.2.2.zip",
@@ -3424,6 +3514,44 @@ mod tests {
             .expect("failure backoff must fall back to stale assets");
         assert_eq!(backed_off.tag, "v1.2.2");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Empty assets must still fail on active failure backoff and on live 429.
+        let empty_backoff_json = serde_json::json!({
+            "entries": {
+                "SpectrumQT/WWMI-Package": {
+                    "tag": "v1.2.2",
+                    "fetched_at_unix": now.saturating_sub(4000),
+                    "rate_limited_until_unix": 0,
+                    "failure_backoff_until_unix": now + 300,
+                    "assets": []
+                }
+            }
+        });
+        std::fs::write(&cache_path, serde_json::to_vec(&empty_backoff_json).unwrap()).unwrap();
+        assert!(
+            resolve_xxmi_release_for_install(&http, &dirs, XxmiPackageId::Wwmi.repo(), &rl_url)
+                .await
+                .is_err(),
+            "empty assets with active failure backoff must error"
+        );
+        let empty_no_cd_json = serde_json::json!({
+            "entries": {
+                "SpectrumQT/WWMI-Package": {
+                    "tag": "v1.2.2",
+                    "fetched_at_unix": now.saturating_sub(4000),
+                    "rate_limited_until_unix": 0,
+                    "failure_backoff_until_unix": 0,
+                    "assets": []
+                }
+            }
+        });
+        std::fs::write(&cache_path, serde_json::to_vec(&empty_no_cd_json).unwrap()).unwrap();
+        assert!(
+            resolve_xxmi_release_for_install(&http, &dirs, XxmiPackageId::Wwmi.repo(), &rl_url)
+                .await
+                .is_err(),
+            "empty assets hitting live 429 must error"
+        );
     }
 
     #[tokio::test]
@@ -3461,14 +3589,16 @@ mod tests {
                         .then(|| v.trim().to_string())
                 });
                 seen_c.lock().unwrap().push(inm);
-                let resp = if req_idx == 0 {
-                    format!(
+                let resp = match req_idx {
+                    0 => format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"wwmi-v122\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
-                    )
-                } else {
-                    "HTTP/1.1 304 Not Modified\r\nETag: \"wwmi-v122\"\r\nConnection: close\r\n\r\n"
-                        .to_string()
+                    ),
+                    // 304 omitting ETag must keep the previously cached ETag.
+                    1 => "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".to_string(),
+                    // 304 supplying a new ETag must update the persisted ETag.
+                    _ => "HTTP/1.1 304 Not Modified\r\nETag: \"wwmi-v122-r2\"\r\nConnection: close\r\n\r\n"
+                        .to_string(),
                 };
                 req_idx += 1;
                 let _ = socket.write_all(resp.as_bytes()).await;
@@ -3489,7 +3619,7 @@ mod tests {
             .expect("first 200 OK");
         assert_eq!(first.etag.as_deref(), Some("\"wwmi-v122\""));
 
-        // Age cache past 30m TTL so the second call sends If-None-Match and receives 304.
+        // Age cache past 30m TTL -> 304 without ETag keeps cached ETag and persists fetched_at_unix.
         let cache_path = xxmi_release_cache_path(&dirs);
         let mut aged = load_xxmi_release_cache(&cache_path);
         aged.entries
@@ -3501,13 +3631,124 @@ mod tests {
         let now_before = unix_now_secs();
         let second = resolve_xxmi_release_for_install(&http, &dirs, XxmiPackageId::Wwmi.repo(), &url)
             .await
-            .expect("304 refreshes cache cleanly");
+            .expect("304 without ETag refreshes cache cleanly");
         assert_eq!(second.tag, "v1.2.2");
         assert_eq!(second.assets.len(), 1);
         assert_eq!(second.etag.as_deref(), Some("\"wwmi-v122\""));
         assert!(second.fetched_at_unix >= now_before);
 
+        // Age again -> 304 with updated ETag persists the new ETag to disk.
+        let mut aged2 = load_xxmi_release_cache(&cache_path);
+        aged2
+            .entries
+            .get_mut(XxmiPackageId::Wwmi.repo())
+            .unwrap()
+            .fetched_at_unix = unix_now_secs().saturating_sub(XXMI_CACHE_TTL_SECS + 60);
+        save_xxmi_release_cache(&cache_path, &aged2);
+        let now_before_3 = unix_now_secs();
+        let third = resolve_xxmi_release_for_install(&http, &dirs, XxmiPackageId::Wwmi.repo(), &url)
+            .await
+            .expect("304 with updated ETag refreshes cache cleanly");
+        assert_eq!(third.etag.as_deref(), Some("\"wwmi-v122-r2\""));
+        let disk_after = load_xxmi_release_cache(&cache_path);
+        let disk_entry = disk_after.entries.get(XxmiPackageId::Wwmi.repo()).unwrap();
+        assert_eq!(disk_entry.etag.as_deref(), Some("\"wwmi-v122-r2\""));
+        assert!(disk_entry.fetched_at_unix >= now_before_3);
+
         let seen = seen_if_none_match.lock().unwrap().clone();
-        assert_eq!(seen, vec![None, Some("\"wwmi-v122\"".to_string())]);
+        assert_eq!(
+            seen,
+            vec![
+                None,
+                Some("\"wwmi-v122\"".to_string()),
+                Some("\"wwmi-v122\"".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn xxmi_not_modified_merge_preserves_newer_release_and_active_cooldown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_path = tmp.path().join(XXMI_RELEASE_CACHE_FILE);
+        let repo = XxmiPackageId::Wwmi.repo();
+        let now = 2000u64;
+
+        // Case A: Disk already moved to v2.0.0/e2 -> stale 304 for v1.0.0/e1 must NOT overwrite it.
+        let mut disk = XxmiReleaseCacheFile::default();
+        disk.entries.insert(
+            repo.to_string(),
+            CachedXxmiRelease {
+                tag: "v2.0.0".into(),
+                fetched_at_unix: 1990,
+                rate_limited_until_unix: 0,
+                failure_backoff_until_unix: 0,
+                assets: vec![CachedXxmiAsset {
+                    name: "wwmi-v2.zip".into(),
+                    browser_download_url: "https://example.com/wwmi-v2.zip".into(),
+                    size: 200,
+                }],
+                etag: Some("\"e2\"".into()),
+            },
+        );
+        save_xxmi_release_cache(&cache_path, &disk);
+        let mut nm_map = HashMap::new();
+        nm_map.insert(
+            repo.to_string(),
+            XxmiNotModifiedUpdate {
+                validated_tag: "v1.0.0".into(),
+                validated_etag: Some("\"e1\"".into()),
+                fetched_at_unix: now,
+                next_etag: Some("\"e1\"".into()),
+            },
+        );
+        let merged = merge_and_save_xxmi_cache_with_revalidations(
+            &cache_path,
+            &XxmiReleaseCacheFile::default(),
+            &nm_map,
+        );
+        let cur = merged.entries.get(repo).unwrap();
+        assert_eq!(cur.tag, "v2.0.0");
+        assert_eq!(cur.etag.as_deref(), Some("\"e2\""));
+        assert_eq!(cur.fetched_at_unix, 1990);
+
+        // Case B: Matching tag/etag with future rate-limit cooldown and expired failure backoff
+        // refreshes fetched_at_unix, clears expired backoff, and preserves active cooldown.
+        let mut disk2 = XxmiReleaseCacheFile::default();
+        disk2.entries.insert(
+            repo.to_string(),
+            CachedXxmiRelease {
+                tag: "v2.0.0".into(),
+                fetched_at_unix: 100,
+                rate_limited_until_unix: now + 900,
+                failure_backoff_until_unix: now - 10,
+                assets: vec![CachedXxmiAsset {
+                    name: "wwmi-v2.zip".into(),
+                    browser_download_url: "https://example.com/wwmi-v2.zip".into(),
+                    size: 200,
+                }],
+                etag: Some("\"e2\"".into()),
+            },
+        );
+        save_xxmi_release_cache(&cache_path, &disk2);
+        let mut nm_map2 = HashMap::new();
+        nm_map2.insert(
+            repo.to_string(),
+            XxmiNotModifiedUpdate {
+                validated_tag: "v2.0.0".into(),
+                validated_etag: Some("\"e2\"".into()),
+                fetched_at_unix: now,
+                next_etag: Some("\"e2-r\"".into()),
+            },
+        );
+        let merged2 = merge_and_save_xxmi_cache_with_revalidations(
+            &cache_path,
+            &XxmiReleaseCacheFile::default(),
+            &nm_map2,
+        );
+        let cur2 = merged2.entries.get(repo).unwrap();
+        assert_eq!(cur2.fetched_at_unix, now);
+        assert_eq!(cur2.etag.as_deref(), Some("\"e2-r\""));
+        assert_eq!(cur2.rate_limited_until_unix, now + 900);
+        assert_eq!(cur2.failure_backoff_until_unix, 0);
     }
 }
