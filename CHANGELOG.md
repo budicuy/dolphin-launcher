@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-31
+
 ### Changed
 - **Lower memory usage during gameplay with instant game switching:** Automatically releases unused cached background artwork and frees memory when a game starts (while keeping the active wallpaper visible in **Keep Open** mode), tightens background worker usage, and keeps installed game wallpapers preloaded while browsing so switching games stays instant — cutting launcher memory usage roughly in half while playing.
 - **On-demand UI sound effects:** UI audio now opens only when a sound plays and suspends automatically after 5 seconds of inactivity, while a game is running, or when the window loses focus, eliminating idle PipeWire/audio streams during gameplay.
