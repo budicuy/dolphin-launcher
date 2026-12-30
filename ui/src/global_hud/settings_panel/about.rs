@@ -220,6 +220,17 @@ impl SettingsPanel {
                 cx,
             ),
             self.render_about_link_row(
+                "gp_set_row_about_discord",
+                "gp_set_btn_about_discord",
+                cx.tr("settings.about_discord"),
+                "discord.gg/MJY5fvG9Z",
+                cx.tr("settings.about_open_discord"),
+                "icons/discord.svg",
+                ABOUT_DISCORD_URL,
+                t,
+                cx,
+            ),
+            self.render_about_link_row(
                 "gp_set_row_about_github",
                 "gp_set_btn_about_github",
                 cx.tr("settings.about_github_repo"),

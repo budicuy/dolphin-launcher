@@ -540,6 +540,11 @@ impl LinuxBackend {
                 if let Some(steamgriddb_api_key) = patch.steamgriddb_api_key {
                     guard.global.steamgriddb_api_key = steamgriddb_api_key.trim().to_string();
                 }
+                if let Some(last_seen_changelog_version) = patch.last_seen_changelog_version {
+                    let trimmed = last_seen_changelog_version.trim();
+                    guard.global.last_seen_changelog_version =
+                        (!trimmed.is_empty()).then(|| trimmed.to_string());
+                }
                 let local_runtime_changed = if let Some(ref local_runtime) = patch.local_runtime {
                     guard.global.local_runtime = local_runtime.into();
                     prev_local_runtime != *local_runtime
@@ -837,6 +842,35 @@ mod tests {
         assert!(snap.global_settings.gamepad_mode_ui);
         assert!(!snap.global_settings.ui_sound_effects);
         assert!(!snap.global_settings.startup_video_enabled);
+    }
+
+    #[test]
+    fn update_global_settings_persists_last_seen_changelog_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let dirs = dolphin_storage::LinuxDirs {
+            config_dir: dir.path().join("config"),
+            data_dir: dir.path().join("data"),
+            cache_dir: dir.path().join("cache"),
+        };
+        let config = LinuxBackendConfig::with_dirs(dirs);
+        let backend = LinuxBackend::with_config(config.clone()).expect("backend");
+
+        rt.block_on(backend.update_global_settings(GlobalSettingsPatch {
+            last_seen_changelog_version: Some("  0.18.1  ".into()),
+            ..Default::default()
+        }))
+        .expect("update_global_settings");
+
+        let reloaded = LinuxBackend::with_config(config).expect("reloaded backend");
+        let snap = rt.block_on(reloaded.bootstrap()).expect("bootstrap");
+        assert_eq!(
+            snap.global_settings.last_seen_changelog_version.as_deref(),
+            Some("0.18.1")
+        );
     }
 
     #[test]

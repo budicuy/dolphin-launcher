@@ -41,7 +41,7 @@ use crate::library_view::{
 };
 use crate::popups::{
     AddLocalGameModal, DialogOverlay, DownloadGameModal, GameSettingsModal,
-    LocalRuntimeRequiredModal,
+    LocalRuntimeRequiredModal, WhatsNewModal,
 };
 use crate::setup_screen::SetupScreen;
 use video_overlay::VideoOverlayHost;
@@ -63,6 +63,7 @@ fn is_gamepad_top_modal(nav: &NavigationEntity) -> bool {
             ActivePopup::DownloadGame { .. }
                 | ActivePopup::AddLocalGame
                 | ActivePopup::LocalRuntimeRequired
+                | ActivePopup::WhatsNew
         )
 }
 
@@ -181,6 +182,8 @@ pub struct RootShell {
     game_settings_modal: Entity<GameSettingsModal>,
     add_local_game_modal: Entity<AddLocalGameModal>,
     local_runtime_required_modal: Entity<LocalRuntimeRequiredModal>,
+    whats_new_modal: Entity<WhatsNewModal>,
+    auto_whats_new_triggered_version: Option<String>,
     dialog_overlay: Entity<DialogOverlay>,
     setup_screen: Entity<SetupScreen>,
     setup_gamescope_focus_initialized: bool,
@@ -413,6 +416,15 @@ impl RootShell {
             )
         });
 
+        let whats_new_modal = cx.new(|cx| {
+            WhatsNewModal::new(
+                Arc::clone(&backend),
+                navigation.clone(),
+                session.clone(),
+                cx,
+            )
+        });
+
         let dialog_overlay = cx.new(|cx| DialogOverlay::new(navigation.clone(), cx));
 
         let gamepad_shell = cx.new(|cx| {
@@ -437,7 +449,13 @@ impl RootShell {
             let sess_for_game_settings = session.clone();
             let lib_for_game_settings = library.clone();
             let shell_for_game_settings = gamepad_shell.clone();
+            let nav_for_whats_new = navigation.clone();
             global_hud.update(cx, |hud, cx| {
+                hud.set_on_open_whats_new(std::rc::Rc::new(move |_, cx| {
+                    NavigationEntity::update_and_notify(&nav_for_whats_new, cx, |nav| {
+                        nav.open_popup(ActivePopup::WhatsNew);
+                    });
+                }));
                 hud.set_on_open_game_settings(
                     std::rc::Rc::new(move |install_id, cx| {
                         let in_gamepad_mode =
@@ -671,6 +689,7 @@ impl RootShell {
                 last_running_state = running_state;
                 cx.notify();
             }
+            this.maybe_auto_open_whats_new(cx);
         })
         .detach();
 
@@ -678,6 +697,7 @@ impl RootShell {
         let dl_modal_for_nav = download_game_modal.clone();
         let gs_modal_for_nav = game_settings_modal.clone();
         let add_local_modal_for_nav = add_local_game_modal.clone();
+        let whats_new_modal_for_nav = whats_new_modal.clone();
         let sess_for_nav = session.clone();
         let mut last_popup = navigation.read(cx).popup.clone();
         let mut last_main_view = navigation.read(cx).main_view;
@@ -721,6 +741,11 @@ impl RootShell {
                             modal.reset(cx);
                         });
                     }
+                    ActivePopup::WhatsNew => {
+                        whats_new_modal_for_nav.update(cx, |modal, cx| {
+                            modal.reset(cx);
+                        });
+                    }
                     ActivePopup::LocalRuntimeRequired | ActivePopup::None => {}
                 }
             }
@@ -759,7 +784,8 @@ impl RootShell {
         .detach();
 
         // 4. Observe GlobalHud so closing drawers/lightboxes restores keyboard focus cleanly
-        cx.observe(&global_hud, |_this, _, cx| {
+        cx.observe(&global_hud, |this, _, cx| {
+            this.maybe_auto_open_whats_new(cx);
             cx.notify();
         })
         .detach();
@@ -775,7 +801,7 @@ impl RootShell {
 
         let initial_library_open = navigation.read(cx).main_view == MainView::Library;
 
-        Self {
+        let mut shell = Self {
             _backend: backend,
             navigation,
             _library: library,
@@ -797,6 +823,8 @@ impl RootShell {
             game_settings_modal,
             add_local_game_modal,
             local_runtime_required_modal,
+            whats_new_modal,
+            auto_whats_new_triggered_version: None,
             dialog_overlay,
             setup_screen,
             setup_gamescope_focus_initialized: false,
@@ -814,6 +842,44 @@ impl RootShell {
             drag_pill_hovered: false,
             drag_pill_anim_gen: 0,
             on_close_window: None,
+        };
+        shell.maybe_auto_open_whats_new(cx);
+        shell
+    }
+
+    fn maybe_auto_open_whats_new(&mut self, cx: &mut Context<Self>) {
+        let (setup_completed, current_version, last_seen) = {
+            let sess = self._session.read(cx);
+            (
+                sess.global_settings.setup_completed,
+                sess.app_update.current_version.clone(),
+                sess.global_settings.last_seen_changelog_version.clone(),
+            )
+        };
+        let startup_video_active = self.video_overlay.is_active();
+        let other_overlay_open = {
+            let nav = self.navigation.read(cx);
+            !nav.dialog_queue.is_empty()
+                || nav.context_menu_open
+                || nav.popup != ActivePopup::None
+                || self.global_hud.read(cx).is_drawer_open()
+        };
+        if dolphin_ui_controllers::setup_wizard::should_auto_open_whats_new(
+            setup_completed,
+            startup_video_active,
+            other_overlay_open,
+            &current_version,
+            last_seen.as_deref(),
+            self.auto_whats_new_triggered_version.as_deref(),
+        ) {
+            self.auto_whats_new_triggered_version = Some(
+                dolphin_ui_controllers::setup_wizard::normalize_version_tag(&current_version)
+                    .to_string(),
+            );
+            self.navigation.update(cx, |nav, cx| {
+                nav.open_popup(ActivePopup::WhatsNew);
+                cx.notify();
+            });
         }
     }
 
@@ -1107,6 +1173,7 @@ impl RootShell {
 
     /// Advances the video overlay state machine deterministically in tests.
     pub fn advance_video_overlay_for_test(&mut self, dt: Duration, cx: &mut Context<Self>) {
+        let was_active = self.video_overlay.is_active();
         let step = self.video_overlay.advance_by(dt);
         if let Some(target) = step.swap_ui_to_gamepad {
             self.displayed_gamepad_mode = target;
@@ -1116,6 +1183,9 @@ impl RootShell {
             });
             self.gamepad_shell
                 .update(cx, |shell, cx| shell.reset_overlays(cx));
+        }
+        if was_active && !self.video_overlay.is_active() {
+            self.maybe_auto_open_whats_new(cx);
         }
         cx.notify();
     }
@@ -1138,6 +1208,7 @@ impl RootShell {
             schedule_allocator_trim(cx);
             // Debug-only memory snapshot after startup/mode-switch video overlay finishes.
             dolphin_debugging::record_snapshot("video_overlay_finished");
+            self.maybe_auto_open_whats_new(cx);
         }
         still_active
     }
@@ -1265,6 +1336,26 @@ impl RootShell {
             }
             let active_popup = self.navigation.read(cx).popup.clone();
             match active_popup {
+                ActivePopup::WhatsNew => {
+                    match cmd {
+                        GamepadCommand::PrevTab => {
+                            self.whats_new_modal.update(cx, |m, cx| m.set_slide(0, cx));
+                            return true;
+                        }
+                        GamepadCommand::NextTab => {
+                            self.whats_new_modal.update(cx, |m, cx| m.set_slide(1, cx));
+                            return true;
+                        }
+                        _ => {}
+                    }
+                    if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                        let _ = dolphin_components::focus::FocusEngine::dispatch_command(
+                            focus_cmd, input_mode, window, cx,
+                        );
+                        cx.notify();
+                    }
+                    return true;
+                }
                 ActivePopup::DownloadGame { .. }
                 | ActivePopup::AddLocalGame
                 | ActivePopup::LocalRuntimeRequired => {
@@ -1369,6 +1460,29 @@ impl RootShell {
 
         let active_popup = self.navigation.read(cx).popup.clone();
         match active_popup {
+            ActivePopup::WhatsNew => {
+                match cmd {
+                    GamepadCommand::PrevTab => {
+                        self.whats_new_modal.update(cx, |m, cx| m.set_slide(0, cx));
+                        return true;
+                    }
+                    GamepadCommand::NextTab => {
+                        self.whats_new_modal.update(cx, |m, cx| m.set_slide(1, cx));
+                        return true;
+                    }
+                    _ => {}
+                }
+                if let Some(focus_cmd) = crate::gamepad::to_focus_command(cmd) {
+                    let res = dolphin_components::focus::FocusEngine::dispatch_command(
+                        focus_cmd, input_mode, window, cx,
+                    );
+                    if res.handled {
+                        cx.notify();
+                    }
+                    return res.handled;
+                }
+                return false;
+            }
             ActivePopup::GameSettings { .. }
             | ActivePopup::DownloadGame { .. }
             | ActivePopup::LocalRuntimeRequired
@@ -1648,6 +1762,10 @@ impl RootShell {
             }
             ActiveOverlay::Popup(ActivePopup::LocalRuntimeRequired) => {
                 self.local_runtime_required_modal
+                    .update(cx, |m, cx| m.focus_initial(window, cx));
+            }
+            ActiveOverlay::Popup(ActivePopup::WhatsNew) => {
+                self.whats_new_modal
                     .update(cx, |m, cx| m.focus_initial(window, cx));
             }
             ActiveOverlay::Popup(ActivePopup::None) | ActiveOverlay::None => {
@@ -2416,6 +2534,9 @@ impl Render for RootShell {
                 ActivePopup::LocalRuntimeRequired => {
                     root = root.child(self.local_runtime_required_modal.clone());
                 }
+                ActivePopup::WhatsNew => {
+                    root = root.child(self.whats_new_modal.clone());
+                }
                 ActivePopup::GameSettings { .. } | ActivePopup::None => {}
             }
 
@@ -2556,6 +2677,7 @@ impl Render for RootShell {
             ActivePopup::LocalRuntimeRequired => {
                 Some(self.local_runtime_required_modal.clone().into_any_element())
             }
+            ActivePopup::WhatsNew => Some(self.whats_new_modal.clone().into_any_element()),
             ActivePopup::None => None,
         };
         if let Some(popup_child) = popup_el {
@@ -2629,6 +2751,10 @@ mod tests {
         assert!(!is_gamepad_top_modal(&nav));
 
         nav.push_dialog(DialogRequest::confirm("Delete?", "Confirm"));
+        assert!(is_gamepad_top_modal(&nav));
+
+        nav.pop_dialog();
+        nav.open_popup(ActivePopup::WhatsNew);
         assert!(is_gamepad_top_modal(&nav));
     }
 
@@ -2742,7 +2868,7 @@ mod tests {
                     let primary_id = FocusNodeId::from("classic.action.primary");
                     let lib_btn_id = FocusNodeId::from("sidebar_library_btn");
 
-                    // 1. Default focus lands on classic.action.primary and scope holds 5 HUD icon chips (no window close).
+                    // 1. Default focus lands on classic.action.primary and scope holds 6 HUD icon chips (no window close).
                     cx.update(|cx| {
                         let engine = cx.global::<FocusEngine>();
                         assert_eq!(engine.top_scope_id(), Some(&classic_scope));
@@ -2758,6 +2884,8 @@ mod tests {
                             "global-hud-notifications-chip",
                             "global-hud-website-chip",
                             "global-hud-github-chip",
+                            "global-hud-discord-chip",
+                            "global-hud-info-chip",
                         ] {
                             assert!(
                                 node_ids.contains(&expected_chip),
@@ -3621,6 +3749,113 @@ mod tests {
                             navigation.read(cx).popup,
                             ActivePopup::None,
                             "Second Escape must close GameSettingsModal"
+                        );
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
+    }
+
+    #[test]
+    fn whats_new_auto_open_and_dismiss_persists_version() {
+        use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(move |cx| {
+                cx.spawn(async move |cx| {
+                    let (win, shell, navigation, session) = cx.update(|cx| {
+                        cx.set_global(DesignTokens::default());
+                        let backend = crate::global_hud::settings_panel::test_mock_backend();
+                        let library = cx.new(|_| {
+                            let mut lib = LibraryEntity::new();
+                            lib.0.installs = vec![dolphin_domain::InstallCard {
+                                id: "inst-1".to_string(),
+                                game_id: "game-1".to_string(),
+                                display_name: "Alpha".to_string(),
+                                installed_version: "1.0.0".to_string(),
+                                latest_version: "1.0.0".to_string(),
+                                icon_path: None,
+                                background_image_path: None,
+                                has_custom_background: false,
+                                sort_order: 0,
+                                is_local_game: false,
+                                last_played_at: None,
+                            }];
+                            lib.0.active_install_id = Some("inst-1".to_string());
+                            lib
+                        });
+                        let navigation = cx.new(|_| NavigationEntity::new());
+                        let queue = cx.new(|_| QueueUiEntity::new());
+                        let session = cx.new(|_| {
+                            let mut sess = SessionEntity::new();
+                            sess.global_settings.setup_completed = true;
+                            sess.global_settings.startup_video_enabled = false;
+                            sess.global_settings.last_seen_changelog_version = Some("0.18.0".into());
+                            sess.app_update.current_version = "0.18.1".into();
+                            sess
+                        });
+                        let win = cx
+                            .open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                        Point::default(),
+                                        size(gpui::Pixels::from(1280.0), gpui::Pixels::from(720.0)),
+                                    ))),
+                                    ..Default::default()
+                                },
+                                |window, cx| {
+                                    let _ = window;
+                                    cx.new(|cx| {
+                                        RootShell::new_with_policies(
+                                            Arc::clone(&backend),
+                                            navigation.clone(),
+                                            library.clone(),
+                                            queue.clone(),
+                                            session.clone(),
+                                            false,
+                                            false,
+                                            cx,
+                                        )
+                                    })
+                                },
+                            )
+                            .expect("open window");
+                        let shell = win.entity(cx).expect("shell entity");
+                        (win, shell, navigation, session)
+                    });
+                    let any_win: gpui::AnyWindowHandle = win.into();
+                    let redraw = |cx: &mut gpui::AsyncApp| {
+                        let _ = cx.update_window(any_win, |_, win, app| {
+                            let _ = win.draw(app);
+                        });
+                    };
+
+                    // 1. Upgrade auto-opens What's New.
+                    redraw(cx);
+                    cx.update(|cx| {
+                        assert_eq!(navigation.read(cx).popup, ActivePopup::WhatsNew);
+                    });
+
+                    // 2. Dismissing from Slide 2 persists version and closes modal.
+                    cx.update(|cx| {
+                        let modal = shell.read(cx).whats_new_modal.clone();
+                        modal.update(cx, |m, cx| {
+                            m.set_slide(1, cx);
+                            m.dismiss_if_allowed(cx);
+                        });
+                    });
+                    redraw(cx);
+                    cx.update(|cx| {
+                        assert_eq!(navigation.read(cx).popup, ActivePopup::None);
+                        assert_eq!(
+                            session
+                                .read(cx)
+                                .global_settings
+                                .last_seen_changelog_version
+                                .as_deref(),
+                            Some("0.18.1")
                         );
                         cx.quit();
                     });

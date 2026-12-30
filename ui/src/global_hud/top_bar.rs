@@ -6,14 +6,14 @@ use dolphin_components::focus::{
     FocusDirection, FocusEngine, FocusGroup, FocusNode, FocusNodeId, FocusRole, SpilloverPolicy,
     is_node_visually_focused,
 };
-use dolphin_components::tokens::{DesignTokens, focus_glow_shadow};
+use dolphin_components::tokens::DesignTokens;
 use dolphin_components::{CircularProgressRing, ComponentSfxEvent};
 use dolphin_domain::{
     AppUpdateOperationState, AppUpdateStatus, NativeProtonStatus, QueueSnapshot,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    AnyElement, App, ColorExt, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, div, linear_color_stop, linear_gradient, svg,
 };
 
@@ -103,12 +103,12 @@ pub fn render_top_scrim(
         .into_any_element()
 }
 
-/// Renders the floating top-right HUD badges (Downloads, Settings, Notifications, Website, GitHub),
+/// Renders the floating top-right HUD badges (Downloads, Settings, Notifications | Website, GitHub, Discord, Info),
 /// 12h AM/PM clock, and optional native CSD window control buttons.
 /// Anchored at `top_0().right_0()` so clicks anywhere outside the badge cluster pass through cleanly.
 ///
-/// Only the 5 HUD icon chips register inside `topbar_group_id` so OS window chrome and the clock
-/// stay excluded from spatial navigation.
+/// Only the 7 HUD icon chips register inside `topbar_group_id` so OS window chrome, the divider,
+/// and the clock stay excluded from spatial navigation.
 #[allow(clippy::too_many_arguments)]
 pub fn render_top_right_badges(
     topbar_group_id: &'static str,
@@ -124,13 +124,15 @@ pub fn render_top_right_badges(
     on_toggle_notifications: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_open_website: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_open_github: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_open_discord: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_open_whats_new: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     window_controls: Option<AnyElement>,
     t: &DesignTokens,
     cx: &App,
 ) -> AnyElement {
     let time_str = format_clock_12h(Local::now());
 
-    // Keep the 5 HUD icon chips inside their own FocusGroup, excluding the clock and OS window chrome.
+    // Keep the 7 HUD icon chips inside their own FocusGroup, excluding the divider, clock, and window chrome.
     let chips_row = div()
         .flex()
         .items_center()
@@ -168,6 +170,15 @@ pub fn render_top_right_badges(
             t,
             cx,
         ))
+        .child(
+            div()
+                .mx(t.scale.space_xs())
+                .w(t.scale.pixels(2.5))
+                .h(t.scale.icon_md())
+                .rounded(t.radius.full)
+                .flex_shrink_0()
+                .bg(t.colors.text_secondary),
+        )
         .child(render_top_icon_chip(
             "global-hud-website-chip",
             "icons/globe.svg",
@@ -187,6 +198,28 @@ pub fn render_top_right_badges(
             chips_disabled,
             Some(ComponentSfxEvent::Confirm),
             on_open_github,
+            t,
+            cx,
+        ))
+        .child(render_top_icon_chip(
+            "global-hud-discord-chip",
+            "icons/discord.svg",
+            0,
+            None,
+            chips_disabled,
+            Some(ComponentSfxEvent::Confirm),
+            on_open_discord,
+            t,
+            cx,
+        ))
+        .child(render_top_icon_chip(
+            "global-hud-info-chip",
+            "icons/info.svg",
+            0,
+            None,
+            chips_disabled,
+            Some(ComponentSfxEvent::Confirm),
+            on_open_whats_new,
             t,
             cx,
         ));
@@ -219,8 +252,8 @@ pub fn render_top_right_badges(
         .child(focused_chips)
         .child(
             div()
-                .pl(t.scale.space_xs())
-                .text_size(t.typography.sm())
+                .pl(t.scale.space_sm())
+                .text_size(t.typography.lg())
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(t.colors.text_primary)
                 .child(time_str),
@@ -244,6 +277,11 @@ fn render_top_icon_chip(
     let ring_size = t.scale.top_bar_ring_size();
     let node_id = FocusNodeId::from(id);
     let is_focused = !disabled && is_node_visually_focused(cx, &node_id);
+    let icon_color = if is_focused {
+        t.colors.bg_canvas
+    } else {
+        t.colors.text_primary
+    };
 
     let icon_el: AnyElement = if let Some(progress) = progress {
         div()
@@ -253,8 +291,16 @@ fn render_top_icon_chip(
             .child(
                 CircularProgressRing::new(progress.clamp(0.0, 1.0))
                     .size(ring_size)
-                    .track_color(t.colors.ring_track)
-                    .fill_color(t.colors.ring_fill),
+                    .track_color(if is_focused {
+                        t.colors.bg_canvas.opacity(0.25)
+                    } else {
+                        t.colors.ring_track
+                    })
+                    .fill_color(if is_focused {
+                        t.colors.bg_canvas
+                    } else {
+                        t.colors.ring_fill
+                    }),
             )
             .child(
                 div()
@@ -267,8 +313,7 @@ fn render_top_icon_chip(
                         svg()
                             .path(icon_path)
                             .size(t.scale.badge_size())
-                            .text_color(t.colors.text_primary)
-                            .hover(|s| s.text_color(t.colors.accent_primary)),
+                            .text_color(icon_color),
                     ),
             )
             .into_any_element()
@@ -276,8 +321,7 @@ fn render_top_icon_chip(
         svg()
             .path(icon_path)
             .size(t.scale.icon_md())
-            .text_color(t.colors.text_primary)
-            .hover(|s| s.text_color(t.colors.accent_primary))
+            .text_color(icon_color)
             .into_any_element()
     };
 
@@ -288,20 +332,16 @@ fn render_top_icon_chip(
         .id(id)
         .relative()
         .size(t.scale.control_height_sm())
-        .rounded(t.radius.md)
+        .rounded(t.radius.full)
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
-        .text_color(t.colors.text_primary)
-        // Paint an opaque backing surface under focus_glow_shadow to prevent interior glow bleed.
-        .when(is_focused, |d| {
-            d.bg(t.colors.bg_surface_elevated)
-                .border_2()
-                .border_color(t.colors.border_focus)
-                .shadow(focus_glow_shadow(t))
+        .text_color(icon_color)
+        .when(is_focused, |d| d.bg(gpui::white()))
+        .when(!is_focused, |d| {
+            d.hover(|s| s.bg(gpui::white().opacity(0.18)))
         })
-        .hover(|s| s.text_color(t.colors.accent_primary))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             if disabled {

@@ -45,6 +45,7 @@ pub enum GlobalDrawer {
 
 type CloseWindowCallback = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 type OpenGameSettingsCallback = std::rc::Rc<dyn Fn(String, &mut App)>;
+type OpenWhatsNewCallback = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// RootShell-owned shared HUD component rendering the top scrim, top-right floating badges,
 /// and the single shared instance of `DownloadsPanel`, `SettingsPanel`, and `NotificationsPanel`.
@@ -63,6 +64,7 @@ pub struct GlobalHud {
     interactions_blocked: bool,
     hud_preview_lightbox_open: bool,
     on_close_window: Option<CloseWindowCallback>,
+    on_open_whats_new: Option<OpenWhatsNewCallback>,
     _clock_task: Task<()>,
 }
 
@@ -161,6 +163,7 @@ impl GlobalHud {
             interactions_blocked: false,
             hud_preview_lightbox_open: false,
             on_close_window: None,
+            on_open_whats_new: None,
             _clock_task: clock_task,
         }
     }
@@ -168,6 +171,11 @@ impl GlobalHud {
     /// Sets the callback invoked when the user clicks the native CSD Close (`×`) button.
     pub fn set_on_close_window(&mut self, callback: CloseWindowCallback) {
         self.on_close_window = Some(callback);
+    }
+
+    /// Sets the callback invoked when the user clicks the top-bar Info (`i`) icon.
+    pub fn set_on_open_whats_new(&mut self, callback: OpenWhatsNewCallback) {
+        self.on_open_whats_new = Some(callback);
     }
 
     /// Sets the callback invoked when Storage row action requests opening Game Settings.
@@ -483,7 +491,7 @@ impl Render for GlobalHud {
         let close_cb = self.on_close_window.clone();
         let window_controls_el = crate::root_shell::window_chrome::render_window_controls(
             chrome_geom,
-            true,
+            false,
             move |window, cx| {
                 if let Some(ref cb) = close_cb {
                     cb(window, cx);
@@ -512,8 +520,10 @@ impl Render for GlobalHud {
         let hud_set = cx.entity();
         let hud_notif = cx.entity();
         let hud_website = cx.entity();
+        let hud_discord = cx.entity();
         let hud_github = cx.entity();
 
+        let hud_info = cx.entity();
         let has_drawer = self.active_drawer.is_some() || self.closing_drawer.is_some();
 
         let (topbar_group_id, down_target_group, left_target_group) = if self.is_gamepad_mode {
@@ -608,6 +618,37 @@ impl Render for GlobalHud {
                             .await;
                     })
                     .detach();
+                },
+                move |_, cx| {
+                    let blocked = hud_discord.read(cx);
+                    if blocked.interactions_blocked
+                        || blocked.active_drawer.is_some()
+                        || blocked.closing_drawer.is_some()
+                    {
+                        return;
+                    }
+                    let backend = Arc::clone(&blocked.backend);
+                    cx.spawn(async move |_| {
+                        let _ = backend
+                            .open_external(dolphin_domain::ExternalTarget::Discord)
+                            .await;
+                    })
+                    .detach();
+                },
+                move |window, cx| {
+                    let cb = {
+                        let hud = hud_info.read(cx);
+                        if hud.interactions_blocked
+                            || hud.active_drawer.is_some()
+                            || hud.closing_drawer.is_some()
+                        {
+                            return;
+                        }
+                        hud.on_open_whats_new.clone()
+                    };
+                    if let Some(cb) = cb {
+                        cb(window, cx);
+                    }
                 },
                 window_controls_el,
                 &t,

@@ -41,6 +41,8 @@ impl RootPalette {
 
     // Brand & Semantic Action Accents (Single Brand Accent #F038E8 from logo-horizontal.png)
     pub const ACCENT_PRIMARY: Hsla = gpui::hsla(0.841, 0.86, 0.58, 1.0);
+    pub const WHATS_NEW_GRADIENT_START: Hsla = gpui::hsla(270.7 / 360.0, 0.84, 0.44, 1.0);
+    pub const WHATS_NEW_DISCORD_INK: Hsla = gpui::hsla(270.7 / 360.0, 0.78, 0.32, 1.0);
     pub const BLUE_500: Hsla = gpui::hsla(0.59, 0.88, 0.58, 1.0);
     pub const GREEN_500: Hsla = gpui::hsla(0.41, 0.76, 0.48, 1.0);
     pub const AMBER_500: Hsla = gpui::hsla(0.09, 0.90, 0.54, 1.0);

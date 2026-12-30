@@ -578,6 +578,7 @@ pub struct GlobalSettings {
     pub update_channel: UpdateChannel,
     pub auto_check_updates: bool,
     pub steamgriddb_api_key: String,
+    pub last_seen_changelog_version: Option<String>,
     pub xxmi: XxmiSettings,
     pub local_runtime: LocalRuntimeSettings,
 }
@@ -611,6 +612,7 @@ impl Default for GlobalSettings {
             update_channel: UpdateChannel::Beta,
             auto_check_updates: true,
             steamgriddb_api_key: String::new(),
+            last_seen_changelog_version: None,
             xxmi: XxmiSettings::default(),
             local_runtime: LocalRuntimeSettings::default(),
         }
@@ -639,6 +641,7 @@ pub struct GlobalSettingsPatch {
     pub update_channel: Option<UpdateChannel>,
     pub auto_check_updates: Option<bool>,
     pub steamgriddb_api_key: Option<String>,
+    pub last_seen_changelog_version: Option<String>,
     pub local_runtime: Option<LocalRuntimeSettings>,
 }
 

@@ -8,14 +8,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.18.1] - 2026-12-31
 
+### Added
+- **What's New window after updates:** Shows what changed after each update, along with a quick link to join the Discord community and links to official Dolphin repositories and the website. You can reopen it anytime using the **Info (`i`)** button in the top bar.
+- **Official Discord link:** Added a Discord button in the top bar and inside **Settings → About**.
+
 ### Changed
-- **Lower memory usage during gameplay with instant game switching:** Automatically releases unused cached background artwork and frees memory when a game starts (while keeping the active wallpaper visible in **Keep Open** mode), tightens background worker usage, and keeps installed game wallpapers preloaded while browsing so switching games stays instant — cutting launcher memory usage roughly in half while playing.
-- **On-demand UI sound effects:** UI audio now opens only when a sound plays and suspends automatically after 5 seconds of inactivity, while a game is running, or when the window loses focus, eliminating idle PipeWire/audio streams during gameplay.
-- **Zero-wakeup gamepad & System Tray standby:** Disabled the unused background force-feedback polling loop, parked controller polling while a game is active or unfocused (discarding buffered in-game inputs on return), and switched **System Tray** standby to event-driven process monitoring so the supervisor uses 0% CPU and zero periodic wakeups while still reopening the launcher immediately when your game exits.
-- **Deferred background checks during gameplay:** Background update checks, game rules refreshes, runtime metadata lookups, and cache housekeeping now pause or defer while a game is running and resume automatically once you finish playing, while cached update badges remain visible immediately on reopen.
+- **Cleaner top bar:** Grouped system buttons (**Downloads**, **Settings**, **Notifications**) and community/info buttons (**Website**, **GitHub**, **Discord**, **Info**) with a clear divider, enlarged the clock to match the icons, and improved hover and keyboard/controller focus highlights.
+- **Lower memory usage while playing:** Dolphin Launcher now frees up unused memory when a game starts while keeping game switching fast and smooth.
+- **Quieter audio in the background:** UI sound effects now pause automatically when idle, while playing a game, or when the window is in the background.
+- **Lighter standby mode:** Reduced background activity when a game is running or when the launcher sits in the **System Tray**, while still reopening automatically once your game closes.
+- **Paused background checks during gameplay:** Update and metadata checks now wait until you finish playing, while keeping your update badges visible.
 
 ### Fixed
-- **Classic Mode Game Settings keyboard navigation:** Fixed arrow keys, `Enter`, `Space`, and `Esc` not working inside the per-game **Game Settings** modal in Classic Mode, made the **Close** footer button reachable from every tab (including **Overview**), kept focus in place after exiting text fields, and ensured `Esc` closes inline confirmation dialogs or artwork search before closing the modal.
+- **Classic Mode Game Settings navigation:** Fixed keyboard navigation inside **Game Settings**, made the **Close** button reachable from every tab, and ensured `Esc` closes pop-up prompts before closing the window.
 
 ## [0.18.0] - 2026-12-26
 

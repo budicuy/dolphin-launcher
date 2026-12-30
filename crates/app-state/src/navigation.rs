@@ -127,4 +127,12 @@ mod tests {
         nav.set_main_view(MainView::Library);
         assert_eq!(nav.main_view, MainView::Library);
     }
+
+    #[test]
+    fn dismiss_top_layer_closes_whats_new() {
+        let mut nav = NavigationState::default();
+        nav.open_popup(ActivePopup::WhatsNew);
+        assert!(nav.dismiss_top_layer());
+        assert_eq!(nav.popup, ActivePopup::None);
+    }
 }

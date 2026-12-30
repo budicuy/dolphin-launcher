@@ -412,6 +412,8 @@ pub struct PersistedGlobalSettings {
     pub auto_check_updates: bool,
     #[serde(default)]
     pub steamgriddb_api_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_changelog_version: Option<String>,
     #[serde(default)]
     pub xxmi: PersistedXxmiSettings,
     #[serde(default)]
@@ -461,6 +463,7 @@ impl Default for PersistedGlobalSettings {
             update_channel: None,
             auto_check_updates: true,
             steamgriddb_api_key: String::new(),
+            last_seen_changelog_version: None,
             xxmi: PersistedXxmiSettings::default(),
             local_runtime: PersistedLocalRuntimeSettings::default(),
         }
@@ -490,6 +493,7 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             update_channel: Some(s.update_channel.into()),
             auto_check_updates: s.auto_check_updates,
             steamgriddb_api_key: s.steamgriddb_api_key.clone(),
+            last_seen_changelog_version: s.last_seen_changelog_version.clone(),
             xxmi: PersistedXxmiSettings::from(&s.xxmi),
             local_runtime: PersistedLocalRuntimeSettings::from(&s.local_runtime),
         }
@@ -530,6 +534,7 @@ impl PersistedGlobalSettings {
                 .unwrap_or(UpdateChannel::Beta),
             auto_check_updates: self.auto_check_updates,
             steamgriddb_api_key: self.steamgriddb_api_key.clone(),
+            last_seen_changelog_version: self.last_seen_changelog_version.clone(),
             xxmi: self.xxmi.to_domain(),
             local_runtime: self.local_runtime.to_domain(),
         }

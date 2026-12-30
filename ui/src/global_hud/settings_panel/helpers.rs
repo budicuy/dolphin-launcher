@@ -22,6 +22,8 @@ pub const GAME_REQUEST_ISSUE_URL: &str =
     "https://github.com/budicuy/dolphin-launcher/issues/new?template=game_request.yml";
 /// Official Dolphin Launcher website URL.
 pub const ABOUT_WEBSITE_URL: &str = "https://dolphinlauncher.vercel.app/";
+/// Official Dolphin Launcher Discord server invite URL.
+pub const ABOUT_DISCORD_URL: &str = "https://discord.gg/MJY5fvG9Z";
 /// Official Dolphin Launcher GitHub repository URL.
 pub const ABOUT_GITHUB_URL: &str = "https://github.com/budicuy/dolphin-launcher";
 /// Official Dolphin Proton GitHub repository URL.
@@ -30,7 +32,7 @@ pub const ABOUT_PROTON_REPO_URL: &str = "https://github.com/budicuy/dolphin-prot
 pub const ABOUT_HUD_REPO_URL: &str = "https://github.com/budicuy/dolphin-hud";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ChangelogLine {
+pub(crate) enum ChangelogLine {
     Heading(String),
     Bullet(String),
     Text(String),
@@ -40,7 +42,7 @@ pub(super) fn strip_inline_markdown(raw: &str) -> String {
     raw.replace("**", "").replace('`', "").trim().to_string()
 }
 
-pub(super) fn parse_changelog_lines(body: &str) -> Vec<ChangelogLine> {
+pub(crate) fn parse_changelog_lines(body: &str) -> Vec<ChangelogLine> {
     let mut out = Vec::new();
     for raw_line in body.lines() {
         let trimmed = raw_line.trim();
@@ -77,7 +79,7 @@ pub(super) fn parse_changelog_lines(body: &str) -> Vec<ChangelogLine> {
     out
 }
 
-pub(super) fn format_release_date(published_at: &str) -> String {
+pub(crate) fn format_release_date(published_at: &str) -> String {
     let trimmed = published_at.trim();
     if trimmed.len() >= 10 && trimmed.as_bytes()[4] == b'-' && trimmed.as_bytes()[7] == b'-' {
         trimmed[..10].to_string()

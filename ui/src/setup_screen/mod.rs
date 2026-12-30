@@ -16,7 +16,7 @@ use dolphin_components::{
     ActiveLocale, Button, ButtonSize, ButtonTone, ComponentSfxEvent, DesignTokens, FocusScrollArea,
     LocaleExt, PathInput, ThemeExt, TooltipWrapper,
 };
-use dolphin_ui_controllers::setup_wizard::{SetupSubmitInput, validate_and_build_setup_patch};
+use dolphin_ui_controllers::setup_wizard::{SetupSubmitInput, build_setup_patch_with_version};
 
 use crate::entities::SessionEntity;
 
@@ -56,6 +56,7 @@ fn make_setup_info_badge(
 /// First-run onboarding view configuring default install and prefix storage paths.
 pub struct SetupScreen {
     backend: Arc<dyn LauncherBackend>,
+    session: Entity<SessionEntity>,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     default_install_dir_input: Entity<PathInput>,
@@ -107,6 +108,7 @@ impl SetupScreen {
 
         Self {
             backend,
+            session,
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             default_install_dir_input,
@@ -203,7 +205,8 @@ impl SetupScreen {
             default_prefix_dir: self.default_prefix_dir_input.read(cx).path(cx).to_string(),
         };
 
-        let validated = match validate_and_build_setup_patch(&input) {
+        let current_version = self.session.read(cx).app_update.current_version.clone();
+        let validated = match build_setup_patch_with_version(&input, Some(&current_version)) {
             Ok(res) => res,
             Err(err) => {
                 self.validation_error = Some(err);

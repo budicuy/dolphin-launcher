@@ -834,7 +834,7 @@ impl LinuxBackend {
     pub(crate) fn open_external_impl(&self, target: ExternalTarget) -> BackendFuture<Result<(), BackendError>> {
         self.bridge(move |_inner| async move {
             let target_str = match &target {
-                ExternalTarget::Discord => "https://discord.gg/dolphin".to_string(),
+                ExternalTarget::Discord => "https://discord.gg/MJY5fvG9Z".to_string(),
                 ExternalTarget::Support => {
                     "https://github.com/Open-Wine-Components".to_string()
                 }

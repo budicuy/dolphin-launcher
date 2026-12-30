@@ -53,20 +53,20 @@ use super::top_bar::{
 
 
 pub use helpers::{
-    ABOUT_GITHUB_URL, ABOUT_HUD_REPO_URL, ABOUT_PROTON_REPO_URL, ABOUT_WEBSITE_URL,
-    BUG_REPORT_ISSUE_URL, GAME_REQUEST_ISSUE_URL, HUD_RELEASES_URL, LAUNCHER_RELEASES_URL,
-    PROTON_RELEASES_URL, STEAMGRIDDB_API_PREFS_URL,
+    ABOUT_DISCORD_URL, ABOUT_GITHUB_URL, ABOUT_HUD_REPO_URL, ABOUT_PROTON_REPO_URL,
+    ABOUT_WEBSITE_URL, BUG_REPORT_ISSUE_URL, GAME_REQUEST_ISSUE_URL, HUD_RELEASES_URL,
+    LAUNCHER_RELEASES_URL, PROTON_RELEASES_URL, STEAMGRIDDB_API_PREFS_URL,
 };
-pub(crate) use helpers::settings_category_badge_count;
+pub(crate) use helpers::{
+    ChangelogLine, format_release_date, parse_changelog_lines, settings_category_badge_count,
+};
 use helpers::{
     ChangelogScope, check_update_button_label_key, render_status_action_bar,
     format_system_info_for_bug_report_localized, open_external_url, open_launcher_logs_dir,
     render_download_size_badge,
 };
 #[cfg(test)]
-use helpers::{
-    ChangelogLine, download_size_badge_label, format_release_date, parse_changelog_lines,
-};
+use helpers::download_size_badge_label;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsCategory {

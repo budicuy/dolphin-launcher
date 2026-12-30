@@ -296,3 +296,22 @@ fn legacy_config_without_startup_video_defaults_to_true() {
         serde_json::from_str(&serialized).expect("reload");
     assert!(!reloaded.to_domain().startup_video_enabled);
 }
+
+#[test]
+fn legacy_config_without_last_seen_changelog_version_defaults_to_none() {
+    let parsed: dolphin_storage::PersistedGlobalSettings =
+        serde_json::from_str("{}").expect("empty legacy PersistedGlobalSettings must deserialize");
+    let domain = parsed.to_domain();
+    assert_eq!(domain.last_seen_changelog_version, None);
+
+    let mut updated = domain;
+    updated.last_seen_changelog_version = Some("0.18.1".into());
+    let persisted = dolphin_storage::PersistedGlobalSettings::from(&updated);
+    let serialized = serde_json::to_string(&persisted).expect("serialize");
+    let reloaded: dolphin_storage::PersistedGlobalSettings =
+        serde_json::from_str(&serialized).expect("reload");
+    assert_eq!(
+        reloaded.to_domain().last_seen_changelog_version.as_deref(),
+        Some("0.18.1")
+    );
+}
